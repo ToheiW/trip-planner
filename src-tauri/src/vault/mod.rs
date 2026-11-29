@@ -17,6 +17,8 @@ use rusqlite::Connection;
 #[allow(unused_imports)]
 pub(crate) use canvas::card_display_title;
 pub use types::*;
+#[allow(unused_imports)]
+pub(crate) use types::FullTripSnapshot;
 
 pub struct VaultService {
     pub(super) vault_root: PathBuf,

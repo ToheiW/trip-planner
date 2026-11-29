@@ -71,6 +71,15 @@ pub struct TripSnapshot {
     pub schedule_days: Vec<ScheduleDay>,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FullTripSnapshot {
+    pub trip: Trip,
+    pub cards: Vec<Card>,
+    pub groups: Vec<Group>,
+    pub schedule_days: Vec<ScheduleDay>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTripInput {
