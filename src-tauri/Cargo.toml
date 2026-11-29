@@ -1,0 +1,26 @@
+[package]
+name = "trip-planner"
+version = "0.1.0"
+description = "Visual, local-first trip planning desktop app"
+authors = ["Trip Planner"]
+edition = "2021"
+
+[lib]
+name = "trip_planner_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+dirs = "5"
+
+[dev-dependencies]
+tempfile = "3"
