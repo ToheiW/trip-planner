@@ -113,3 +113,69 @@ export interface UpdateCardPositionInput {
   posX: number;
   posY: number;
 }
+
+export type GroupColor =
+  | "sky"
+  | "mint"
+  | "lavender"
+  | "peach"
+  | "rose"
+  | "lemon"
+  | "sand";
+
+export interface Group {
+  id: string;
+  tripId: string;
+  parentGroupId: string | null;
+  title: string;
+  color: string;
+  sortOrder: number;
+  posX: number;
+  posY: number;
+  wrapWidth: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateGroupInput {
+  tripId: string;
+  parentGroupId?: string | null;
+  title: string;
+  color?: string | null;
+  posX: number;
+  posY: number;
+  wrapWidth?: number | null;
+}
+
+export interface UpdateGroupInput {
+  id: string;
+  title: string;
+  color: string;
+}
+
+export interface UpdateGroupPositionInput {
+  id: string;
+  posX: number;
+  posY: number;
+}
+
+export interface UpdateGroupWrapWidthInput {
+  id: string;
+  wrapWidth: number | null;
+}
+
+export interface MoveGroupInput {
+  groupId: string;
+  targetParentGroupId: string | null;
+  targetIndex?: number | null;
+  posX?: number | null;
+  posY?: number | null;
+}
+
+export interface MoveCardInput {
+  cardId: string;
+  targetGroupId: string | null;
+  targetIndex?: number | null;
+  posX?: number | null;
+  posY?: number | null;
+}

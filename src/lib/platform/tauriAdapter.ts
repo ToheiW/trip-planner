@@ -3,8 +3,12 @@ import type { PlatformAdapter } from "./adapter";
 import type {
   Card,
   CreateCardInput,
+  CreateGroupInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  Group,
+  MoveCardInput,
+  MoveGroupInput,
   MoveScheduleEntryInput,
   ScheduleDay,
   ScheduleEntry,
@@ -12,6 +16,9 @@ import type {
   Trip,
   UpdateCardInput,
   UpdateCardPositionInput,
+  UpdateGroupInput,
+  UpdateGroupPositionInput,
+  UpdateGroupWrapWidthInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
@@ -50,6 +57,16 @@ export function createTauriAdapter(): PlatformAdapter {
     updateCardPosition: (input: UpdateCardPositionInput) =>
       invoke<Card>("update_card_position", { input }),
     deleteCard: (cardId: string) => invoke<void>("delete_card", { cardId }),
+    listGroups: (tripId: string) => invoke<Group[]>("list_groups", { tripId }),
+    createGroup: (input: CreateGroupInput) => invoke<Group>("create_group", { input }),
+    updateGroup: (input: UpdateGroupInput) => invoke<Group>("update_group", { input }),
+    updateGroupPosition: (input: UpdateGroupPositionInput) =>
+      invoke<Group>("update_group_position", { input }),
+    updateGroupWrapWidth: (input: UpdateGroupWrapWidthInput) =>
+      invoke<Group>("update_group_wrap_width", { input }),
+    moveGroup: (input: MoveGroupInput) => invoke<Group>("move_group", { input }),
+    moveCard: (input: MoveCardInput) => invoke<Card>("move_card", { input }),
+    deleteGroup: (groupId: string) => invoke<void>("delete_group", { groupId }),
     openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
     readClipboardText: () => invoke<string | null>("read_clipboard_text"),
   };

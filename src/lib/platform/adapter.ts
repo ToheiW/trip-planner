@@ -1,8 +1,12 @@
 import type {
   Card,
   CreateCardInput,
+  CreateGroupInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  Group,
+  MoveCardInput,
+  MoveGroupInput,
   MoveScheduleEntryInput,
   ScheduleDay,
   ScheduleEntry,
@@ -10,6 +14,9 @@ import type {
   Trip,
   UpdateCardInput,
   UpdateCardPositionInput,
+  UpdateGroupInput,
+  UpdateGroupPositionInput,
+  UpdateGroupWrapWidthInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
@@ -36,6 +43,14 @@ export interface PlatformAdapter {
   updateCard(input: UpdateCardInput): Promise<Card>;
   updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
   deleteCard(cardId: string): Promise<void>;
+  listGroups(tripId: string): Promise<Group[]>;
+  createGroup(input: CreateGroupInput): Promise<Group>;
+  updateGroup(input: UpdateGroupInput): Promise<Group>;
+  updateGroupPosition(input: UpdateGroupPositionInput): Promise<Group>;
+  updateGroupWrapWidth(input: UpdateGroupWrapWidthInput): Promise<Group>;
+  moveGroup(input: MoveGroupInput): Promise<Group>;
+  moveCard(input: MoveCardInput): Promise<Card>;
+  deleteGroup(groupId: string): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   readClipboardText(): Promise<string | null>;
 }

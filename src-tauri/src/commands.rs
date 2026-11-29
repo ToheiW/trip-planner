@@ -3,9 +3,11 @@ use std::process::Command;
 use tauri::State;
 
 use crate::vault::{
-    Card, CreateCardInput, CreateStandaloneEntryInput, CreateTripInput, MoveScheduleEntryInput,
-    ScheduleDay, ScheduleEntry, Section, Trip, UpdateCardInput, UpdateCardPositionInput,
-    UpdateScheduleEntryInput, UpdateTripCameraInput, UpdateTripInput, VaultService,
+    Card, CreateCardInput, CreateGroupInput, CreateStandaloneEntryInput, CreateTripInput, Group,
+    MoveCardInput, MoveGroupInput, MoveScheduleEntryInput, ScheduleDay, ScheduleEntry, Section,
+    Trip, UpdateCardInput, UpdateCardPositionInput, UpdateGroupInput, UpdateGroupPositionInput,
+    UpdateGroupWrapWidthInput, UpdateScheduleEntryInput, UpdateTripCameraInput, UpdateTripInput,
+    VaultService,
 };
 
 #[tauri::command]
@@ -163,6 +165,63 @@ pub fn update_card_position(
 #[tauri::command]
 pub fn delete_card(vault: State<'_, VaultService>, card_id: String) -> Result<(), String> {
     vault.delete_card(&card_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_groups(vault: State<'_, VaultService>, trip_id: String) -> Result<Vec<Group>, String> {
+    vault.list_groups(&trip_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_group(
+    vault: State<'_, VaultService>,
+    input: CreateGroupInput,
+) -> Result<Group, String> {
+    vault.create_group(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_group(
+    vault: State<'_, VaultService>,
+    input: UpdateGroupInput,
+) -> Result<Group, String> {
+    vault.update_group(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_group_position(
+    vault: State<'_, VaultService>,
+    input: UpdateGroupPositionInput,
+) -> Result<Group, String> {
+    vault.update_group_position(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_group_wrap_width(
+    vault: State<'_, VaultService>,
+    input: UpdateGroupWrapWidthInput,
+) -> Result<Group, String> {
+    vault
+        .update_group_wrap_width(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn move_group(
+    vault: State<'_, VaultService>,
+    input: MoveGroupInput,
+) -> Result<Group, String> {
+    vault.move_group(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn move_card(vault: State<'_, VaultService>, input: MoveCardInput) -> Result<Card, String> {
+    vault.move_card(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_group(vault: State<'_, VaultService>, group_id: String) -> Result<(), String> {
+    vault.delete_group(&group_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
