@@ -1,4 +1,4 @@
-import type { Card, Group, GroupColor } from "../domain/types";
+import type { Group, GroupColor } from "../domain/types";
 
 export interface GroupColorStyle {
   key: GroupColor;
@@ -56,39 +56,6 @@ export function getGroupColorStyle(color: string): GroupColorStyle {
   return GROUP_COLORS.find((c) => c.key === color) ?? GROUP_COLORS[0];
 }
 
-export type GroupChildItem =
-  | { kind: "group"; group: Group }
-  | { kind: "card"; card: Card };
-
-export function getGroupChildrenOrdered(
-  groupId: string,
-  groups: Group[],
-  cards: Card[]
-): GroupChildItem[] {
-  const childGroups = groups
-    .filter((g) => g.parentGroupId === groupId)
-    .map((group) => ({ kind: "group" as const, group, meta: group }));
-  const childCards = cards
-    .filter((c) => c.groupId === groupId)
-    .map((card) => ({ kind: "card" as const, card, meta: card }));
-
-  return [...childGroups, ...childCards]
-    .sort((a, b) => {
-      if (a.meta.sortOrder !== b.meta.sortOrder) {
-        return a.meta.sortOrder - b.meta.sortOrder;
-      }
-      if (a.meta.createdAt !== b.meta.createdAt) {
-        return a.meta.createdAt.localeCompare(b.meta.createdAt);
-      }
-      return a.meta.id.localeCompare(b.meta.id);
-    })
-    .map((entry) =>
-      entry.kind === "group"
-        ? { kind: "group", group: entry.group }
-        : { kind: "card", card: entry.card }
-    );
-}
-
 /**
  * Returns true if `candidateId` equals `ancestorId` or has `ancestorId` as an ancestor.
  */
@@ -107,81 +74,4 @@ export function isGroupDescendant(
     cursor = current?.parentGroupId ?? null;
   }
   return false;
-}
-
-function getDomDepth(el: Element): number {
-  let depth = 0;
-  let curr: Element | null = el;
-  while (curr.parentElement) {
-    depth++;
-    curr = curr.parentElement;
-  }
-  return depth;
-}
-
-/**
- * Finds the deepest `[data-group-id]` element whose bounding box contains `(clientX, clientY)`.
- * Optionally excludes `excludeGroupId` (used when dragging a group so its own box doesn't shadow
- * when checking root drop, unless a descendant or other group is targeted).
- */
-export function findDropTargetGroupId(
-  clientX: number,
-  clientY: number,
-  excludeGroupId?: string | null
-): string | null {
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>("[data-group-id]"));
-  let bestId: string | null = null;
-  let bestDepth = -1;
-
-  for (const el of candidates) {
-    const gid = el.dataset.groupId;
-    if (!gid || gid === excludeGroupId) continue;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    const inside =
-      clientX >= rect.left &&
-      clientX <= rect.right &&
-      clientY >= rect.top &&
-      clientY <= rect.bottom;
-    if (!inside) continue;
-
-    const depth = getDomDepth(el);
-    if (depth > bestDepth) {
-      bestDepth = depth;
-      bestId = gid;
-    }
-  }
-
-  return bestId;
-}
-
-/**
- * Computes the insertion index among direct children of `groupId` based on pointer position.
- * Returns null if no child rects are available (caller/backend appends to end).
- */
-export function computeDropTargetIndex(
-  groupId: string,
-  clientX: number,
-  clientY: number,
-  draggedItemId: string
-): number | null {
-  const childEls = Array.from(
-    document.querySelectorAll<HTMLElement>(`[data-group-child-of="${groupId}"]`)
-  ).filter((el) => el.dataset.childId !== draggedItemId);
-
-  if (childEls.length === 0) return 0;
-
-  let validRectCount = 0;
-  for (let i = 0; i < childEls.length; i++) {
-    const rect = childEls[i].getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    validRectCount++;
-    const midX = rect.left + rect.width / 2;
-    const midY = rect.top + rect.height / 2;
-    if (clientY < rect.top || (clientY <= rect.bottom && clientX < midX) || clientY < midY - rect.height * 0.25) {
-      return i;
-    }
-  }
-
-  return validRectCount > 0 ? childEls.length : null;
 }

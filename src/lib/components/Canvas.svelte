@@ -12,10 +12,9 @@
     clampZoom,
   } from "../canvas/bounds";
   import { isEditableTarget } from "../canvas/clipboard";
+  import { createDomCanvasGeometry } from "../canvas/geometry";
   import {
     GROUP_COLORS,
-    computeDropTargetIndex,
-    findDropTargetGroupId,
     isGroupDescendant,
   } from "../canvas/groups";
   import CardItem from "./CardItem.svelte";
@@ -48,6 +47,7 @@
   let zoom = $state(1);
 
   let canvasSurfaceEl = $state<HTMLElement | null>(null);
+  const geometry = createDomCanvasGeometry(() => canvasSurfaceEl);
   let loadedTripId = $state<string | null>(null);
 
   type DragState =
@@ -146,11 +146,8 @@
   });
 
   function getCanvasSurfaceSize(): { width: number; height: number } {
-    const rect = canvasSurfaceEl?.getBoundingClientRect();
-    return {
-      width: rect && rect.width > 0 ? rect.width : 900,
-      height: rect && rect.height > 0 ? rect.height : 600,
-    };
+    const { width, height } = geometry.measureSurface();
+    return { width, height };
   }
 
   function getCanvasCenterWorld(): { x: number; y: number } {
@@ -162,9 +159,9 @@
   }
 
   function clientToWorld(clientX: number, clientY: number): { x: number; y: number } {
-    const rect = canvasSurfaceEl?.getBoundingClientRect();
-    const localX = rect ? clientX - rect.left : clientX;
-    const localY = rect ? clientY - rect.top : clientY;
+    const rect = geometry.measureSurface();
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
     return {
       x: Math.round(((localX - panX) / zoom) * 100) / 100,
       y: Math.round(((localY - panY) / zoom) * 100) / 100,
@@ -497,9 +494,9 @@
   function handleViewportWheel(event: WheelEvent) {
     event.preventDefault();
     if (event.ctrlKey) {
-      const rect = canvasSurfaceEl?.getBoundingClientRect();
-      const cursorX = rect ? event.clientX - rect.left : event.clientX;
-      const cursorY = rect ? event.clientY - rect.top : event.clientY;
+      const rect = geometry.measureSurface();
+      const cursorX = event.clientX - rect.left;
+      const cursorY = event.clientY - rect.top;
       const worldX = (cursorX - panX) / zoom;
       const worldY = (cursorY - panY) / zoom;
       const factor = Math.exp(-event.deltaY * 0.005);
@@ -577,9 +574,8 @@
   function handleWrapWidthPointerDown(event: PointerEvent, group: Group) {
     if (event.button !== 0) return;
     event.stopPropagation();
-    const el = document.querySelector<HTMLElement>(`[data-group-id="${group.id}"]`);
-    const measuredWidth = el?.getBoundingClientRect().width ?? 0;
-    const origWidth = group.wrapWidth ?? (measuredWidth > 0 ? measuredWidth : 480);
+    const measuredWidth = geometry.measureGroupWidth(group.id);
+    const origWidth = group.wrapWidth ?? measuredWidth ?? 480;
 
     selectedGroupId = group.id;
     selectedCardId = null;
@@ -683,7 +679,7 @@
       dragState.moved = true;
 
       if (dragState.kind === "card") {
-        dropTargetGroupId = findDropTargetGroupId(event.clientX, event.clientY);
+        dropTargetGroupId = geometry.findDropTargetGroup(event.clientX, event.clientY);
         dropRejectedGroupId = null;
 
         if (dragState.origGroupId === null) {
@@ -696,7 +692,7 @@
 
       // Group drag
       const activeGroupId = dragState.groupId;
-      const targetGid = findDropTargetGroupId(event.clientX, event.clientY);
+      const targetGid = geometry.findDropTargetGroup(event.clientX, event.clientY);
       if (targetGid && (targetGid === activeGroupId || isGroupDescendant(groups, activeGroupId, targetGid))) {
         dropRejectedGroupId = targetGid;
         dropTargetGroupId = null;
@@ -754,7 +750,7 @@
 
       if (finished.kind === "card") {
         if (hoveredTargetGroupId) {
-          const targetIndex = computeDropTargetIndex(
+          const targetIndex = geometry.computeDropTargetIndex(
             hoveredTargetGroupId,
             event.clientX,
             event.clientY,
@@ -778,7 +774,7 @@
       }
 
       if (hoveredTargetGroupId) {
-        const targetIndex = computeDropTargetIndex(
+        const targetIndex = geometry.computeDropTargetIndex(
           hoveredTargetGroupId,
           event.clientX,
           event.clientY,
