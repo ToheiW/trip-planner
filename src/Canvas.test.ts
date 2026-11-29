@@ -438,4 +438,47 @@ describe("Canvas and Text/Link Cards", () => {
       expect(cards[0].imageHeight).toBe(220);
     });
   });
+
+  it("does not dismiss card or group edit mode on pointerdown inside the edit form", async () => {
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", cameraInitialized: true })],
+      initialCards: [
+        makeCard({
+          id: "c1",
+          tripId: "t1",
+          title: "Coco Grove",
+          notes: "Nice beach",
+        }),
+      ],
+    });
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByText("Coco Grove")).toBeInTheDocument();
+    });
+
+    const editBtn = screen.getByRole("button", { name: /Edit card/i });
+    await fireEvent.pointerDown(editBtn, { button: 0 });
+    await fireEvent.click(editBtn);
+
+    const titleInput = screen.getByLabelText(/Card Title/i) as HTMLInputElement;
+    const notesInput = screen.getByLabelText(/Card Notes/i) as HTMLTextAreaElement;
+    const saveBtn = screen.getByRole("button", { name: /^Save$/i });
+
+    // Real pointerdown on inputs/buttons inside edit form must not bubble to canvas viewport
+    await fireEvent.pointerDown(titleInput, { button: 0 });
+    expect(screen.getByLabelText(/Card Title/i)).toBeInTheDocument();
+
+    await fireEvent.pointerDown(notesInput, { button: 0 });
+    expect(screen.getByLabelText(/Card Notes/i)).toBeInTheDocument();
+
+    await fireEvent.input(titleInput, { target: { value: "Coco Grove Updated" } });
+    await fireEvent.pointerDown(saveBtn, { button: 0 });
+    expect(screen.getByLabelText(/Card Title/i)).toBeInTheDocument();
+    await fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText("Coco Grove Updated")).toBeInTheDocument();
+    });
+  });
 });

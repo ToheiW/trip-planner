@@ -699,11 +699,12 @@
   }
 
   function handleCardPointerDown(event: PointerEvent, card: Card) {
-    if (event.button !== 0 || editingCardId === card.id) return;
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    if (editingCardId === card.id) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("button, a, input, textarea, select")) return;
 
-    event.stopPropagation();
     selectedCardId = card.id;
     suppressNextImageClick = false;
     selectedGroupId = null;
@@ -720,11 +721,12 @@
   }
 
   function handleGroupPointerDown(event: PointerEvent, group: Group) {
-    if (event.button !== 0 || editingGroupId === group.id) return;
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    if (editingGroupId === group.id) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("button, a, input, textarea, select, [role='separator']")) return;
 
-    event.stopPropagation();
     selectedGroupId = group.id;
     selectedCardId = null;
     dragState = {
