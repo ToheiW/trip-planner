@@ -1,5 +1,10 @@
 import type {
+  AttachImageBytesInput,
+  AttachImageFileInput,
   Card,
+  ClipboardImage,
+  CreateCardFromImageBytesInput,
+  CreateCardFromImageFileInput,
   CreateCardInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
@@ -8,8 +13,10 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
+  UpdateCardSizeInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
@@ -37,6 +44,18 @@ export interface PlatformAdapter {
   updateCard(input: UpdateCardInput): Promise<Card>;
   updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
   deleteCard(cardId: string): Promise<void>;
+  createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card>;
+  createCardFromImageFile(input: CreateCardFromImageFileInput): Promise<Card>;
+  attachImageBytesToCard(input: AttachImageBytesInput): Promise<Card>;
+  attachImageFileToCard(input: AttachImageFileInput): Promise<Card>;
+  updateCardImageFit(input: UpdateCardImageFitInput): Promise<Card>;
+  updateCardSize(input: UpdateCardSizeInput): Promise<Card>;
   openExternalUrl(url: string): Promise<void>;
   readClipboardText(): Promise<string | null>;
+  readClipboardImage(): Promise<ClipboardImage | null>;
+  pickImageFiles(options?: { multiple?: boolean }): Promise<string[]>;
+  resolveImageSrc(imagePath: string): string;
+  onNativeFileDrop?(
+    handler: (paths: string[], position: { x: number; y: number }) => void
+  ): () => void;
 }
