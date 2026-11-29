@@ -1,0 +1,81 @@
+import { vi } from "vitest";
+import type { Card, Group, ScheduleDay, Trip } from "../lib/domain/types";
+import type { DesktopOperations, FrontendServices, ItineraryOperations, VaultPersistence } from "../lib/platform/adapter";
+
+export type VaultHandlers = Partial<VaultPersistence>;
+export type DesktopHandlers = Partial<DesktopOperations>;
+export type ItineraryHandlers = Partial<ItineraryOperations>;
+
+export interface StubScenario {
+  vaultPath?: string;
+  trips?: Trip[];
+  snapshots?: Record<string, { cards: Card[]; groups: Group[]; scheduleDays: ScheduleDay[] }>;
+  vault?: VaultHandlers;
+  desktop?: DesktopHandlers;
+  itinerary?: ItineraryHandlers;
+}
+
+function clone<T>(value: T): T { return structuredClone(value); }
+function missing(scope: string, method: string): never {
+  throw new Error(`No ${scope} response configured for ${method}`);
+}
+
+function methodProxy<T extends object>(scope: string, handlers: Partial<T>): T {
+  const target = { ...handlers } as Record<string, unknown>;
+  return new Proxy(target, {
+    get(record, property: string) {
+      if (!(property in record)) record[property] = vi.fn(async () => missing(scope, property));
+      const value = record[property];
+      if (typeof value === "function" && !vi.isMockFunction(value)) record[property] = vi.fn(value as never);
+      return record[property];
+    },
+  }) as T;
+}
+
+export function makeScheduleDays(trip: Trip): ScheduleDay[] {
+  return Array.from({ length: trip.dayCount }, (_, sortOrder) => {
+    const dayId = `${trip.id}-day-${sortOrder + 1}`;
+    return {
+      id: dayId, tripId: trip.id, sortOrder,
+      sections: [{
+        id: `${dayId}-all-day`, dayId, name: "All-Day", isDefaultAllDay: true,
+        sortOrder: 0, entries: [],
+      }],
+    };
+  });
+}
+
+export function createStubServices(scenario: StubScenario = {}): FrontendServices {
+  const trips = clone(scenario.trips ?? []);
+  const snapshots = clone(scenario.snapshots ?? Object.fromEntries(trips.map((trip) => [
+    trip.id, { cards: [], groups: [], scheduleDays: makeScheduleDays(trip) },
+  ])));
+  const snapshot = (tripId: string) => clone(snapshots[tripId] ?? {
+    cards: [], groups: [], scheduleDays: [],
+  });
+  const reads: VaultHandlers = {
+    getVaultPath: async () => scenario.vaultPath ?? "/Users/traveler/TripVault",
+    listTrips: async () => clone(trips),
+    getTripSnapshot: async (tripId) => snapshot(tripId),
+    getTripScheduleDays: async (tripId) => snapshot(tripId).scheduleDays,
+    listCards: async (tripId) => snapshot(tripId).cards,
+    listGroups: async (tripId) => snapshot(tripId).groups,
+  };
+  return {
+    vault: methodProxy("Vault", { ...reads, ...scenario.vault }),
+    desktop: methodProxy("desktop", {
+      openExternalUrl: async () => undefined,
+      readClipboardText: async () => null,
+      readClipboardImage: async () => null,
+      pickImageFiles: async () => [],
+      resolveImageSrc: (path: string) => path,
+      onNativeFileDrop: () => () => {},
+      ...scenario.desktop,
+    }),
+    itinerary: methodProxy("Itinerary", {
+      saveItineraryHtml: async () => "/tmp/itinerary.html",
+      printItineraryPdf: async () => undefined,
+      ...scenario.itinerary,
+    }),
+  };
+}

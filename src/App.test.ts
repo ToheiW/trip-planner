@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
-import { InMemoryPlatformAdapter } from "./lib/platform/inMemoryAdapter";
+import { createWorkflowScenario } from "./test/workflowScenario";
+import type { ScenarioSeed } from "./test/scenarioData";
 import type { Card, Trip } from "./lib/domain/types";
 
 function makeTrip(overrides: Partial<Trip> = {}): Trip {
@@ -20,9 +21,16 @@ function makeTrip(overrides: Partial<Trip> = {}): Trip {
   };
 }
 
+function appScenario(seed: ScenarioSeed = {}) {
+  const test = createWorkflowScenario(seed, [
+    "trips", "schedule", "canvas", "groups", "desktop", "itinerary",
+  ]);
+  return Object.assign(test.services, { test });
+}
+
 describe("Trip Planner App Shell", () => {
   it("loads existing trips into the sidebar and shows the active trip", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       vaultPath: "/Users/alice/TripVault",
       initialTrips: [
         makeTrip({ id: "t1", title: "Siquijor Island", dayCount: 4 }),
@@ -42,7 +50,7 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("shows empty state when no trips exist in the Vault", async () => {
-    const adapter = new InMemoryPlatformAdapter();
+    const adapter = appScenario();
 
     render(App, { props: { adapter } });
 
@@ -52,7 +60,7 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("creates a new trip defaulting to 3 days and switches between trips in the sidebar", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Existing Trip", dayCount: 2 })],
     });
 
@@ -84,7 +92,7 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("edits the active trip title, start date, and duration", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [
         makeTrip({ id: "t1", title: "Draft Trip", startDate: null, dayCount: 3 }),
       ],
@@ -117,7 +125,7 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("requires confirmation before deleting a trip and switches to remaining trip", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [
         makeTrip({ id: "t1", title: "Trip One" }),
         makeTrip({ id: "t2", title: "Trip Two" }),
@@ -150,7 +158,7 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("toggles the Schedule drawer and formats Day tabs with optional start date", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [
         makeTrip({ id: "t1", title: "Dated Trip", startDate: "2026-06-12", dayCount: 3 }),
         makeTrip({ id: "t2", title: "Flexible Trip", startDate: null, dayCount: 2 }),
@@ -191,13 +199,13 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("adds custom sections via quick-pick chips and free-text, renames, reorders, and safe-deletes into All-Day", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 2 })],
     });
     // Seed an entry in a custom section later or create via UI? Let's test via adapter + UI!
-    const days = await adapter.getTripScheduleDays("t1");
-    const day1Morning = await adapter.createSection(days[0].id, "Morning");
-    await adapter.createStandaloneEntry({
+    const days = await adapter.vault.getTripScheduleDays("t1");
+    const day1Morning = await adapter.vault.createSection(days[0].id, "Morning");
+    await adapter.vault.createStandaloneEntry({
       sectionId: day1Morning.id,
       title: "Cambugahay Falls",
       notes: "Arrive early",
@@ -262,11 +270,11 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("creates, edits, deletes, and drags standalone Schedule Entries within a Section, across Sections, and onto Day tabs", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 2 })],
     });
-    const days = await adapter.getTripScheduleDays("t1");
-    await adapter.createSection(days[0].id, "Morning");
+    const days = await adapter.vault.getTripScheduleDays("t1");
+    await adapter.vault.createSection(days[0].id, "Morning");
 
     render(App, { props: { adapter } });
     await waitFor(() => {
@@ -396,7 +404,7 @@ describe("Trip Planner App Shell", () => {
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
     };
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 3 })],
       initialCards: [card],
     });
@@ -410,7 +418,7 @@ describe("Trip Planner App Shell", () => {
     // Open "Add to Schedule…" popover on the Card and schedule to Day 1 All-Day
     await fireEvent.click(screen.getByRole("button", { name: /Add to Schedule/i }));
     const sectionSelect = await screen.findByLabelText(/Schedule target/i);
-    const days = await adapter.getTripScheduleDays("t1");
+    const days = await adapter.vault.getTripScheduleDays("t1");
     await fireEvent.change(sectionSelect, {
       target: { value: days[0].sections[0].id },
     });
@@ -485,12 +493,12 @@ describe("Trip Planner App Shell", () => {
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
     };
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 3 })],
       initialCards: [card],
     });
-    const days = await adapter.getTripScheduleDays("t1");
-    await adapter.createSection(days[1].id, "Afternoon");
+    const days = await adapter.vault.getTripScheduleDays("t1");
+    await adapter.vault.createSection(days[1].id, "Afternoon");
 
     render(App, { props: { adapter } });
 
@@ -545,12 +553,12 @@ describe("Trip Planner App Shell", () => {
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
     };
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 3 })],
       initialCards: [card],
     });
-    const days = await adapter.getTripScheduleDays("t1");
-    await adapter.createLinkedEntry({
+    const days = await adapter.vault.getTripScheduleDays("t1");
+    await adapter.vault.createLinkedEntry({
       sectionId: days[1].sections[0].id,
       cardId: "c1",
     });
@@ -604,17 +612,17 @@ describe("Trip Planner App Shell", () => {
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
     };
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 2 })],
       initialCards: [cardA, cardB],
     });
-    const days = await adapter.getTripScheduleDays("t1");
-    await adapter.createLinkedEntry({
+    const days = await adapter.vault.getTripScheduleDays("t1");
+    await adapter.vault.createLinkedEntry({
       sectionId: days[0].sections[0].id,
       cardId: "c-a",
       notes: "8am departure",
     });
-    await adapter.createLinkedEntry({
+    await adapter.vault.createLinkedEntry({
       sectionId: days[0].sections[0].id,
       cardId: "c-b",
       notes: "Check-in 2pm",
@@ -661,25 +669,25 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("drags Day tabs to reorder whole days atomically and updates date labels", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [
         makeTrip({ id: "t1", title: "Siquijor", startDate: "2026-06-12", dayCount: 3 }),
       ],
     });
-    const days = await adapter.getTripScheduleDays("t1");
-    const d1Morning = await adapter.createSection(days[0].id, "Morning");
-    await adapter.createStandaloneEntry({
+    const days = await adapter.vault.getTripScheduleDays("t1");
+    const d1Morning = await adapter.vault.createSection(days[0].id, "Morning");
+    await adapter.vault.createStandaloneEntry({
       sectionId: d1Morning.id,
       title: "Ferry to Siquijor",
       notes: null,
     });
-    const d2Evening = await adapter.createSection(days[1].id, "Evening");
-    await adapter.createStandaloneEntry({
+    const d2Evening = await adapter.vault.createSection(days[1].id, "Evening");
+    await adapter.vault.createStandaloneEntry({
       sectionId: d2Evening.id,
       title: "Sunset at Paliton",
       notes: null,
     });
-    await adapter.createStandaloneEntry({
+    await adapter.vault.createStandaloneEntry({
       sectionId: days[2].sections[0].id,
       title: "Cambugahay Falls",
       notes: null,
@@ -736,17 +744,17 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("trims empty trailing days directly and prompts with rescue or delete when trimmed days have Schedule Entries", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 4 })],
     });
-    const days = await adapter.getTripScheduleDays("t1");
-    await adapter.createStandaloneEntry({
+    const days = await adapter.vault.getTripScheduleDays("t1");
+    await adapter.vault.createStandaloneEntry({
       sectionId: days[1].sections[0].id,
       title: "Day 2 Stay",
       notes: null,
     });
-    const d3Morning = await adapter.createSection(days[2].id, "Morning");
-    await adapter.createStandaloneEntry({
+    const d3Morning = await adapter.vault.createSection(days[2].id, "Morning");
+    await adapter.vault.createStandaloneEntry({
       sectionId: d3Morning.id,
       title: "Day 3 Dive",
       notes: null,
@@ -813,7 +821,7 @@ describe("Trip Planner App Shell", () => {
   });
 
   it("exports Offline HTML and Print-Ready PDF from the Schedule drawer with backup ideas toggle", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = appScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor Island", dayCount: 2 })],
     });
 
@@ -840,9 +848,9 @@ describe("Trip Planner App Shell", () => {
     // Export Offline HTML with default toggle (false)
     await fireEvent.click(within(dialog).getByRole("button", { name: /Offline HTML/i }));
     await waitFor(() => {
-      expect(adapter.exportedHtmlCalls).toHaveLength(1);
+      expect(adapter.test.log.exportedHtmlCalls).toHaveLength(1);
     });
-    expect(adapter.exportedHtmlCalls[0]).toMatchObject({
+    expect(adapter.test.log.exportedHtmlCalls[0]).toMatchObject({
       tripId: "t1",
       includeBackupIdeas: false,
     });
@@ -864,9 +872,9 @@ describe("Trip Planner App Shell", () => {
 
     await fireEvent.click(within(dialog2).getByRole("button", { name: /Print-Ready PDF/i }));
     await waitFor(() => {
-      expect(adapter.printedPdfCalls).toHaveLength(1);
+      expect(adapter.test.log.printedPdfCalls).toHaveLength(1);
     });
-    expect(adapter.printedPdfCalls[0]).toEqual({
+    expect(adapter.test.log.printedPdfCalls[0]).toEqual({
       tripId: "t1",
       includeBackupIdeas: true,
     });

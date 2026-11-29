@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
-import { InMemoryPlatformAdapter } from "./lib/platform/inMemoryAdapter";
+import { createWorkflowScenario } from "./test/workflowScenario";
+import type { ScenarioSeed } from "./test/scenarioData";
 import type { Card, Trip } from "./lib/domain/types";
 
 function makeTrip(overrides: Partial<Trip> = {}): Trip {
@@ -41,9 +42,14 @@ function makeCard(overrides: Partial<Card> = {}): Card {
   };
 }
 
+function canvasScenario(seed: ScenarioSeed = {}) {
+  const test = createWorkflowScenario(seed, ["trips", "canvas", "desktop"]);
+  return Object.assign(test.services, { test });
+}
+
 describe("Canvas and Text/Link Cards", () => {
   it("renders canvas toolbar and creates a blank Card when clicking + Add Card", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
     });
 
@@ -60,7 +66,7 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.click(screen.getByRole("button", { name: /\+ Add Card/i }));
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(1);
     });
 
@@ -68,7 +74,7 @@ describe("Canvas and Text/Link Cards", () => {
   });
 
   it("routes Cmd+V on empty Canvas for URLs and plain text, while respecting focused inputs", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
       clipboardText: "https://www.airbnb.com/rooms/42",
     });
@@ -82,18 +88,18 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(1);
       expect(cards[0].sourceUrl).toBe("https://www.airbnb.com/rooms/42");
       expect(cards[0].title).toBe("airbnb.com");
     });
 
     // Cmd+V with plain text spawns a text-note Card
-    adapter.setClipboardText("Bring reef-safe sunscreen and dry bag");
+    adapter.test.data.clipboardText = "Bring reef-safe sunscreen and dry bag";
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(2);
       expect(cards[1].notes).toBe("Bring reef-safe sunscreen and dry bag");
       expect(cards[1].sourceUrl).toBeNull();
@@ -105,12 +111,12 @@ describe("Canvas and Text/Link Cards", () => {
     titleInput.focus();
     await fireEvent.keyDown(titleInput, { key: "v", metaKey: true });
 
-    const cardsAfterInputPaste = await adapter.listCards("t1");
+    const cardsAfterInputPaste = await adapter.vault.listCards("t1");
     expect(cardsAfterInputPaste).toHaveLength(2);
   });
 
   it("opens inline editing on double-click or Edit button, saves Card fields, and opens source URL", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", cameraInitialized: true })],
       initialCards: [
         makeCard({
@@ -131,7 +137,7 @@ describe("Canvas and Text/Link Cards", () => {
     // Clicking source URL calls adapter.openExternalUrl
     const urlBtn = screen.getByRole("button", { name: /cocogrovebeachresort\.com/i });
     await fireEvent.click(urlBtn);
-    expect(adapter.openedUrls).toEqual(["https://www.cocogrovebeachresort.com"]);
+    expect(adapter.test.log.openedUrls).toEqual(["https://www.cocogrovebeachresort.com"]);
 
     // Clicking Edit button opens inline editor
     await fireEvent.click(screen.getByRole("button", { name: /Edit card/i }));
@@ -149,7 +155,7 @@ describe("Canvas and Text/Link Cards", () => {
       expect(screen.getByText("Book beachfront cottage")).toBeInTheDocument();
     });
 
-    const cards = await adapter.listCards("t1");
+    const cards = await adapter.vault.listCards("t1");
     expect(cards[0].title).toBe("Coco Grove Resort");
     expect(cards[0].sourceUrl).toBe("https://cocogrove.example.com");
 
@@ -159,7 +165,7 @@ describe("Canvas and Text/Link Cards", () => {
   });
 
   it("selects, drags to reposition, and deletes Cards via toolbar or Backspace/Delete key", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [
         makeTrip({
           id: "t1",
@@ -191,7 +197,7 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.pointerUp(window, { pointerId: 1, clientX: 195, clientY: 160 });
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards[0].posX).toBe(175);
       expect(cards[0].posY).toBe(140);
     });
@@ -202,7 +208,7 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.click(deleteBtn);
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(1);
       expect(cards[0].id).toBe("c2");
     });
@@ -219,13 +225,13 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.keyDown(window, { key: "Backspace" });
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(0);
     });
   });
 
   it("supports two-finger wheel pan, ctrlKey pinch-to-zoom, and per-Trip camera persistence", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [
         makeTrip({ id: "t1", title: "Trip One", cameraInitialized: false }),
         makeTrip({
@@ -290,7 +296,7 @@ describe("Canvas and Text/Link Cards", () => {
   });
 
   it("pastes clipboard image onto empty Canvas vs. attaches image or URL onto selected Card", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
       clipboardImage: { bytes: [137, 80, 78, 71], extension: "png" },
     });
@@ -304,7 +310,7 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(1);
       expect(cards[0].imagePath).toMatch(/^assets\/t1\/.+\.png$/);
       expect(cards[0].width).toBe(240);
@@ -312,35 +318,35 @@ describe("Canvas and Text/Link Cards", () => {
       expect(cards[0].imageFit).toBe("fill");
     });
 
-    const firstImgPath = (await adapter.listCards("t1"))[0].imagePath!;
-    expect(adapter.storedAssets.has(firstImgPath)).toBe(true);
+    const firstImgPath = (await adapter.vault.listCards("t1"))[0].imagePath!;
+    expect(adapter.test.data.storedAssets.has(firstImgPath)).toBe(true);
 
     // Newly spawned Card is selected -> Cmd+V with URL attaches sourceUrl to selected Card
-    adapter.setClipboardImage(null);
-    adapter.setClipboardText("https://www.instagram.com/p/siquijor123");
+    adapter.test.data.clipboardImage = null;
+    adapter.test.data.clipboardText = "https://www.instagram.com/p/siquijor123";
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(1);
       expect(cards[0].sourceUrl).toBe("https://www.instagram.com/p/siquijor123");
     });
 
     // Cmd+V with new clipboard image while Card is selected replaces image and cleans up old asset
-    adapter.setClipboardImage({ bytes: [1, 2, 3], extension: "jpg" });
+    adapter.test.data.clipboardImage = { bytes: [1, 2, 3], extension: "jpg" };
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(1);
       expect(cards[0].imagePath).not.toBe(firstImgPath);
       expect(cards[0].imagePath).toMatch(/\.jpg$/);
-      expect(adapter.storedAssets.has(firstImgPath)).toBe(false);
+      expect(adapter.test.data.storedAssets.has(firstImgPath)).toBe(false);
     });
   });
 
   it("imports images via toolbar file picker and Card editor file picker", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
       pickedImageFiles: ["/Users/traveler/Downloads/lagoon.png", "/Users/traveler/Downloads/cafe.jpg"],
     });
@@ -353,14 +359,14 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.click(screen.getByRole("button", { name: /Import Images/i }));
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards).toHaveLength(2);
       expect(cards[0].imagePath).toMatch(/\.png$/);
       expect(cards[1].imagePath).toMatch(/\.jpg$/);
     });
 
     // Open editor on first Card and replace its image via editor file picker
-    adapter.setPickedImageFiles(["/Users/traveler/Downloads/updated.webp"]);
+    adapter.test.data.pickedImageFiles = ["/Users/traveler/Downloads/updated.webp"];
     const editButtons = screen.getAllByRole("button", { name: /Edit card/i });
     await fireEvent.click(editButtons[0]);
 
@@ -368,13 +374,13 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.click(replaceBtn);
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards[0].imagePath).toMatch(/\.webp$/);
     });
   });
 
   it("toggles Fill/Fit on image Cards, opens/closes Lightbox, and persists manual corner resize", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", cameraInitialized: true })],
       initialCards: [
         makeCard({
@@ -405,7 +411,7 @@ describe("Canvas and Text/Link Cards", () => {
     await waitFor(async () => {
       expect(fitToggle).toHaveTextContent("Fit");
       expect(img.className).toContain("object-contain");
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards[0].imageFit).toBe("fit");
     });
 
@@ -433,14 +439,14 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.pointerUp(window);
 
     await waitFor(async () => {
-      const cards = await adapter.listCards("t1");
+      const cards = await adapter.vault.listCards("t1");
       expect(cards[0].width).toBe(340);
       expect(cards[0].imageHeight).toBe(220);
     });
   });
 
   it("does not dismiss card or group edit mode on pointerdown inside the edit form", async () => {
-    const adapter = new InMemoryPlatformAdapter({
+    const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor", cameraInitialized: true })],
       initialCards: [
         makeCard({

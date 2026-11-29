@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { InMemoryPlatformAdapter } from "./inMemoryAdapter";
+import { createStubServices, makeScheduleDays } from "../../test/stubServices";
 import type { DesktopOperations, ItineraryOperations } from "./adapter";
 import { VaultState } from "../state/VaultState.svelte";
 import type { Trip } from "../domain/types";
@@ -19,7 +19,10 @@ const trip: Trip = {
 
 describe("frontend service boundaries", () => {
   it("routes desktop and Itinerary workflows through interfaces separate from Vault persistence", async () => {
-    const vault = new InMemoryPlatformAdapter({ initialTrips: [trip] });
+    const vault = createStubServices({
+      trips: [trip],
+      snapshots: { "trip-1": { cards: [], groups: [], scheduleDays: makeScheduleDays(trip) } },
+    });
     const desktop: DesktopOperations = {
       openExternalUrl: vi.fn().mockResolvedValue(undefined),
       readClipboardText: vi.fn().mockResolvedValue(null),
@@ -32,7 +35,7 @@ describe("frontend service boundaries", () => {
       saveItineraryHtml: vi.fn().mockResolvedValue("/tmp/siquijor-island.html"),
       printItineraryPdf: vi.fn().mockResolvedValue(undefined),
     };
-    const state = new VaultState({ vault, desktop, itinerary });
+    const state = new VaultState({ vault: vault.vault, desktop, itinerary });
 
     await state.load();
     expect(state.resolveImageSrc("assets/card.png")).toBe("asset://assets/card.png");
@@ -53,15 +56,18 @@ describe("frontend service boundaries", () => {
   });
 
   it("preserves service rejection values for callers to distinguish", async () => {
-    const vault = new InMemoryPlatformAdapter({ initialTrips: [trip] });
+    const services = createStubServices({
+      trips: [trip],
+      snapshots: { "trip-1": { cards: [], groups: [], scheduleDays: makeScheduleDays(trip) } },
+    });
     const expectedFailure = { kind: "vault", message: "Trip trip-1 not found" };
     const itinerary: ItineraryOperations = {
       saveItineraryHtml: vi.fn().mockRejectedValue(expectedFailure),
       printItineraryPdf: vi.fn().mockResolvedValue(undefined),
     };
     const state = new VaultState({
-      vault,
-      desktop: vault,
+      vault: services.vault,
+      desktop: services.desktop,
       itinerary,
     });
     await state.load();
