@@ -538,29 +538,16 @@ impl VaultService {
 
             if let Some(ref parent_id) = existing.parent_group_id {
                 // Promote direct children into parent_id at the deleted group's position
+                let self_child = GroupChild::Group(existing.id.clone());
                 let mut parent_children = list_group_direct_children(tx, parent_id)?;
                 let insert_pos = parent_children
                     .iter()
-                    .position(|c| matches!(c, GroupChild::Group(id) if id == &existing.id))
+                    .position(|c| c == &self_child)
                     .unwrap_or(parent_children.len());
-                parent_children
-                    .retain(|c| !matches!(c, GroupChild::Group(id) if id == &existing.id));
+                parent_children.retain(|c| c != &self_child);
 
                 for child in &direct_children {
-                    match child {
-                        GroupChild::Group(id) => {
-                            tx.execute(
-                                "UPDATE groups SET parent_group_id = ?1, updated_at = ?2 WHERE id = ?3",
-                                params![parent_id, now, id],
-                            )?;
-                        }
-                        GroupChild::Card(id) => {
-                            tx.execute(
-                                "UPDATE cards SET group_id = ?1, updated_at = ?2 WHERE id = ?3",
-                                params![parent_id, now, id],
-                            )?;
-                        }
-                    }
+                    child.set_parent(tx, parent_id, &now)?;
                 }
 
                 tx.execute("DELETE FROM groups WHERE id = ?1", params![existing.id])?;
@@ -576,24 +563,7 @@ impl VaultService {
                     let row = (idx / 3) as f64;
                     let next_x = existing.pos_x + col * 280.0;
                     let next_y = existing.pos_y + row * 240.0;
-                    match child {
-                        GroupChild::Group(id) => {
-                            tx.execute(
-                                "UPDATE groups
-                                 SET parent_group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
-                                 WHERE id = ?4",
-                                params![next_x, next_y, now, id],
-                            )?;
-                        }
-                        GroupChild::Card(id) => {
-                            tx.execute(
-                                "UPDATE cards
-                                 SET group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
-                                 WHERE id = ?4",
-                                params![next_x, next_y, now, id],
-                            )?;
-                        }
-                    }
+                    child.move_to_root(tx, next_x, next_y, &now)?;
                 }
 
                 tx.execute("DELETE FROM groups WHERE id = ?1", params![existing.id])?;
@@ -672,7 +642,27 @@ enum GroupChild {
     Card(String),
 }
 
+struct GroupChildMetadata {
+    trip_id: String,
+    parent_group_id: Option<String>,
+    pos_x: f64,
+    pos_y: f64,
+}
+
 impl GroupChild {
+    fn id(&self) -> &str {
+        match self {
+            GroupChild::Group(id) | GroupChild::Card(id) => id,
+        }
+    }
+
+    fn table_and_parent_col(&self) -> (&'static str, &'static str) {
+        match self {
+            GroupChild::Group(_) => ("groups", "parent_group_id"),
+            GroupChild::Card(_) => ("cards", "group_id"),
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             GroupChild::Group(_) => "Group",
@@ -692,6 +682,97 @@ impl GroupChild {
             GroupChild::Group(_) => "group",
             GroupChild::Card(_) => "card",
         }
+    }
+
+    fn fetch_metadata(&self, conn: &Connection) -> Result<GroupChildMetadata, VaultError> {
+        match self {
+            GroupChild::Group(id) => {
+                let existing = fetch_group_row(conn, id)?;
+                Ok(GroupChildMetadata {
+                    trip_id: existing.trip_id,
+                    parent_group_id: existing.parent_group_id,
+                    pos_x: existing.pos_x,
+                    pos_y: existing.pos_y,
+                })
+            }
+            GroupChild::Card(id) => {
+                let existing = fetch_card_row(conn, id)?;
+                Ok(GroupChildMetadata {
+                    trip_id: existing.trip_id,
+                    parent_group_id: existing.group_id,
+                    pos_x: existing.pos_x,
+                    pos_y: existing.pos_y,
+                })
+            }
+        }
+    }
+
+    fn ensure_not_ancestor_of(
+        &self,
+        conn: &Connection,
+        target_parent_id: &str,
+    ) -> Result<(), VaultError> {
+        if let GroupChild::Group(moving_group_id) = self {
+            let mut cursor: Option<String> = Some(target_parent_id.to_string());
+            while let Some(cid) = cursor {
+                if &cid == moving_group_id {
+                    return Err(VaultError::Validation(
+                        "Cannot move a group into itself or its descendants".into(),
+                    ));
+                }
+                cursor = conn
+                    .query_row(
+                        "SELECT parent_group_id FROM groups WHERE id = ?1",
+                        params![cid],
+                        |row| row.get(0),
+                    )
+                    .ok()
+                    .flatten();
+            }
+        }
+        Ok(())
+    }
+
+    fn set_parent(
+        &self,
+        conn: &Connection,
+        parent_id: &str,
+        updated_at: &str,
+    ) -> Result<(), VaultError> {
+        let (table, parent_col) = self.table_and_parent_col();
+        conn.execute(
+            &format!("UPDATE {table} SET {parent_col} = ?1, updated_at = ?2 WHERE id = ?3"),
+            params![parent_id, updated_at, self.id()],
+        )?;
+        Ok(())
+    }
+
+    fn move_to_root(
+        &self,
+        conn: &Connection,
+        pos_x: f64,
+        pos_y: f64,
+        updated_at: &str,
+    ) -> Result<(), VaultError> {
+        let (table, parent_col) = self.table_and_parent_col();
+        conn.execute(
+            &format!(
+                "UPDATE {table}
+                 SET {parent_col} = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
+                 WHERE id = ?4"
+            ),
+            params![pos_x, pos_y, updated_at, self.id()],
+        )?;
+        Ok(())
+    }
+
+    fn set_sort_order(&self, conn: &Connection, sort_order: i64) -> Result<(), VaultError> {
+        let (table, _) = self.table_and_parent_col();
+        conn.execute(
+            &format!("UPDATE {table} SET sort_order = ?1 WHERE id = ?2"),
+            params![sort_order, self.id()],
+        )?;
+        Ok(())
     }
 }
 
@@ -724,22 +805,7 @@ fn reparent_canvas_item(
 ) -> Result<(), VaultError> {
     validate_reparent_coords(request)?;
 
-    let (trip_id, old_parent_id, current_pos_x, current_pos_y) = match &request.child {
-        GroupChild::Group(id) => {
-            let existing = fetch_group_row(tx, id)?;
-            (
-                existing.trip_id,
-                existing.parent_group_id,
-                existing.pos_x,
-                existing.pos_y,
-            )
-        }
-        GroupChild::Card(id) => {
-            let existing = fetch_card_row(tx, id)?;
-            (existing.trip_id, existing.group_id, existing.pos_x, existing.pos_y)
-        }
-    };
-
+    let meta = request.child.fetch_metadata(tx)?;
     let now = Utc::now().to_rfc3339();
 
     if let Some(target_parent_id) = request.target_parent_group_id {
@@ -757,7 +823,7 @@ fn reparent_canvas_item(
                     request.child.target_label()
                 )));
             }
-            Some(tt) if tt != trip_id => {
+            Some(tt) if tt != meta.trip_id => {
                 return Err(VaultError::Validation(format!(
                     "Cannot move {} to a different trip",
                     request.child.move_noun()
@@ -766,41 +832,10 @@ fn reparent_canvas_item(
             _ => {}
         }
 
-        if let GroupChild::Group(ref moving_group_id) = request.child {
-            let mut cursor: Option<String> = Some(target_parent_id.to_string());
-            while let Some(cid) = cursor {
-                if &cid == moving_group_id {
-                    return Err(VaultError::Validation(
-                        "Cannot move a group into itself or its descendants".into(),
-                    ));
-                }
-                cursor = tx
-                    .query_row(
-                        "SELECT parent_group_id FROM groups WHERE id = ?1",
-                        params![cid],
-                        |row| row.get(0),
-                    )
-                    .ok()
-                    .flatten();
-            }
-        }
+        request.child.ensure_not_ancestor_of(tx, target_parent_id)?;
+        request.child.set_parent(tx, target_parent_id, &now)?;
 
-        match &request.child {
-            GroupChild::Group(id) => {
-                tx.execute(
-                    "UPDATE groups SET parent_group_id = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![target_parent_id, now, id],
-                )?;
-            }
-            GroupChild::Card(id) => {
-                tx.execute(
-                    "UPDATE cards SET group_id = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![target_parent_id, now, id],
-                )?;
-            }
-        }
-
-        if let Some(ref old_pid) = old_parent_id {
+        if let Some(ref old_pid) = meta.parent_group_id {
             if old_pid != target_parent_id {
                 reindex_group_children(tx, old_pid)?;
             }
@@ -815,29 +850,12 @@ fn reparent_canvas_item(
         target_children.insert(insert_idx, request.child.clone());
         write_group_child_order(tx, &target_children)?;
     } else {
-        let next_x = request.pos_x.unwrap_or(current_pos_x);
-        let next_y = request.pos_y.unwrap_or(current_pos_y);
+        let next_x = request.pos_x.unwrap_or(meta.pos_x);
+        let next_y = request.pos_y.unwrap_or(meta.pos_y);
 
-        match &request.child {
-            GroupChild::Group(id) => {
-                tx.execute(
-                    "UPDATE groups
-                     SET parent_group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
-                     WHERE id = ?4",
-                    params![next_x, next_y, now, id],
-                )?;
-            }
-            GroupChild::Card(id) => {
-                tx.execute(
-                    "UPDATE cards
-                     SET group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
-                     WHERE id = ?4",
-                    params![next_x, next_y, now, id],
-                )?;
-            }
-        }
+        request.child.move_to_root(tx, next_x, next_y, &now)?;
 
-        if let Some(ref old_pid) = old_parent_id {
+        if let Some(ref old_pid) = meta.parent_group_id {
             reindex_group_children(tx, old_pid)?;
         }
     }
@@ -886,20 +904,7 @@ fn list_group_direct_children(
 
 fn write_group_child_order(conn: &Connection, children: &[GroupChild]) -> Result<(), VaultError> {
     for (idx, child) in children.iter().enumerate() {
-        match child {
-            GroupChild::Group(id) => {
-                conn.execute(
-                    "UPDATE groups SET sort_order = ?1 WHERE id = ?2",
-                    params![idx as i64, id],
-                )?;
-            }
-            GroupChild::Card(id) => {
-                conn.execute(
-                    "UPDATE cards SET sort_order = ?1 WHERE id = ?2",
-                    params![idx as i64, id],
-                )?;
-            }
-        }
+        child.set_sort_order(conn, idx as i64)?;
     }
     Ok(())
 }

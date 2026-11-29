@@ -79,6 +79,16 @@ pub(crate) struct FullTripSnapshot {
     pub schedule_days: Vec<ScheduleDay>,
 }
 
+impl From<FullTripSnapshot> for TripSnapshot {
+    fn from(snapshot: FullTripSnapshot) -> Self {
+        Self {
+            cards: snapshot.cards,
+            groups: snapshot.groups,
+            schedule_days: snapshot.schedule_days,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTripInput {
