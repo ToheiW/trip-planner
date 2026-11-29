@@ -80,6 +80,13 @@ pub struct CreateTripInput {
     pub day_count: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimDaysMode {
+    MoveToLastDayAllDay,
+    DeleteEntries,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTripInput {
@@ -87,6 +94,8 @@ pub struct UpdateTripInput {
     pub title: String,
     pub start_date: Option<String>,
     pub day_count: Option<usize>,
+    #[serde(default)]
+    pub trim_mode: Option<TrimDaysMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -434,6 +443,72 @@ impl VaultService {
                 }
             } else if target_days < current_days {
                 let to_remove = current_days - target_days;
+
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM schedule_days
+                     WHERE trip_id = ?1
+                     ORDER BY sort_order ASC",
+                )?;
+                let all_day_ids: Vec<String> = stmt
+                    .query_map(params![input.id], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+
+                let (remaining_day_ids, trimmed_day_ids) = all_day_ids.split_at(target_days);
+                let last_remaining_day_id = remaining_day_ids.last().ok_or_else(|| {
+                    VaultError::Validation("Trip must have at least 1 day".into())
+                })?;
+
+                let mut entry_ids_to_rescue: Vec<String> = Vec::new();
+                for trimmed_day_id in trimmed_day_ids {
+                    let mut entry_stmt = tx.prepare(
+                        "SELECT e.id
+                         FROM schedule_entries e
+                         JOIN sections s ON s.id = e.section_id
+                         WHERE s.day_id = ?1
+                         ORDER BY s.sort_order ASC, e.sort_order ASC",
+                    )?;
+                    let ids: Vec<String> = entry_stmt
+                        .query_map(params![trimmed_day_id], |row| row.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(entry_stmt);
+                    entry_ids_to_rescue.extend(ids);
+                }
+
+                if !entry_ids_to_rescue.is_empty() {
+                    match input.trim_mode {
+                        None => {
+                            return Err(VaultError::Validation(
+                                "Trimmed days contain Schedule Entries; choose move_to_last_day_all_day or delete_entries".into(),
+                            ));
+                        }
+                        Some(TrimDaysMode::MoveToLastDayAllDay) => {
+                            let target_all_day_id: String = tx.query_row(
+                                "SELECT id FROM sections
+                                 WHERE day_id = ?1 AND is_default_all_day = 1",
+                                params![last_remaining_day_id],
+                                |row| row.get(0),
+                            )?;
+                            let next_sort: i64 = tx.query_row(
+                                "SELECT COALESCE(MAX(sort_order), -1) + 1
+                                 FROM schedule_entries
+                                 WHERE section_id = ?1",
+                                params![target_all_day_id],
+                                |row| row.get(0),
+                            )?;
+                            for (idx, entry_id) in entry_ids_to_rescue.iter().enumerate() {
+                                tx.execute(
+                                    "UPDATE schedule_entries
+                                     SET section_id = ?1, sort_order = ?2
+                                     WHERE id = ?3",
+                                    params![target_all_day_id, next_sort + idx as i64, entry_id],
+                                )?;
+                            }
+                        }
+                        Some(TrimDaysMode::DeleteEntries) => {}
+                    }
+                }
+
                 tx.execute(
                     "DELETE FROM schedule_days
                      WHERE id IN (
@@ -494,6 +569,52 @@ impl VaultService {
             fs::remove_dir_all(assets_dir)?;
         }
 
+        Ok(())
+    }
+
+    pub fn reorder_days(&self, trip_id: &str, day_ids: &[String]) -> Result<(), VaultError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let tx = conn.transaction()?;
+
+        let mut stmt = tx.prepare(
+            "SELECT id FROM schedule_days WHERE trip_id = ?1 ORDER BY sort_order ASC",
+        )?;
+        let existing: Vec<String> = stmt
+            .query_map(params![trip_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if existing.is_empty() {
+            return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
+        }
+
+        if existing.len() != day_ids.len() {
+            return Err(VaultError::Validation(
+                "Reorder list must include every Day of the Trip".into(),
+            ));
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for id in day_ids {
+            if !existing.iter().any(|eid| eid == id) || !seen.insert(id) {
+                return Err(VaultError::Validation(
+                    "Invalid Day ID in reorder list".into(),
+                ));
+            }
+        }
+
+        for (idx, id) in day_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE schedule_days SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )?;
+        }
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -1411,6 +1532,7 @@ mod tests {
                 title: "Confirmed Bohol Trip".into(),
                 start_date: Some("2026-07-01".into()),
                 day_count: Some(4),
+                trim_mode: None,
             })
             .expect("update_trip should succeed");
 
@@ -1432,6 +1554,7 @@ mod tests {
                 title: "Confirmed Bohol Trip".into(),
                 start_date: None,
                 day_count: Some(2),
+                trim_mode: None,
             })
             .unwrap();
         assert_eq!(trimmed.day_count, 2);
@@ -1444,6 +1567,7 @@ mod tests {
             title: "X".into(),
             start_date: None,
             day_count: None,
+            trim_mode: None,
         });
         assert!(matches!(missing, Err(VaultError::NotFound(_))));
     }
@@ -1835,6 +1959,208 @@ mod tests {
         assert_eq!(d[0].sections[0].entries[0].id, e3.id);
         assert_eq!(d[1].sections[0].entries.len(), 1);
         assert_eq!(d[1].sections[0].entries[0].id, e2.id);
+    }
+
+    #[test]
+    fn reorder_days_moves_sections_and_entries_atomically_and_validates() {
+        let dir = TempDir::new().unwrap();
+        let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: Some("2026-06-12".into()),
+                day_count: Some(3),
+            })
+            .unwrap();
+
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let d1_id = days[0].id.clone();
+        let d2_id = days[1].id.clone();
+        let d3_id = days[2].id.clone();
+
+        // Populate Day 1, Day 2, Day 3 with custom sections and entries
+        let d1_morning = service.create_section(&d1_id, "Morning").unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d1_morning.id.clone(),
+                title: "D1 Ferry".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        let d2_evening = service.create_section(&d2_id, "Evening").unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: days[1].sections[0].id.clone(),
+                title: "D2 Resort".into(),
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d2_evening.id.clone(),
+                title: "D2 Sunset".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Validation: missing day, duplicate day, unknown trip
+        assert!(matches!(
+            service.reorder_days(&trip.id, &[d1_id.clone(), d2_id.clone()]),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.reorder_days(&trip.id, &[d1_id.clone(), d1_id.clone(), d3_id.clone()]),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.reorder_days("nonexistent-trip", &[d1_id.clone(), d2_id.clone(), d3_id.clone()]),
+            Err(VaultError::NotFound(_))
+        ));
+
+        // Reorder: [Day 3, Day 1, Day 2]
+        service
+            .reorder_days(&trip.id, &[d3_id.clone(), d1_id.clone(), d2_id.clone()])
+            .expect("reorder_days should succeed");
+
+        let reordered = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(reordered.len(), 3);
+        assert_eq!(reordered[0].id, d3_id);
+        assert_eq!(reordered[0].sort_order, 0);
+        assert_eq!(reordered[1].id, d1_id);
+        assert_eq!(reordered[1].sort_order, 1);
+        assert_eq!(reordered[1].sections[1].name, "Morning");
+        assert_eq!(reordered[1].sections[1].entries[0].title.as_deref(), Some("D1 Ferry"));
+        assert_eq!(reordered[2].id, d2_id);
+        assert_eq!(reordered[2].sort_order, 2);
+        assert_eq!(reordered[2].sections[0].entries[0].title.as_deref(), Some("D2 Resort"));
+        assert_eq!(reordered[2].sections[1].name, "Evening");
+        assert_eq!(reordered[2].sections[1].entries[0].title.as_deref(), Some("D2 Sunset"));
+    }
+
+    #[test]
+    fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
+        let dir = TempDir::new().unwrap();
+        let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(4),
+            })
+            .unwrap();
+
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let d2_all_day = days[1].sections[0].id.clone();
+        let d3_all_day = days[2].sections[0].id.clone();
+        let d4_all_day = days[3].sections[0].id.clone();
+
+        // Day 2 already has an entry in All-Day
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d2_all_day.clone(),
+                title: "D2 Existing".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Day 3 has an entry in All-Day and a custom section entry
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d3_all_day,
+                title: "D3 All-Day".into(),
+                notes: None,
+            })
+            .unwrap();
+        let d3_evening = service.create_section(&days[2].id, "Evening").unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d3_evening.id,
+                title: "D3 Evening".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Day 4 has an entry
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d4_all_day,
+                title: "D4 Morning Ferry".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Trimming to 2 days without trim_mode must fail when trimmed days have entries
+        let missing_mode = service.update_trip(UpdateTripInput {
+            id: trip.id.clone(),
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+            trim_mode: None,
+        });
+        assert!(matches!(missing_mode, Err(VaultError::Validation(_))));
+        assert_eq!(service.get_trip_schedule_days(&trip.id).unwrap().len(), 4);
+
+        // Mode 1: move_to_last_day_all_day rescues Day 3 & Day 4 entries into Day 2 All-Day in order
+        let rescued = service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(2),
+                trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+            })
+            .expect("move_to_last_day_all_day trim should succeed");
+        assert_eq!(rescued.day_count, 2);
+
+        let after_rescue = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(after_rescue.len(), 2);
+        let d2_titles: Vec<&str> = after_rescue[1].sections[0]
+            .entries
+            .iter()
+            .filter_map(|e| e.title.as_deref())
+            .collect();
+        assert_eq!(
+            d2_titles,
+            vec!["D2 Existing", "D3 All-Day", "D3 Evening", "D4 Morning Ferry"]
+        );
+
+        // Mode 2: delete_entries removes Day 2 and its entries when trimming from 2 -> 1
+        let deleted = service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(1),
+                trim_mode: Some(TrimDaysMode::DeleteEntries),
+            })
+            .expect("delete_entries trim should succeed");
+        assert_eq!(deleted.day_count, 1);
+
+        let after_delete = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(after_delete.len(), 1);
+        assert!(after_delete[0].sections[0].entries.is_empty());
+
+        // Growing back to 3 and trimming empty Day 3 -> 2 succeeds with trim_mode: None
+        service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(3),
+                trim_mode: None,
+            })
+            .unwrap();
+        let trimmed_empty = service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(2),
+                trim_mode: None,
+            })
+            .expect("trimming empty trailing days should succeed without trim_mode");
+        assert_eq!(trimmed_empty.day_count, 2);
     }
 
     #[test]
