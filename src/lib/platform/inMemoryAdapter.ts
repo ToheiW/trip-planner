@@ -2,8 +2,10 @@ import type { PlatformAdapter } from "./adapter";
 import type {
   Card,
   CreateCardInput,
+  CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  DeleteCardMode,
   MoveScheduleEntryInput,
   ScheduleDay,
   ScheduleEntry,
@@ -204,11 +206,15 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     if (!days) {
       throw new Error(`Trip ${tripId} not found`);
     }
+    const cardsById = new Map(this.cards.map((c) => [c.id, { ...c }]));
     return days.map((d) => ({
       ...d,
       sections: d.sections.map((s) => ({
         ...s,
-        entries: s.entries.map((e) => ({ ...e })),
+        entries: s.entries.map((e) => ({
+          ...e,
+          linkedCard: e.cardId ? (cardsById.get(e.cardId) ?? null) : null,
+        })),
       })),
     }));
   }
@@ -329,23 +335,54 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
       sortOrder: found.section.entries.length,
     };
     found.section.entries.push(entry);
-    return { ...entry };
+    return { ...entry, linkedCard: null };
+  }
+
+  async createLinkedEntry(input: CreateLinkedEntryInput): Promise<ScheduleEntry> {
+    const found = this.findSectionWithDay(input.sectionId);
+    if (!found) {
+      throw new Error(`Section ${input.sectionId} not found`);
+    }
+    const card = this.cards.find((c) => c.id === input.cardId);
+    if (!card) {
+      throw new Error(`Card ${input.cardId} not found`);
+    }
+    if (card.tripId !== found.day.tripId) {
+      throw new Error("Cannot link a Card to a Section in a different Trip");
+    }
+    const notes = input.notes?.trim() || null;
+    const entry: ScheduleEntry = {
+      id: this.genId("entry"),
+      sectionId: input.sectionId,
+      cardId: input.cardId,
+      title: null,
+      notes,
+      sortOrder: found.section.entries.length,
+    };
+    found.section.entries.push(entry);
+    return { ...entry, linkedCard: { ...card } };
   }
 
   async updateScheduleEntry(
     input: UpdateScheduleEntryInput
   ): Promise<ScheduleEntry> {
-    const title = input.title.trim();
-    if (!title) {
-      throw new Error("Schedule Entry title cannot be empty");
-    }
     const found = this.findEntryWithSection(input.id);
     if (!found) {
       throw new Error(`Schedule Entry ${input.id} not found`);
     }
+    const notes = input.notes?.trim() || null;
+    if (found.entry.cardId) {
+      found.entry.notes = notes;
+      const card = this.cards.find((c) => c.id === found.entry.cardId) ?? null;
+      return { ...found.entry, linkedCard: card ? { ...card } : null };
+    }
+    const title = (input.title ?? "").trim();
+    if (!title) {
+      throw new Error("Schedule Entry title cannot be empty");
+    }
     found.entry.title = title;
-    found.entry.notes = input.notes?.trim() || null;
-    return { ...found.entry };
+    found.entry.notes = notes;
+    return { ...found.entry, linkedCard: null };
   }
 
   async deleteScheduleEntry(entryId: string): Promise<void> {
@@ -472,11 +509,58 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     return { ...updated };
   }
 
-  async deleteCard(cardId: string): Promise<void> {
+  async deleteCard(cardId: string, mode?: DeleteCardMode): Promise<void> {
     const idx = this.cards.findIndex((c) => c.id === cardId);
     if (idx === -1) {
       throw new Error(`Card ${cardId} not found`);
     }
+    const card = this.cards[idx];
+    const linkedEntries: { section: Section; entry: ScheduleEntry }[] = [];
+    for (const days of this.daysByTrip.values()) {
+      for (const day of days) {
+        for (const section of day.sections) {
+          for (const entry of section.entries) {
+            if (entry.cardId === cardId) {
+              linkedEntries.push({ section, entry });
+            }
+          }
+        }
+      }
+    }
+
+    if (linkedEntries.length > 0) {
+      if (!mode) {
+        throw new Error(
+          "Card has linked Schedule Entries; specify delete_entries or detach_entries"
+        );
+      }
+      if (mode === "delete_entries") {
+        const affectedSections = new Set<Section>();
+        for (const { section, entry } of linkedEntries) {
+          section.entries = section.entries.filter((e) => e.id !== entry.id);
+          affectedSections.add(section);
+        }
+        for (const section of affectedSections) {
+          section.entries.forEach((e, i) => {
+            e.sortOrder = i;
+          });
+        }
+      } else {
+        const resolvedTitle =
+          card.title ?? card.sourceUrl ?? "Untitled Card";
+        for (const { entry } of linkedEntries) {
+          entry.cardId = null;
+          entry.title = resolvedTitle;
+          if (card.notes && entry.notes) {
+            entry.notes = `${card.notes}\n\n${entry.notes}`;
+          } else {
+            entry.notes = card.notes ?? entry.notes ?? null;
+          }
+          entry.linkedCard = null;
+        }
+      }
+    }
+
     this.cards.splice(idx, 1);
   }
 

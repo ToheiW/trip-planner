@@ -18,6 +18,7 @@ export interface ScheduleEntry {
   title: string | null;
   notes: string | null;
   sortOrder: number;
+  linkedCard?: Card | null;
 }
 
 export interface Section {
@@ -55,11 +56,19 @@ export interface CreateStandaloneEntryInput {
   notes: string | null;
 }
 
+export interface CreateLinkedEntryInput {
+  sectionId: string;
+  cardId: string;
+  notes?: string | null;
+}
+
 export interface UpdateScheduleEntryInput {
   id: string;
-  title: string;
+  title?: string | null;
   notes: string | null;
 }
+
+export type DeleteCardMode = "delete_entries" | "detach_entries";
 
 export interface MoveScheduleEntryInput {
   entryId: string;

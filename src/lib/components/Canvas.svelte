@@ -1,17 +1,34 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Card, Trip } from "../domain/types";
+  import type {
+    Card,
+    CreateLinkedEntryInput,
+    DeleteCardMode,
+    ScheduleDay,
+    Trip,
+  } from "../domain/types";
   import type { PlatformAdapter } from "../platform/adapter";
   import { isEditableTarget, parseClipboardContent } from "../canvas/clipboard";
+  import { formatCardDayBadge, formatDayTabLabel } from "../domain/scheduleFormat";
 
   let {
     trip,
     adapter,
+    days,
+    onCreateLinkedEntry,
+    onBadgeClick,
+    onScheduleChanged,
+    onStartScheduleDrag,
     onTripUpdated,
     onError,
   }: {
     trip: Trip;
     adapter: PlatformAdapter;
+    days: ScheduleDay[];
+    onCreateLinkedEntry: (input: CreateLinkedEntryInput) => Promise<void>;
+    onBadgeClick: (dayId: string, entryId: string | null) => void;
+    onScheduleChanged?: () => Promise<void>;
+    onStartScheduleDrag: (card: Card, clientX: number, clientY: number) => void;
     onTripUpdated: (updated: Trip) => void;
     onError: (message: string) => void;
   } = $props();
@@ -22,6 +39,11 @@
   let editTitle = $state("");
   let editNotes = $state("");
   let editSourceUrl = $state("");
+
+  let schedulePopoverCardId = $state<string | null>(null);
+  let schedulePopoverSectionId = $state("");
+  let schedulePopoverNote = $state("");
+  let pendingDeleteCard = $state<Card | null>(null);
   let panX = $state(0);
   let panY = $state(0);
   let zoom = $state(1);
@@ -227,6 +249,57 @@
       });
       cards = cards.map((c) => (c.id === updated.id ? updated : c));
       editingCardId = null;
+      await onScheduleChanged?.();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function getCardScheduleSummary(cardId: string): {
+    badge: string | null;
+    firstDayId: string | null;
+    firstEntryId: string | null;
+  } {
+    const dayIndices: number[] = [];
+    let firstDayId: string | null = null;
+    let firstEntryId: string | null = null;
+    days.forEach((day, dayIdx) => {
+      for (const section of day.sections) {
+        for (const entry of section.entries) {
+          if (entry.cardId === cardId) {
+            dayIndices.push(dayIdx);
+            if (!firstDayId) {
+              firstDayId = day.id;
+              firstEntryId = entry.id;
+            }
+          }
+        }
+      }
+    });
+    return {
+      badge: formatCardDayBadge(dayIndices),
+      firstDayId,
+      firstEntryId,
+    };
+  }
+
+  function openSchedulePopover(cardId: string) {
+    schedulePopoverCardId = cardId;
+    schedulePopoverSectionId = days[0]?.sections[0]?.id ?? "";
+    schedulePopoverNote = "";
+  }
+
+  async function submitSchedulePopover(event: SubmitEvent, cardId: string) {
+    event.preventDefault();
+    if (!schedulePopoverSectionId) return;
+    try {
+      await onCreateLinkedEntry({
+        sectionId: schedulePopoverSectionId,
+        cardId,
+        notes: schedulePopoverNote.trim() || null,
+      });
+      schedulePopoverCardId = null;
+      schedulePopoverNote = "";
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -275,19 +348,36 @@
     }
   }
 
-  async function handleDeleteSelectedCard() {
-    if (!selectedCardId) return;
-    const idToDelete = selectedCardId;
+  function hasLinkedEntries(cardId: string): boolean {
+    return days.some((d) =>
+      d.sections.some((s) => s.entries.some((e) => e.cardId === cardId))
+    );
+  }
+
+  async function executeDeleteCard(cardId: string, mode?: DeleteCardMode) {
     try {
-      await adapter.deleteCard(idToDelete);
-      cards = cards.filter((c) => c.id !== idToDelete);
-      selectedCardId = null;
-      if (editingCardId === idToDelete) {
-        editingCardId = null;
+      await adapter.deleteCard(cardId, mode);
+      cards = cards.filter((c) => c.id !== cardId);
+      if (selectedCardId === cardId) selectedCardId = null;
+      if (editingCardId === cardId) editingCardId = null;
+      pendingDeleteCard = null;
+      if (mode) {
+        await onScheduleChanged?.();
       }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  async function handleDeleteSelectedCard() {
+    if (!selectedCardId) return;
+    const card = cards.find((c) => c.id === selectedCardId);
+    if (!card) return;
+    if (hasLinkedEntries(card.id)) {
+      pendingDeleteCard = card;
+      return;
+    }
+    await executeDeleteCard(card.id);
   }
 
   function handleViewportWheel(event: WheelEvent) {
@@ -570,17 +660,33 @@
                   <h3 class="text-sm font-semibold text-slate-900 break-words">{card.title}</h3>
                 {/if}
               </div>
-              <button
-                type="button"
-                aria-label="Edit card"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  startEditingCard(card);
-                }}
-                class="shrink-0 px-1.5 py-0.5 text-[11px] font-medium rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
-              >
-                Edit
-              </button>
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-testid="schedule-grip"
+                  aria-label={`Drag ${card.title ?? card.sourceUrl ?? "card"} to schedule`}
+                  title="Drag to Schedule"
+                  onpointerdown={(e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    onStartScheduleDrag(card, e.clientX, e.clientY);
+                  }}
+                  class="px-1.5 py-0.5 text-[11px] font-medium rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50 cursor-grab active:cursor-grabbing transition"
+                >
+                  ⋮⋮
+                </button>
+                <button
+                  type="button"
+                  aria-label="Edit card"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    startEditingCard(card);
+                  }}
+                  class="px-1.5 py-0.5 text-[11px] font-medium rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
+                >
+                  Edit
+                </button>
+              </div>
             </div>
             {#if card.notes}
               <p class="text-xs text-slate-600 whitespace-pre-wrap break-words {card.title ? 'mt-1.5' : ''}">
@@ -603,9 +709,138 @@
             {#if !card.title && !card.notes && !card.sourceUrl}
               <p class="text-xs italic text-slate-400 mt-1">Empty Card — double-click to edit</p>
             {/if}
+
+            {@const schedSummary = getCardScheduleSummary(card.id)}
+            <div class="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-1.5 flex-wrap">
+              {#if schedSummary.badge}
+                <button
+                  type="button"
+                  aria-label={`Scheduled: ${schedSummary.badge}`}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    if (schedSummary.firstDayId) {
+                      onBadgeClick(schedSummary.firstDayId, schedSummary.firstEntryId);
+                    }
+                  }}
+                  class="px-2 py-0.5 text-[11px] font-medium rounded-full bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition"
+                >
+                  {schedSummary.badge}
+                </button>
+              {:else}
+                <span></span>
+              {/if}
+
+              <button
+                type="button"
+                aria-label="Add to Schedule"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  openSchedulePopover(card.id);
+                }}
+                class="px-2 py-0.5 text-[11px] font-medium rounded-md border border-slate-200 text-slate-600 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/60 transition"
+              >
+                Add to Schedule…
+              </button>
+            </div>
+
+            {#if schedulePopoverCardId === card.id}
+              <form
+                onsubmit={(e) => void submitSchedulePopover(e, card.id)}
+                onpointerdown={(e) => e.stopPropagation()}
+                class="mt-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2"
+              >
+                <div>
+                  <label for="sched-target-{card.id}" class="block text-[11px] font-medium text-slate-700 mb-1">
+                    Day &amp; Section
+                  </label>
+                  <select
+                    id="sched-target-{card.id}"
+                    aria-label="Schedule target"
+                    bind:value={schedulePopoverSectionId}
+                    class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {#each days as day, dayIdx (day.id)}
+                      {#each day.sections as sec (sec.id)}
+                        <option value={sec.id}>
+                          {formatDayTabLabel(dayIdx, trip.startDate)} · {sec.name}
+                        </option>
+                      {/each}
+                    {/each}
+                  </select>
+                </div>
+                <div>
+                  <label for="sched-note-{card.id}" class="sr-only">Entry note</label>
+                  <input
+                    id="sched-note-{card.id}"
+                    type="text"
+                    aria-label="Entry note"
+                    bind:value={schedulePopoverNote}
+                    placeholder="Optional entry note…"
+                    class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div class="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onclick={() => (schedulePopoverCardId = null)}
+                    class="px-2 py-1 text-[11px] rounded border border-slate-300 text-slate-600 hover:bg-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    class="px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600 text-white hover:bg-blue-700"
+                  >
+                    Add
+                  </button>
+                </div>
+              </form>
+            {/if}
           {/if}
         </article>
       {/each}
     </div>
   </section>
 </div>
+
+{#if pendingDeleteCard}
+  <div
+    class="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="delete-scheduled-card-heading"
+  >
+    <div class="w-full max-w-md rounded-xl bg-white shadow-xl border border-slate-200 p-5 space-y-4">
+      <h2 id="delete-scheduled-card-heading" class="text-base font-semibold text-slate-900">
+        Delete Scheduled Card
+      </h2>
+      <p class="text-sm text-slate-600">
+        <span class="font-medium text-slate-900">"{pendingDeleteCard.title ?? pendingDeleteCard.sourceUrl ?? "This Card"}"</span>
+        is linked to one or more Schedule Entries. Choose what to do with those entries:
+      </p>
+      <div class="flex flex-col gap-2 pt-1">
+        <button
+          type="button"
+          onclick={() => pendingDeleteCard && void executeDeleteCard(pendingDeleteCard.id, "delete_entries")}
+          class="w-full px-3.5 py-2 text-sm font-medium rounded-lg bg-red-600 text-white hover:bg-red-700 transition"
+        >
+          Delete Schedule Entries
+        </button>
+        <button
+          type="button"
+          onclick={() => pendingDeleteCard && void executeDeleteCard(pendingDeleteCard.id, "detach_entries")}
+          class="w-full px-3.5 py-2 text-sm font-medium rounded-lg border border-slate-300 text-slate-800 bg-white hover:bg-slate-50 transition"
+        >
+          Keep as Standalone Entries
+        </button>
+        <button
+          type="button"
+          onclick={() => (pendingDeleteCard = null)}
+          class="w-full px-3.5 py-2 text-sm rounded-lg text-slate-600 hover:bg-slate-100 transition"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

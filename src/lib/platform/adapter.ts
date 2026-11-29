@@ -1,8 +1,10 @@
 import type {
   Card,
   CreateCardInput,
+  CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  DeleteCardMode,
   MoveScheduleEntryInput,
   ScheduleDay,
   ScheduleEntry,
@@ -27,6 +29,7 @@ export interface PlatformAdapter {
   reorderSections(dayId: string, sectionIds: string[]): Promise<void>;
   deleteSection(sectionId: string): Promise<void>;
   createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<ScheduleEntry>;
+  createLinkedEntry(input: CreateLinkedEntryInput): Promise<ScheduleEntry>;
   updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<ScheduleEntry>;
   deleteScheduleEntry(entryId: string): Promise<void>;
   moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void>;
@@ -35,7 +38,7 @@ export interface PlatformAdapter {
   createCard(input: CreateCardInput): Promise<Card>;
   updateCard(input: UpdateCardInput): Promise<Card>;
   updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
-  deleteCard(cardId: string): Promise<void>;
+  deleteCard(cardId: string, mode?: DeleteCardMode): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   readClipboardText(): Promise<string | null>;
 }
