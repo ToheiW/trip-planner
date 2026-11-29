@@ -5,6 +5,7 @@
     CreateStandaloneEntryInput,
     MoveScheduleEntryInput,
     ScheduleDay,
+    TrimDaysMode,
     Trip,
     UpdateScheduleEntryInput,
   } from "./lib/domain/types";
@@ -28,6 +29,16 @@
 
   let showDeleteConfirm = $state(false);
   let deleting = $state(false);
+
+  let pendingTrimConfirm = $state<{
+    id: string;
+    title: string;
+    startDate: string | null;
+    dayCount: number;
+    trimmedDayCount: number;
+    trimmedEntriesCount: number;
+  } | null>(null);
+  let trimming = $state(false);
 
   let scheduleOpen = $state(false);
   let scheduleDays = $state<ScheduleDay[]>([]);
@@ -99,6 +110,11 @@
     await loadScheduleForTrip(activeTripId);
   }
 
+  async function handleReorderDays(tripId: string, dayIds: string[]) {
+    await adapter.reorderDays(tripId, dayIds);
+    await loadScheduleForTrip(activeTripId);
+  }
+
   onMount(async () => {
     try {
       const [path, loadedTrips] = await Promise.all([
@@ -149,11 +165,42 @@
         trips = [created, ...trips];
         activeTripId = created.id;
       } else if (tripModalMode === "edit" && activeTrip) {
+        const targetDays = Number(formDays);
+        const trimmedTitle = formTitle.trim();
+        if (!trimmedTitle) {
+          throw new Error("Trip title cannot be empty");
+        }
+        if (targetDays < 1) {
+          throw new Error("Trip must have at least 1 day");
+        }
+
+        if (targetDays < activeTrip.dayCount) {
+          const trimmedEntriesCount = scheduleDays
+            .slice(targetDays)
+            .reduce(
+              (sum, day) =>
+                sum + day.sections.reduce((s, sec) => s + sec.entries.length, 0),
+              0
+            );
+          if (trimmedEntriesCount > 0) {
+            pendingTrimConfirm = {
+              id: activeTrip.id,
+              title: trimmedTitle,
+              startDate: formStartDate.trim() || null,
+              dayCount: targetDays,
+              trimmedDayCount: activeTrip.dayCount - targetDays,
+              trimmedEntriesCount,
+            };
+            tripModalMode = null;
+            return;
+          }
+        }
+
         const updated = await adapter.updateTrip({
           id: activeTrip.id,
           title: formTitle,
           startDate: formStartDate.trim() || null,
-          dayCount: Number(formDays),
+          dayCount: targetDays,
         });
         trips = trips.map((t) => (t.id === updated.id ? updated : t));
         await loadScheduleForTrip(updated.id);
@@ -163,6 +210,28 @@
       formError = err instanceof Error ? err.message : String(err);
     } finally {
       submitting = false;
+    }
+  }
+
+  async function handleConfirmTrim(trimMode: TrimDaysMode) {
+    if (!pendingTrimConfirm) return;
+    trimming = true;
+    try {
+      const updated = await adapter.updateTrip({
+        id: pendingTrimConfirm.id,
+        title: pendingTrimConfirm.title,
+        startDate: pendingTrimConfirm.startDate,
+        dayCount: pendingTrimConfirm.dayCount,
+        trimMode,
+      });
+      trips = trips.map((t) => (t.id === updated.id ? updated : t));
+      await loadScheduleForTrip(updated.id);
+      pendingTrimConfirm = null;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+      pendingTrimConfirm = null;
+    } finally {
+      trimming = false;
     }
   }
 
@@ -295,6 +364,7 @@
             {activeDayId}
             onSelectDay={(id) => (activeDayId = id)}
             onClose={() => (scheduleOpen = false)}
+            onReorderDays={handleReorderDays}
             onCreateSection={handleCreateSection}
             onRenameSection={handleRenameSection}
             onReorderSections={handleReorderSections}
@@ -436,6 +506,58 @@
           class="px-3.5 py-1.5 text-sm font-medium rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
         >
           Confirm Delete
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if pendingTrimConfirm}
+  <div
+    class="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="trim-days-heading"
+  >
+    <div class="w-full max-w-md rounded-xl bg-white shadow-xl border border-slate-200 p-5 space-y-4">
+      <h2 id="trim-days-heading" class="text-base font-semibold text-slate-900">
+        Trim Trip Days
+      </h2>
+      <p class="text-sm text-slate-600">
+        Shortening this Trip removes {pendingTrimConfirm.trimmedDayCount}
+        {pendingTrimConfirm.trimmedDayCount === 1 ? "day" : "days"} containing
+        <span class="font-medium text-slate-900">
+          {pendingTrimConfirm.trimmedEntriesCount}
+          {pendingTrimConfirm.trimmedEntriesCount === 1
+            ? "Schedule Entry"
+            : "Schedule Entries"}
+        </span>.
+        Would you like to move them into Day {pendingTrimConfirm.dayCount}'s All-Day Section or delete them?
+      </p>
+      <div class="flex flex-wrap justify-end gap-2 pt-2">
+        <button
+          type="button"
+          onclick={() => (pendingTrimConfirm = null)}
+          disabled={trimming}
+          class="px-3 py-1.5 text-sm rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onclick={() => handleConfirmTrim("delete_entries")}
+          disabled={trimming}
+          class="px-3 py-1.5 text-sm font-medium rounded-lg border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50"
+        >
+          Delete Entries
+        </button>
+        <button
+          type="button"
+          onclick={() => handleConfirmTrim("move_to_last_day_all_day")}
+          disabled={trimming}
+          class="px-3.5 py-1.5 text-sm font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+        >
+          Move to Last Day's All-Day
         </button>
       </div>
     </div>

@@ -15,6 +15,7 @@ pub fn run() {
             commands::update_trip,
             commands::delete_trip,
             commands::get_trip_schedule_days,
+            commands::reorder_days,
             commands::create_section,
             commands::rename_section,
             commands::reorder_sections,

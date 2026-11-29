@@ -199,6 +199,38 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
         days.push(this.makeDay(existing.id, i));
       }
     } else if (targetDays < days.length) {
+      const trimmedDays = days.slice(targetDays);
+      const rescuedEntries: ScheduleEntry[] = [];
+      for (const day of trimmedDays) {
+        const sortedSections = [...day.sections].sort((a, b) => a.sortOrder - b.sortOrder);
+        for (const section of sortedSections) {
+          const sortedEntries = [...section.entries].sort((a, b) => a.sortOrder - b.sortOrder);
+          rescuedEntries.push(...sortedEntries);
+        }
+      }
+
+      if (rescuedEntries.length > 0) {
+        if (!input.trimMode) {
+          throw new Error(
+            "Trimmed days contain Schedule Entries; choose move_to_last_day_all_day or delete_entries"
+          );
+        }
+        if (input.trimMode === "move_to_last_day_all_day") {
+          const lastRemainingDay = days[targetDays - 1];
+          const allDay =
+            lastRemainingDay.sections.find((s) => s.isDefaultAllDay) ??
+            lastRemainingDay.sections[0];
+          const baseSort = allDay.entries.length;
+          rescuedEntries.forEach((entry, idx) => {
+            allDay.entries.push({
+              ...entry,
+              sectionId: allDay.id,
+              sortOrder: baseSort + idx,
+            });
+          });
+        }
+      }
+
       days.splice(targetDays);
     }
     this.daysByTrip.set(existing.id, days);
@@ -236,6 +268,30 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
         entries: s.entries.map((e) => ({ ...e })),
       })),
     }));
+  }
+
+  async reorderDays(tripId: string, dayIds: string[]): Promise<void> {
+    const days = this.daysByTrip.get(tripId);
+    if (!days) {
+      throw new Error(`Trip ${tripId} not found`);
+    }
+    if (days.length !== dayIds.length) {
+      throw new Error("Reorder list must include every Day of the Trip");
+    }
+    const byId = new Map(days.map((d) => [d.id, d]));
+    const seen = new Set<string>();
+    const reordered: ScheduleDay[] = [];
+    for (let i = 0; i < dayIds.length; i++) {
+      const id = dayIds[i];
+      const day = byId.get(id);
+      if (!day || seen.has(id)) {
+        throw new Error("Invalid Day ID in reorder list");
+      }
+      seen.add(id);
+      day.sortOrder = i;
+      reordered.push(day);
+    }
+    this.daysByTrip.set(tripId, reordered);
   }
 
   async createSection(dayId: string, name: string): Promise<Section> {
