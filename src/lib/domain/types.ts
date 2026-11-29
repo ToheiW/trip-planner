@@ -37,6 +37,12 @@ export interface ScheduleDay {
   sections: Section[];
 }
 
+export interface TripSnapshot {
+  cards: Card[];
+  groups: Group[];
+  scheduleDays: ScheduleDay[];
+}
+
 export interface CreateTripInput {
   title: string;
   startDate: string | null;
