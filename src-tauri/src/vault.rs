@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_schedule_entries.sql");
+const MIGRATION_0003: &str = include_str!("../migrations/0002_cards_and_camera.sql");
 
 #[derive(Debug, Error)]
 pub enum VaultError {
@@ -34,6 +35,7 @@ pub struct Trip {
     pub camera_x: f64,
     pub camera_y: f64,
     pub camera_zoom: f64,
+    pub camera_initialized: bool,
     pub day_count: usize,
     pub created_at: String,
     pub updated_at: String,
@@ -120,6 +122,63 @@ pub struct MoveScheduleEntryInput {
     pub target_index: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTripCameraInput {
+    pub trip_id: String,
+    pub camera_x: f64,
+    pub camera_y: f64,
+    pub camera_zoom: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub id: String,
+    pub trip_id: String,
+    pub group_id: Option<String>,
+    pub sort_order: i64,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub source_url: Option<String>,
+    pub image_path: Option<String>,
+    pub image_fit: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub width: f64,
+    pub image_height: f64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCardInput {
+    pub trip_id: String,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub source_url: Option<String>,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardPositionInput {
+    pub id: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
 pub struct VaultService {
     vault_root: PathBuf,
     conn: Mutex<Connection>,
@@ -167,7 +226,7 @@ impl VaultService {
 
         let mut stmt = conn.prepare(
             "SELECT t.id, t.title, t.start_date, t.camera_x, t.camera_y, t.camera_zoom,
-                    COUNT(d.id) AS day_count, t.created_at, t.updated_at
+                    t.camera_initialized, COUNT(d.id) AS day_count, t.created_at, t.updated_at
              FROM trips t
              LEFT JOIN schedule_days d ON d.trip_id = t.id
              GROUP BY t.id
@@ -175,7 +234,8 @@ impl VaultService {
         )?;
 
         let rows = stmt.query_map([], |row| {
-            let day_count: i64 = row.get(6)?;
+            let camera_initialized: i64 = row.get(6)?;
+            let day_count: i64 = row.get(7)?;
             Ok(Trip {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -183,9 +243,10 @@ impl VaultService {
                 camera_x: row.get(3)?,
                 camera_y: row.get(4)?,
                 camera_zoom: row.get(5)?,
+                camera_initialized: camera_initialized != 0,
                 day_count: day_count.max(0) as usize,
-                created_at: row.get(7)?,
-                updated_at: row.get(8)?,
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
             })
         })?;
 
@@ -240,6 +301,7 @@ impl VaultService {
             camera_x: 0.0,
             camera_y: 0.0,
             camera_zoom: 1.0,
+            camera_initialized: false,
             day_count,
             created_at: now.clone(),
             updated_at: now,
@@ -462,14 +524,15 @@ impl VaultService {
 
         let trip = tx.query_row(
             "SELECT t.id, t.title, t.start_date, t.camera_x, t.camera_y, t.camera_zoom,
-                    COUNT(d.id) AS day_count, t.created_at, t.updated_at
+                    t.camera_initialized, COUNT(d.id) AS day_count, t.created_at, t.updated_at
              FROM trips t
              LEFT JOIN schedule_days d ON d.trip_id = t.id
              WHERE t.id = ?1
              GROUP BY t.id",
             params![input.id],
             |row| {
-                let day_count: i64 = row.get(6)?;
+                let camera_initialized: i64 = row.get(6)?;
+                let day_count: i64 = row.get(7)?;
                 Ok(Trip {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -477,9 +540,10 @@ impl VaultService {
                     camera_x: row.get(3)?,
                     camera_y: row.get(4)?,
                     camera_zoom: row.get(5)?,
+                    camera_initialized: camera_initialized != 0,
                     day_count: day_count.max(0) as usize,
-                    created_at: row.get(7)?,
-                    updated_at: row.get(8)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
                 })
             },
         )?;
@@ -1019,6 +1083,228 @@ impl VaultService {
         tx.commit()?;
         Ok(())
     }
+
+    pub fn list_cards(&self, trip_id: &str) -> Result<Vec<Card>, VaultError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trips WHERE id = ?1)",
+            params![trip_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE trip_id = ?1
+             ORDER BY created_at ASC, id ASC",
+        )?;
+
+        let rows = stmt.query_map(params![trip_id], row_to_card)?;
+        let mut cards = Vec::new();
+        for row in rows {
+            cards.push(row?);
+        }
+        Ok(cards)
+    }
+
+    pub fn create_card(&self, input: CreateCardInput) -> Result<Card, VaultError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trips WHERE id = ?1)",
+            params![input.trip_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(VaultError::NotFound(format!(
+                "Trip {} not found",
+                input.trip_id
+            )));
+        }
+
+        let card_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let title = normalize_optional_text(input.title);
+        let notes = normalize_optional_text(input.notes);
+        let source_url = normalize_optional_text(input.source_url);
+
+        conn.execute(
+            "INSERT INTO cards (
+                id, trip_id, group_id, sort_order, title, notes, source_url,
+                image_path, image_fit, pos_x, pos_y, width, image_height,
+                created_at, updated_at
+             ) VALUES (?1, ?2, NULL, 0, ?3, ?4, ?5, NULL, 'fill', ?6, ?7, 240.0, 160.0, ?8, ?8)",
+            params![
+                card_id,
+                input.trip_id,
+                title,
+                notes,
+                source_url,
+                input.pos_x,
+                input.pos_y,
+                now
+            ],
+        )?;
+
+        let card = conn.query_row(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE id = ?1",
+            params![card_id],
+            row_to_card,
+        )?;
+
+        Ok(card)
+    }
+
+    pub fn update_card(&self, input: UpdateCardInput) -> Result<Card, VaultError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let now = Utc::now().to_rfc3339();
+        let title = normalize_optional_text(input.title);
+        let notes = normalize_optional_text(input.notes);
+        let source_url = normalize_optional_text(input.source_url);
+
+        let updated = conn.execute(
+            "UPDATE cards
+             SET title = ?1, notes = ?2, source_url = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![title, notes, source_url, now, input.id],
+        )?;
+        if updated == 0 {
+            return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
+        }
+
+        let card = conn.query_row(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE id = ?1",
+            params![input.id],
+            row_to_card,
+        )?;
+        Ok(card)
+    }
+
+    pub fn update_card_position(
+        &self,
+        input: UpdateCardPositionInput,
+    ) -> Result<Card, VaultError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let now = Utc::now().to_rfc3339();
+        let updated = conn.execute(
+            "UPDATE cards SET pos_x = ?1, pos_y = ?2, updated_at = ?3 WHERE id = ?4",
+            params![input.pos_x, input.pos_y, now, input.id],
+        )?;
+        if updated == 0 {
+            return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
+        }
+
+        let card = conn.query_row(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE id = ?1",
+            params![input.id],
+            row_to_card,
+        )?;
+        Ok(card)
+    }
+
+    pub fn delete_card(&self, card_id: &str) -> Result<(), VaultError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let deleted = conn.execute("DELETE FROM cards WHERE id = ?1", params![card_id])?;
+        if deleted == 0 {
+            return Err(VaultError::NotFound(format!("Card {card_id} not found")));
+        }
+        Ok(())
+    }
+
+    pub fn update_trip_camera(&self, input: UpdateTripCameraInput) -> Result<Trip, VaultError> {
+        if !input.camera_zoom.is_finite() || input.camera_zoom <= 0.0 {
+            return Err(VaultError::Validation(
+                "Camera zoom must be a positive finite number".into(),
+            ));
+        }
+        if !input.camera_x.is_finite() || !input.camera_y.is_finite() {
+            return Err(VaultError::Validation(
+                "Camera coordinates must be finite numbers".into(),
+            ));
+        }
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let now = Utc::now().to_rfc3339();
+        let updated = conn.execute(
+            "UPDATE trips
+             SET camera_x = ?1, camera_y = ?2, camera_zoom = ?3, camera_initialized = 1, updated_at = ?4
+             WHERE id = ?5",
+            params![input.camera_x, input.camera_y, input.camera_zoom, now, input.trip_id],
+        )?;
+        if updated == 0 {
+            return Err(VaultError::NotFound(format!(
+                "Trip {} not found",
+                input.trip_id
+            )));
+        }
+
+        let trip = conn.query_row(
+            "SELECT t.id, t.title, t.start_date, t.camera_x, t.camera_y, t.camera_zoom,
+                    t.camera_initialized, COUNT(d.id) AS day_count, t.created_at, t.updated_at
+             FROM trips t
+             LEFT JOIN schedule_days d ON d.trip_id = t.id
+             WHERE t.id = ?1
+             GROUP BY t.id",
+            params![input.trip_id],
+            |row| {
+                let camera_initialized: i64 = row.get(6)?;
+                let day_count: i64 = row.get(7)?;
+                Ok(Trip {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    start_date: row.get(2)?,
+                    camera_x: row.get(3)?,
+                    camera_y: row.get(4)?,
+                    camera_zoom: row.get(5)?,
+                    camera_initialized: camera_initialized != 0,
+                    day_count: day_count.max(0) as usize,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
+                })
+            },
+        )?;
+        Ok(trip)
+    }
 }
 
 fn normalize_optional_text(value: Option<String>) -> Option<String> {
@@ -1069,6 +1355,27 @@ fn load_section_entries(conn: &Connection, section_id: &str) -> Result<Vec<Sched
     Ok(entries)
 }
 
+
+fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {
+    Ok(Card {
+        id: row.get(0)?,
+        trip_id: row.get(1)?,
+        group_id: row.get(2)?,
+        sort_order: row.get(3)?,
+        title: row.get(4)?,
+        notes: row.get(5)?,
+        source_url: row.get(6)?,
+        image_path: row.get(7)?,
+        image_fit: row.get(8)?,
+        pos_x: row.get(9)?,
+        pos_y: row.get(10)?,
+        width: row.get(11)?,
+        image_height: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+    })
+}
+
 fn insert_schedule_day_with_all_day_section(
     conn: &Connection,
     trip_id: &str,
@@ -1096,7 +1403,7 @@ fn run_migrations(conn: &Connection) -> Result<(), VaultError> {
         );",
     )?;
 
-    let migrations: &[(i64, &str)] = &[(1, MIGRATION_0001), (2, MIGRATION_0002)];
+    let migrations: &[(i64, &str)] = &[(1, MIGRATION_0001), (2, MIGRATION_0002), (3, MIGRATION_0003)];
     for (version, sql) in migrations {
         let already_applied: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM _migrations WHERE version = ?1)",
@@ -1854,5 +2161,181 @@ mod tests {
             })
             .expect("trimming empty trailing days should succeed without trim_mode");
         assert_eq!(trimmed_empty.day_count, 2);
+    }
+
+    #[test]
+    fn create_card_and_list_cards_persist_blank_text_and_link_cards() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let service = VaultService::open(vault_root.clone()).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: None,
+            })
+            .unwrap();
+
+        let blank = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: None,
+                notes: None,
+                source_url: None,
+                pos_x: 120.5,
+                pos_y: 80.0,
+            })
+            .expect("blank card should be created");
+
+        assert_eq!(blank.trip_id, trip.id);
+        assert_eq!(blank.pos_x, 120.5);
+        assert_eq!(blank.pos_y, 80.0);
+        assert_eq!(blank.width, 240.0);
+        assert_eq!(blank.image_fit, "fill");
+        assert_eq!(blank.title, None);
+
+        let link = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("  airbnb.com  ".into()),
+                notes: Some("Oceanfront villa".into()),
+                source_url: Some("https://www.airbnb.com/rooms/123".into()),
+                pos_x: 400.0,
+                pos_y: 220.0,
+            })
+            .expect("link card should be created");
+
+        assert_eq!(link.title.as_deref(), Some("airbnb.com"));
+        assert_eq!(link.notes.as_deref(), Some("Oceanfront villa"));
+        assert_eq!(
+            link.source_url.as_deref(),
+            Some("https://www.airbnb.com/rooms/123")
+        );
+
+        let cards = service.list_cards(&trip.id).unwrap();
+        assert_eq!(cards.len(), 2);
+
+        // Missing trip returns NotFound
+        let missing = service.create_card(CreateCardInput {
+            trip_id: "nonexistent".into(),
+            title: None,
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        });
+        assert!(matches!(missing, Err(VaultError::NotFound(_))));
+    }
+
+    #[test]
+    fn update_card_position_and_delete_card_persist_changes() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Palawan".into(),
+                start_date: None,
+                day_count: None,
+            })
+            .unwrap();
+
+        let card = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Old Title".into()),
+                notes: None,
+                source_url: None,
+                pos_x: 10.0,
+                pos_y: 20.0,
+            })
+            .unwrap();
+
+        let updated = service
+            .update_card(UpdateCardInput {
+                id: card.id.clone(),
+                title: Some("El Nido Lagoon".into()),
+                notes: Some("Book kayak early".into()),
+                source_url: Some("https://example.com/lagoon".into()),
+            })
+            .expect("update_card should succeed");
+
+        assert_eq!(updated.title.as_deref(), Some("El Nido Lagoon"));
+        assert_eq!(updated.notes.as_deref(), Some("Book kayak early"));
+        assert_eq!(
+            updated.source_url.as_deref(),
+            Some("https://example.com/lagoon")
+        );
+        assert_eq!(updated.pos_x, 10.0);
+
+        let moved = service
+            .update_card_position(UpdateCardPositionInput {
+                id: card.id.clone(),
+                pos_x: 345.5,
+                pos_y: -120.25,
+            })
+            .expect("update_card_position should succeed");
+
+        assert_eq!(moved.pos_x, 345.5);
+        assert_eq!(moved.pos_y, -120.25);
+        assert_eq!(moved.title.as_deref(), Some("El Nido Lagoon"));
+
+        service
+            .delete_card(&card.id)
+            .expect("delete_card should succeed");
+        assert!(service.list_cards(&trip.id).unwrap().is_empty());
+
+        let missing = service.delete_card(&card.id);
+        assert!(matches!(missing, Err(VaultError::NotFound(_))));
+    }
+
+    #[test]
+    fn update_trip_camera_persists_pan_zoom_and_initialized_flag() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let service = VaultService::open(vault_root.clone()).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Bohol".into(),
+                start_date: None,
+                day_count: None,
+            })
+            .unwrap();
+        assert!(!trip.camera_initialized);
+        assert_eq!(trip.camera_x, 0.0);
+        assert_eq!(trip.camera_y, 0.0);
+        assert_eq!(trip.camera_zoom, 1.0);
+
+        let updated = service
+            .update_trip_camera(UpdateTripCameraInput {
+                trip_id: trip.id.clone(),
+                camera_x: -180.5,
+                camera_y: 95.25,
+                camera_zoom: 1.4,
+            })
+            .expect("update_trip_camera should succeed");
+
+        assert!(updated.camera_initialized);
+        assert_eq!(updated.camera_x, -180.5);
+        assert_eq!(updated.camera_y, 95.25);
+        assert_eq!(updated.camera_zoom, 1.4);
+
+        drop(service);
+        let reopened = VaultService::open(vault_root).unwrap();
+        let trips = reopened.list_trips().unwrap();
+        assert!(trips[0].camera_initialized);
+        assert_eq!(trips[0].camera_x, -180.5);
+        assert_eq!(trips[0].camera_y, 95.25);
+        assert_eq!(trips[0].camera_zoom, 1.4);
+
+        let invalid_zoom = reopened.update_trip_camera(UpdateTripCameraInput {
+            trip_id: trip.id,
+            camera_x: 0.0,
+            camera_y: 0.0,
+            camera_zoom: 0.0,
+        });
+        assert!(matches!(invalid_zoom, Err(VaultError::Validation(_))));
     }
 }

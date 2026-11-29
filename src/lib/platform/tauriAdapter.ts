@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { PlatformAdapter } from "./adapter";
 import type {
+  Card,
+  CreateCardInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
   MoveScheduleEntryInput,
@@ -8,7 +10,10 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  UpdateCardInput,
+  UpdateCardPositionInput,
   UpdateScheduleEntryInput,
+  UpdateTripCameraInput,
   UpdateTripInput,
 } from "../domain/types";
 
@@ -39,5 +44,15 @@ export function createTauriAdapter(): PlatformAdapter {
       invoke<void>("delete_schedule_entry", { entryId }),
     moveScheduleEntry: (input: MoveScheduleEntryInput) =>
       invoke<void>("move_schedule_entry", { input }),
+    updateTripCamera: (input: UpdateTripCameraInput) =>
+      invoke<Trip>("update_trip_camera", { input }),
+    listCards: (tripId: string) => invoke<Card[]>("list_cards", { tripId }),
+    createCard: (input: CreateCardInput) => invoke<Card>("create_card", { input }),
+    updateCard: (input: UpdateCardInput) => invoke<Card>("update_card", { input }),
+    updateCardPosition: (input: UpdateCardPositionInput) =>
+      invoke<Card>("update_card_position", { input }),
+    deleteCard: (cardId: string) => invoke<void>("delete_card", { cardId }),
+    openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+    readClipboardText: () => invoke<string | null>("read_clipboard_text"),
   };
 }
