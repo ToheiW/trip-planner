@@ -1,0 +1,599 @@
+import type {
+  AttachImageBytesInput,
+  AttachImageFileInput,
+  Card,
+  CreateCardFromImageBytesInput,
+  CreateCardFromImageFileInput,
+  CreateCardInput,
+  CreateGroupInput,
+  CreateLinkedEntryInput,
+  CreateStandaloneEntryInput,
+  CreateTripInput,
+  DeleteCardMode,
+  Group,
+  MoveCardInput,
+  MoveGroupInput,
+  MoveScheduleEntryInput,
+  ScheduleDay,
+  Trip,
+  UpdateCardImageFitInput,
+  UpdateCardInput,
+  UpdateGroupInput,
+  UpdateScheduleEntryInput,
+  UpdateTripCameraInput,
+  UpdateTripInput,
+} from "../domain/types";
+import { formatCardDayBadge } from "../domain/scheduleFormat";
+import { parseClipboardContent } from "../canvas/clipboard";
+import type { PlatformAdapter } from "../platform/adapter";
+
+export interface CardScheduleSummary {
+  badge: string | null;
+  dayIndices: number[];
+  entryCount: number;
+  firstDayId: string | null;
+  firstEntryId: string | null;
+}
+
+export type GroupChild =
+  | { kind: "card"; card: Card }
+  | { kind: "group"; group: Group };
+
+export type UpdateTripResult =
+  | { status: "updated"; trip: Trip }
+  | {
+      status: "needs_trim_confirmation";
+      trimmedDayCount: number;
+      affectedEntryCount: number;
+    };
+
+export type DeleteCardResult =
+  | { status: "deleted" }
+  | { status: "needs_delete_mode"; linkedEntryCount: number };
+
+export interface ScheduleDragState {
+  card: Card;
+  clientX: number;
+  clientY: number;
+  active: boolean;
+  hoveredSectionId: string | null;
+}
+
+type PreviewTarget = {
+  kind?: "position" | "resize" | "wrapWidth" | "move" | "reparent";
+  targetGroupId?: string | null;
+  targetParentGroupId?: string | null;
+  targetIndex?: number | null;
+  posX?: number | null;
+  posY?: number | null;
+};
+
+export interface PreviewSession<T extends Card | Group> {
+  readonly active: boolean;
+  preview(patch: Partial<T>): void;
+  cancel(): void;
+  commit(target?: PreviewTarget): Promise<void>;
+}
+
+const IMAGE_EXTENSIONS = new Set([
+  "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff",
+  "tif", "avif", "svg",
+]);
+
+function replaceById<T extends { id: string }>(items: T[], replacement: T): T[] {
+  return items.map((item) => (item.id === replacement.id ? replacement : item));
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+export class VaultState {
+  vaultPath = $state("");
+  trips = $state<Trip[]>([]);
+  activeTripId = $state<string | null>(null);
+  loading = $state(true);
+  loadedTripId = $state<string | null>(null);
+  errorMessage = $state<string | null>(null);
+
+  cards = $state<Card[]>([]);
+  groups = $state<Group[]>([]);
+  scheduleDays = $state<ScheduleDay[]>([]);
+  scheduleOpen = $state(false);
+  activeDayId = $state<string | null>(null);
+  highlightedEntryId = $state<string | null>(null);
+  scheduleDrag = $state<ScheduleDragState | null>(null);
+
+  private requestSequence = 0;
+  private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private previews = new Set<{ cancel(): void }>();
+  private disposed = false;
+
+  constructor(readonly adapter: PlatformAdapter) {}
+
+  get activeTrip(): Trip | null {
+    return this.trips.find((trip) => trip.id === this.activeTripId) ?? null;
+  }
+
+  get rootCards(): Card[] {
+    return this.cards.filter((card) => card.groupId === null);
+  }
+
+  get rootGroups(): Group[] {
+    return this.groups.filter((group) => group.parentGroupId === null);
+  }
+
+  get activeDay(): ScheduleDay | null {
+    return this.scheduleDays.find((day) => day.id === this.activeDayId)
+      ?? this.scheduleDays[0]
+      ?? null;
+  }
+
+  get defaultSectionId(): string | null {
+    return this.activeDay?.sections.find((section) => section.isDefaultAllDay)?.id
+      ?? this.activeDay?.sections[0]?.id
+      ?? null;
+  }
+
+  cardScheduleMap = $derived.by((): Map<string, CardScheduleSummary> => {
+    const entries = new Map<string, { days: number[]; count: number; dayId: string; entryId: string }>();
+    this.scheduleDays.forEach((day, dayIndex) => {
+      for (const section of day.sections) {
+        for (const entry of section.entries) {
+          if (!entry.cardId) continue;
+          const current = entries.get(entry.cardId);
+          if (current) {
+            current.days.push(dayIndex);
+            current.count += 1;
+          } else {
+            entries.set(entry.cardId, {
+              days: [dayIndex], count: 1, dayId: day.id, entryId: entry.id,
+            });
+          }
+        }
+      }
+    });
+    return new Map(Array.from(entries, ([cardId, value]) => [cardId, {
+      badge: formatCardDayBadge(value.days),
+      dayIndices: Array.from(new Set(value.days)).sort((a, b) => a - b),
+      entryCount: value.count,
+      firstDayId: value.dayId,
+      firstEntryId: value.entryId,
+    }]));
+  });
+
+  childrenByGroup = $derived.by((): Map<string, GroupChild[]> => {
+    const indexed = new Map<string, Array<{ child: GroupChild; order: number }>>();
+    const add = (id: string, child: GroupChild, order: number) => {
+      const list = indexed.get(id) ?? [];
+      list.push({ child, order });
+      indexed.set(id, list);
+    };
+    for (const card of this.cards) if (card.groupId) add(card.groupId, { kind: "card", card }, card.sortOrder);
+    for (const group of this.groups) if (group.parentGroupId) add(group.parentGroupId, { kind: "group", group }, group.sortOrder);
+    return new Map(Array.from(indexed, ([groupId, list]) => [
+      groupId,
+      list.sort((a, b) => a.order - b.order).map(({ child }) => child),
+    ]));
+  });
+
+  childrenOfGroup(groupId: string): GroupChild[] {
+    return this.childrenByGroup.get(groupId) ?? [];
+  }
+
+  async load(): Promise<void> {
+    const sequence = ++this.requestSequence;
+    this.disposed = false;
+    this.loading = true;
+    try {
+      const [path, trips] = await Promise.all([
+        this.adapter.getVaultPath(),
+        this.adapter.listTrips(),
+      ]);
+      if (sequence !== this.requestSequence || this.disposed) return;
+      const firstTripId = trips[0]?.id ?? null;
+      this.activeTripId = firstTripId;
+      if (firstTripId) await this.loadActiveTrip(firstTripId, sequence);
+      else this.clearActiveTripState();
+      if (sequence !== this.requestSequence || this.disposed) return;
+      this.vaultPath = path;
+      this.trips = trips;
+    } finally {
+      if (sequence === this.requestSequence && !this.disposed) this.loading = false;
+    }
+  }
+
+  async selectTrip(tripId: string | null): Promise<void> {
+    if (tripId === this.activeTripId && tripId === this.loadedTripId) return;
+    const sequence = ++this.requestSequence;
+    this.cancelPreviews();
+    this.clearHighlight();
+    this.scheduleDrag = null;
+    this.activeTripId = tripId;
+    this.clearActiveTripState();
+    if (tripId) await this.loadActiveTrip(tripId, sequence);
+  }
+
+  private async loadActiveTrip(tripId: string, sequence = ++this.requestSequence): Promise<void> {
+    let cards: Card[];
+    let groups: Group[];
+    let days: ScheduleDay[];
+    try {
+      [cards, groups, days] = await Promise.all([
+        this.adapter.listCards(tripId),
+        this.adapter.listGroups(tripId),
+        this.adapter.getTripScheduleDays(tripId),
+      ]);
+    } catch (error) {
+      if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== tripId) return;
+      throw error;
+    }
+    if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== tripId) return;
+    this.cards = cards;
+    this.groups = groups;
+    this.scheduleDays = days;
+    this.loadedTripId = tripId;
+    this.activeDayId = days[0]?.id ?? null;
+  }
+
+  private clearActiveTripState(): void {
+    this.cards = [];
+    this.groups = [];
+    this.scheduleDays = [];
+    this.activeDayId = null;
+    this.loadedTripId = null;
+  }
+
+  async reloadSchedule(tripId = this.activeTripId): Promise<void> {
+    if (!tripId) { this.scheduleDays = []; return; }
+    const sequence = this.requestSequence;
+    const days = await this.adapter.getTripScheduleDays(tripId);
+    if (sequence !== this.requestSequence || tripId !== this.activeTripId) return;
+    this.scheduleDays = days;
+    if (!days.some((day) => day.id === this.activeDayId)) this.activeDayId = days[0]?.id ?? null;
+  }
+
+  async reloadCanvas(tripId = this.activeTripId): Promise<void> {
+    if (!tripId) { this.cards = []; this.groups = []; return; }
+    const sequence = this.requestSequence;
+    const [cards, groups] = await Promise.all([
+      this.adapter.listCards(tripId), this.adapter.listGroups(tripId),
+    ]);
+    if (sequence !== this.requestSequence || tripId !== this.activeTripId) return;
+    this.cards = cards;
+    this.groups = groups;
+  }
+
+  async createTrip(input: CreateTripInput): Promise<Trip> {
+    const trip = await this.adapter.createTrip(input);
+    this.trips = [trip, ...this.trips];
+    await this.selectTrip(trip.id);
+    return trip;
+  }
+
+  async updateTrip(input: UpdateTripInput): Promise<UpdateTripResult> {
+    const title = input.title.trim();
+    if (!title) throw new Error("Trip title cannot be empty");
+    const dayCount = input.dayCount ?? this.trips.find((trip) => trip.id === input.id)?.dayCount ?? 1;
+    if (dayCount < 1) throw new Error("Trip must have at least 1 day");
+    const existing = this.trips.find((trip) => trip.id === input.id);
+    if (existing && dayCount < existing.dayCount && !input.trimMode) {
+      const affected = this.scheduleDays.slice(dayCount).reduce(
+        (sum, day) => sum + day.sections.reduce((sectionSum, section) => sectionSum + section.entries.length, 0), 0,
+      );
+      if (affected > 0) return {
+        status: "needs_trim_confirmation",
+        trimmedDayCount: existing.dayCount - dayCount,
+        affectedEntryCount: affected,
+      };
+    }
+    const trip = await this.adapter.updateTrip({ ...input, title, dayCount });
+    this.trips = replaceById(this.trips, trip);
+    if (trip.id === this.activeTripId) await this.reloadSchedule(trip.id);
+    return { status: "updated", trip };
+  }
+
+  async deleteTrip(tripId: string): Promise<void> {
+    await this.adapter.deleteTrip(tripId);
+    this.trips = this.trips.filter((trip) => trip.id !== tripId);
+    if (this.activeTripId === tripId) await this.selectTrip(this.trips[0]?.id ?? null);
+  }
+
+  async updateTripCamera(input: UpdateTripCameraInput): Promise<Trip> {
+    const trip = await this.adapter.updateTripCamera(input);
+    this.trips = replaceById(this.trips, trip);
+    return trip;
+  }
+
+  async createCard(input: CreateCardInput): Promise<Card> {
+    const card = await this.adapter.createCard(input);
+    if (input.tripId === this.activeTripId) this.cards = [...this.cards, card];
+    return card;
+  }
+
+  async updateCard(input: UpdateCardInput): Promise<Card> {
+    const linked = this.cardScheduleMap.has(input.id);
+    const card = await this.adapter.updateCard(input);
+    this.cards = replaceById(this.cards, card);
+    if (linked) await this.reloadSchedule();
+    return card;
+  }
+
+  private async replaceCardAndSync(promise: Promise<Card>, cardId: string): Promise<Card> {
+    const linked = this.cardScheduleMap.has(cardId);
+    const card = await promise;
+    this.cards = replaceById(this.cards, card);
+    if (linked) await this.reloadSchedule();
+    return card;
+  }
+
+  attachImageBytes(input: AttachImageBytesInput): Promise<Card> {
+    return this.replaceCardAndSync(this.adapter.attachImageBytesToCard(input), input.cardId);
+  }
+
+  attachImageFile(input: AttachImageFileInput): Promise<Card> {
+    return this.replaceCardAndSync(this.adapter.attachImageFileToCard(input), input.cardId);
+  }
+
+  updateCardImageFit(input: UpdateCardImageFitInput): Promise<Card> {
+    return this.replaceCardAndSync(this.adapter.updateCardImageFit(input), input.id);
+  }
+
+  async createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card> {
+    const card = await this.adapter.createCardFromImageBytes(input);
+    this.cards = [...this.cards, card];
+    return card;
+  }
+
+  async createCardFromImageFile(input: CreateCardFromImageFileInput): Promise<Card> {
+    const card = await this.adapter.createCardFromImageFile(input);
+    this.cards = [...this.cards, card];
+    return card;
+  }
+
+  async pasteFromClipboard(selectedCardId: string | null, position: { x: number; y: number }): Promise<Card | null> {
+    const image = await this.adapter.readClipboardImage();
+    if (image) {
+      return selectedCardId
+        ? this.attachImageBytes({ cardId: selectedCardId, bytes: image.bytes, extension: image.extension })
+        : this.createCardFromImageBytes({ tripId: this.requireTripId(), bytes: image.bytes, extension: image.extension, posX: position.x, posY: position.y });
+    }
+    const parsed = parseClipboardContent(await this.adapter.readClipboardText());
+    if (!parsed) return null;
+    if (parsed.kind === "url" && selectedCardId) {
+      const card = this.cards.find((candidate) => candidate.id === selectedCardId);
+      if (card) return this.updateCard({ id: card.id, title: card.title ?? parsed.defaultTitle, notes: card.notes, sourceUrl: parsed.url });
+    }
+    return this.createCard(parsed.kind === "url"
+      ? { tripId: this.requireTripId(), title: parsed.defaultTitle, sourceUrl: parsed.url, notes: null, posX: position.x, posY: position.y }
+      : { tripId: this.requireTripId(), title: null, sourceUrl: null, notes: parsed.text, posX: position.x, posY: position.y });
+  }
+
+  async importImageFiles(paths: string[], position: { x: number; y: number }): Promise<Card[]> {
+    const supported = paths.filter((path) => IMAGE_EXTENSIONS.has(path.split(".").pop()?.toLowerCase() ?? ""));
+    const cards: Card[] = [];
+    for (let index = 0; index < supported.length; index += 1) {
+      cards.push(await this.createCardFromImageFile({
+        tripId: this.requireTripId(), filePath: supported[index],
+        posX: position.x + index * 24, posY: position.y + index * 24,
+      }));
+    }
+    return cards;
+  }
+
+  async pickAndImportImages(position: { x: number; y: number }): Promise<Card[]> {
+    const paths = await this.adapter.pickImageFiles({ multiple: true });
+    return this.importImageFiles(paths, position);
+  }
+
+  async pickAndAttachImage(cardId: string): Promise<Card | null> {
+    const paths = await this.adapter.pickImageFiles({ multiple: false });
+    if (!paths[0]) return null;
+    return this.attachImageFile({ cardId, filePath: paths[0] });
+  }
+
+  async deleteCard(cardId: string, mode?: DeleteCardMode): Promise<DeleteCardResult> {
+    const summary = this.cardScheduleMap.get(cardId);
+    if (summary && !mode) return { status: "needs_delete_mode", linkedEntryCount: summary.entryCount };
+    await this.adapter.deleteCard(cardId, mode);
+    this.cards = this.cards.filter((card) => card.id !== cardId);
+    if (summary) await this.reloadSchedule();
+    return { status: "deleted" };
+  }
+
+  async createGroup(input: CreateGroupInput): Promise<Group> {
+    const group = await this.adapter.createGroup(input);
+    this.groups = [...this.groups, group];
+    return group;
+  }
+
+  async updateGroup(input: UpdateGroupInput): Promise<Group> {
+    const group = await this.adapter.updateGroup(input);
+    this.groups = replaceById(this.groups, group);
+    return group;
+  }
+
+  async moveCard(input: MoveCardInput): Promise<void> {
+    await this.adapter.moveCard(input);
+    await this.reloadCanvas();
+  }
+
+  async moveGroup(input: MoveGroupInput): Promise<void> {
+    await this.adapter.moveGroup(input);
+    await this.reloadCanvas();
+  }
+
+  async deleteGroup(groupId: string): Promise<void> {
+    await this.adapter.deleteGroup(groupId);
+    await this.reloadCanvas();
+  }
+
+  beginCardPreview(cardId: string): PreviewSession<Card> {
+    return this.beginPreview("card", cardId) as PreviewSession<Card>;
+  }
+
+  beginGroupPreview(groupId: string): PreviewSession<Group> {
+    return this.beginPreview("group", groupId) as PreviewSession<Group>;
+  }
+
+  private beginPreview(kind: "card" | "group", id: string): PreviewSession<Card | Group> {
+    const collection = kind === "card" ? this.cards : this.groups;
+    const found = collection.find((item) => item.id === id);
+    if (!found) throw new Error(`${kind === "card" ? "Card" : "Group"} ${id} not found`);
+    const baseline = { ...found } as Card | Group;
+    let active = true;
+    const session = {
+      get active() { return active; },
+      preview: (patch: Partial<Card | Group>) => {
+        if (!active) return;
+        if (kind === "card") {
+          const cardPatch = patch as Partial<Card>;
+          const current = this.cards.find((card) => card.id === id);
+          if (!current) return;
+          const next = { ...current, ...cardPatch } as Card;
+          if (cardPatch.posX !== undefined) next.posX = round2(cardPatch.posX);
+          if (cardPatch.posY !== undefined) next.posY = round2(cardPatch.posY);
+          if (cardPatch.width !== undefined) next.width = clamp(cardPatch.width, 180, 640);
+          if (cardPatch.imageHeight !== undefined) next.imageHeight = clamp(cardPatch.imageHeight, 100, 600);
+          this.cards = replaceById(this.cards, next);
+        } else {
+          const groupPatch = patch as Partial<Group>;
+          const current = this.groups.find((group) => group.id === id);
+          if (!current) return;
+          const next = { ...current, ...groupPatch } as Group;
+          if (groupPatch.posX !== undefined) next.posX = round2(groupPatch.posX);
+          if (groupPatch.posY !== undefined) next.posY = round2(groupPatch.posY);
+          if (groupPatch.wrapWidth !== undefined && groupPatch.wrapWidth !== null) next.wrapWidth = clamp(groupPatch.wrapWidth, 280, 1400);
+          this.groups = replaceById(this.groups, next);
+        }
+      },
+      cancel: () => settle(true),
+      commit: async (target: PreviewTarget = {}) => {
+        if (!active) return;
+        const current = (kind === "card" ? this.cards : this.groups).find((item) => item.id === id);
+        if (!current) { settle(true); return; }
+        try {
+          if (kind === "card") {
+            const card = current as Card;
+            const original = baseline as Card;
+            if (target.kind === "move" || target.kind === "reparent" || target.targetGroupId !== undefined) {
+              await this.adapter.moveCard({ cardId: id, targetGroupId: target.targetGroupId !== undefined ? target.targetGroupId : card.groupId, targetIndex: target.targetIndex, posX: target.posX ?? card.posX, posY: target.posY ?? card.posY });
+              settle(false); await this.reloadCanvas(); return;
+            }
+            if (target.kind === "resize" || card.width !== original.width || card.imageHeight !== original.imageHeight) {
+              const saved = await this.adapter.updateCardSize({ id, width: card.width, imageHeight: card.imageHeight });
+              this.cards = replaceById(this.cards, saved);
+            } else {
+              const saved = await this.adapter.updateCardPosition({ id, posX: card.posX, posY: card.posY });
+              this.cards = replaceById(this.cards, saved);
+            }
+          } else {
+            const group = current as Group;
+            const original = baseline as Group;
+            if (target.kind === "move" || target.kind === "reparent" || target.targetParentGroupId !== undefined) {
+              await this.adapter.moveGroup({ groupId: id, targetParentGroupId: target.targetParentGroupId !== undefined ? target.targetParentGroupId : group.parentGroupId, targetIndex: target.targetIndex, posX: target.posX ?? group.posX, posY: target.posY ?? group.posY });
+              settle(false); await this.reloadCanvas(); return;
+            }
+            if (target.kind === "wrapWidth" || group.wrapWidth !== original.wrapWidth) {
+              const saved = await this.adapter.updateGroupWrapWidth({ id, wrapWidth: group.wrapWidth });
+              this.groups = replaceById(this.groups, saved);
+            } else {
+              const saved = await this.adapter.updateGroupPosition({ id, posX: group.posX, posY: group.posY });
+              this.groups = replaceById(this.groups, saved);
+            }
+          }
+          settle(false);
+        } catch (error) {
+          settle(true);
+          throw error;
+        }
+      },
+    } satisfies PreviewSession<Card | Group>;
+    const settle = (restore: boolean) => {
+      if (!active) return;
+      if (restore) {
+        if (kind === "card") this.cards = replaceById(this.cards, baseline as Card);
+        else this.groups = replaceById(this.groups, baseline as Group);
+      }
+      active = false;
+      this.previews.delete(session);
+    };
+    this.previews.add(session);
+    return session;
+  }
+
+  private cancelPreviews(): void {
+    for (const preview of [...this.previews]) preview.cancel();
+  }
+
+  async createSection(dayId: string, name: string): Promise<void> { await this.adapter.createSection(dayId, name); await this.reloadSchedule(); }
+  async renameSection(sectionId: string, name: string): Promise<void> { await this.adapter.renameSection(sectionId, name); await this.reloadSchedule(); }
+  async reorderSections(dayId: string, sectionIds: string[]): Promise<void> { await this.adapter.reorderSections(dayId, sectionIds); await this.reloadSchedule(); }
+  async deleteSection(sectionId: string): Promise<void> { await this.adapter.deleteSection(sectionId); await this.reloadSchedule(); }
+  async createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<void> { await this.adapter.createStandaloneEntry(input); await this.reloadSchedule(); }
+  async createLinkedEntry(input: CreateLinkedEntryInput): Promise<void> { await this.adapter.createLinkedEntry(input); await this.reloadSchedule(); }
+  async updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<void> { await this.adapter.updateScheduleEntry(input); await this.reloadSchedule(); }
+  async deleteScheduleEntry(entryId: string): Promise<void> { await this.adapter.deleteScheduleEntry(entryId); await this.reloadSchedule(); }
+  async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> { await this.adapter.moveScheduleEntry(input); await this.reloadSchedule(); }
+  async reorderDays(tripId: string, dayIds: string[]): Promise<void> { await this.adapter.reorderDays(tripId, dayIds); await this.reloadSchedule(tripId); }
+
+  showScheduleEntry(dayId: string, entryId: string | null): void {
+    this.scheduleOpen = true;
+    this.activeDayId = dayId;
+    this.clearHighlight();
+    this.highlightedEntryId = entryId;
+    if (entryId) this.highlightTimer = setTimeout(() => { this.highlightedEntryId = null; this.highlightTimer = null; }, 2000);
+  }
+
+  private clearHighlight(): void {
+    if (this.highlightTimer) clearTimeout(this.highlightTimer);
+    this.highlightTimer = null;
+    this.highlightedEntryId = null;
+  }
+
+  startScheduleDrag(card: Card, clientX: number, clientY: number): void {
+    this.scheduleDrag = { card, clientX, clientY, active: false, hoveredSectionId: null };
+  }
+
+  updateScheduleDrag(patch: Partial<Omit<ScheduleDragState, "card">>): void {
+    if (this.scheduleDrag) this.scheduleDrag = { ...this.scheduleDrag, ...patch };
+  }
+
+  async commitScheduleDrag(sectionId?: string | null): Promise<void> {
+    const drag = this.scheduleDrag;
+    this.scheduleDrag = null;
+    const target = sectionId ?? drag?.hoveredSectionId;
+    if (!drag || !target) return;
+    await this.createLinkedEntry({ sectionId: target, cardId: drag.card.id });
+  }
+
+  reportError(error: unknown): void { this.errorMessage = error instanceof Error ? error.message : String(error); }
+  clearError(): void { this.errorMessage = null; }
+  resolveImageSrc(path: string): string { return this.adapter.resolveImageSrc(path); }
+  openExternalUrl(url: string): Promise<void> { return this.adapter.openExternalUrl(url); }
+  onNativeFileDrop(handler: (paths: string[], position: { x: number; y: number }) => void): () => void { return this.adapter.onNativeFileDrop?.(handler) ?? (() => {}); }
+  async saveItineraryHtml(includeBackupIdeas: boolean): Promise<string | null> {
+    const trip = this.activeTrip;
+    if (!trip) throw new Error("No active Trip");
+    const slug = trip.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    return this.adapter.saveItineraryHtml({ tripId: trip.id, includeBackupIdeas, defaultFilename: `${slug || "itinerary"}.html` });
+  }
+  async printItineraryPdf(includeBackupIdeas: boolean): Promise<void> { await this.adapter.printItineraryPdf({ tripId: this.requireTripId(), includeBackupIdeas }); }
+
+  private requireTripId(): string {
+    if (!this.activeTripId) throw new Error("No active Trip");
+    return this.activeTripId;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.requestSequence += 1;
+    this.clearHighlight();
+    this.cancelPreviews();
+    this.scheduleDrag = null;
+  }
+}

@@ -1,64 +1,33 @@
 <script lang="ts">
-  import type {
-    CreateStandaloneEntryInput,
-    MoveScheduleEntryInput,
-    ScheduleDay,
-    ScheduleEntry,
-    Section,
-    Trip,
-    UpdateScheduleEntryInput,
-  } from "../domain/types";
+  import type { ScheduleDay, ScheduleEntry, Section } from "../domain/types";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
+  import { useVault } from "../state/vaultContext";
 
   const QUICK_PICK_SECTIONS = ["Morning", "Afternoon", "Evening"] as const;
 
-  let {
-    trip,
-    days,
-    activeDayId,
-    highlightedEntryId = null,
-    isScheduleDragging = false,
-    scheduleDropSectionId = null,
-    onScheduleDragHoverDay,
-    onScheduleDragHoverSection,
-    onScheduleDragDropSection,
-    onSelectDay,
-    onClose,
-    onReorderDays,
-    onCreateSection,
-    onRenameSection,
-    onReorderSections,
-    onDeleteSection,
-    onCreateStandaloneEntry,
-    onUpdateScheduleEntry,
-    onDeleteScheduleEntry,
-    onMoveScheduleEntry,
-    onExportHtml,
-    onExportPdf,
-  }: {
-    trip: Trip;
-    days: ScheduleDay[];
-    activeDayId: string | null;
-    highlightedEntryId?: string | null;
-    isScheduleDragging?: boolean;
-    scheduleDropSectionId?: string | null;
-    onScheduleDragHoverDay?: (dayId: string) => void;
-    onScheduleDragHoverSection?: (sectionId: string | null) => void;
-    onScheduleDragDropSection?: (sectionId: string) => Promise<void>;
-    onSelectDay: (dayId: string) => void;
-    onClose: () => void;
-    onReorderDays: (tripId: string, dayIds: string[]) => Promise<void>;
-    onCreateSection: (dayId: string, name: string) => Promise<void>;
-    onRenameSection: (sectionId: string, name: string) => Promise<void>;
-    onReorderSections: (dayId: string, sectionIds: string[]) => Promise<void>;
-    onDeleteSection: (sectionId: string) => Promise<void>;
-    onCreateStandaloneEntry: (input: CreateStandaloneEntryInput) => Promise<void>;
-    onUpdateScheduleEntry: (input: UpdateScheduleEntryInput) => Promise<void>;
-    onDeleteScheduleEntry: (entryId: string) => Promise<void>;
-    onMoveScheduleEntry: (input: MoveScheduleEntryInput) => Promise<void>;
-    onExportHtml: (includeBackupIdeas: boolean) => Promise<void>;
-    onExportPdf: (includeBackupIdeas: boolean) => Promise<void>;
-  } = $props();
+  const vault = useVault();
+  let trip = $derived(vault.activeTrip!);
+  let days = $derived(vault.scheduleDays);
+  let activeDayId = $derived(vault.activeDayId);
+  let highlightedEntryId = $derived(vault.highlightedEntryId);
+  let isScheduleDragging = $derived(vault.scheduleDrag?.active ?? false);
+  let scheduleDropSectionId = $derived(vault.scheduleDrag?.hoveredSectionId ?? null);
+  const onScheduleDragHoverDay = (dayId: string) => { if (vault.scheduleDrag) vault.activeDayId = dayId; };
+  const onScheduleDragHoverSection = (sectionId: string | null) => vault.updateScheduleDrag({ hoveredSectionId: sectionId });
+  const onScheduleDragDropSection = (sectionId: string) => vault.commitScheduleDrag(sectionId);
+  const onSelectDay = (dayId: string) => { vault.activeDayId = dayId; };
+  const onClose = () => { vault.scheduleOpen = false; };
+  const onReorderDays = (tripId: string, dayIds: string[]) => vault.reorderDays(tripId, dayIds);
+  const onCreateSection = (dayId: string, name: string) => vault.createSection(dayId, name);
+  const onRenameSection = (sectionId: string, name: string) => vault.renameSection(sectionId, name);
+  const onReorderSections = (dayId: string, sectionIds: string[]) => vault.reorderSections(dayId, sectionIds);
+  const onDeleteSection = (sectionId: string) => vault.deleteSection(sectionId);
+  const onCreateStandaloneEntry = vault.createStandaloneEntry.bind(vault);
+  const onUpdateScheduleEntry = vault.updateScheduleEntry.bind(vault);
+  const onDeleteScheduleEntry = vault.deleteScheduleEntry.bind(vault);
+  const onMoveScheduleEntry = vault.moveScheduleEntry.bind(vault);
+  const onExportHtml = (includeBackupIdeas: boolean) => vault.saveItineraryHtml(includeBackupIdeas).then(() => {});
+  const onExportPdf = (includeBackupIdeas: boolean) => vault.printItineraryPdf(includeBackupIdeas);
 
   let activeDay = $derived(
     days.find((d) => d.id === activeDayId) ?? days[0] ?? null

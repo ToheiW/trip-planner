@@ -1,26 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { PlatformAdapter } from "./lib/platform/adapter";
-  import type {
-    Card,
-    CreateLinkedEntryInput,
-    CreateStandaloneEntryInput,
-    MoveScheduleEntryInput,
-    ScheduleDay,
-    TrimDaysMode,
-    Trip,
-    UpdateScheduleEntryInput,
-  } from "./lib/domain/types";
+  import type { TrimDaysMode } from "./lib/domain/types";
   import Canvas from "./lib/components/Canvas.svelte";
   import SchedulePanel from "./lib/components/SchedulePanel.svelte";
+  import { VaultState } from "./lib/state/VaultState.svelte";
+  import { setVaultContext } from "./lib/state/vaultContext";
 
   let { adapter }: { adapter: PlatformAdapter } = $props();
-
-  let vaultPath = $state("");
-  let trips = $state<Trip[]>([]);
-  let activeTripId = $state<string | null>(null);
-  let loading = $state(true);
-  let errorMessage = $state<string | null>(null);
+  // svelte-ignore state_referenced_locally
+  const vault = setVaultContext(new VaultState(adapter));
 
   let tripModalMode = $state<"create" | "edit" | null>(null);
   let formTitle = $state("");
@@ -42,77 +31,31 @@
   } | null>(null);
   let trimming = $state(false);
 
-  let scheduleOpen = $state(false);
-  let scheduleDays = $state<ScheduleDay[]>([]);
-  let activeDayId = $state<string | null>(null);
-  let highlightedEntryId = $state<string | null>(null);
-  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
-
-  let scheduleDragState = $state<{
-    card: Card;
-    clientX: number;
-    clientY: number;
-    active: boolean;
-    hoveredSectionId: string | null;
-  } | null>(null);
-
-  let activeTrip = $derived(
-    trips.find((t) => t.id === activeTripId) ?? null
-  );
-
-  async function loadScheduleForTrip(tripId: string | null) {
-    if (!tripId) {
-      scheduleDays = [];
-      activeDayId = null;
-      return;
-    }
-    try {
-      const days = await adapter.getTripScheduleDays(tripId);
-      if (activeTripId !== tripId) return;
-      scheduleDays = days;
-      if (!days.some((d) => d.id === activeDayId)) {
-        activeDayId = days[0]?.id ?? null;
-      }
-    } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
-    }
-  }
-
   $effect(() => {
-    void loadScheduleForTrip(activeTripId);
-  });
-
-  $effect(() => {
-    if (!scheduleDragState) return;
+    if (!vault.scheduleDrag) return;
 
     const handlePointerMove = (event: PointerEvent) => {
-      if (!scheduleDragState) return;
-      let nextHoveredSectionId = scheduleDragState.hoveredSectionId;
+      if (!vault.scheduleDrag) return;
+      let nextHoveredSectionId = vault.scheduleDrag.hoveredSectionId;
       if (typeof document.elementsFromPoint === "function") {
         const els = document.elementsFromPoint(event.clientX, event.clientY);
         const dayEl = els.find((el) => el.hasAttribute("data-schedule-day-id"));
         const dayId = dayEl?.getAttribute("data-schedule-day-id");
-        if (dayId && dayId !== activeDayId) {
-          activeDayId = dayId;
-        }
+        if (dayId && dayId !== vault.activeDayId) vault.activeDayId = dayId;
         const secEl = els.find((el) => el.hasAttribute("data-schedule-section-id"));
         const secId = secEl?.getAttribute("data-schedule-section-id") ?? null;
-        if (secId) {
-          nextHoveredSectionId = secId;
-        }
+        if (secId) nextHoveredSectionId = secId;
       }
-      scheduleDragState = {
-        ...scheduleDragState,
+      vault.updateScheduleDrag({
         clientX: event.clientX,
         clientY: event.clientY,
         active: true,
         hoveredSectionId: nextHoveredSectionId,
-      };
+      });
     };
 
     const handlePointerUp = (event: PointerEvent) => {
-      const current = scheduleDragState;
-      scheduleDragState = null;
+      const current = vault.scheduleDrag;
       if (!current || !current.active) return;
       let targetSectionId = current.hoveredSectionId;
       if (!targetSectionId && typeof document.elementsFromPoint === "function") {
@@ -121,13 +64,8 @@
         targetSectionId = secEl?.getAttribute("data-schedule-section-id") ?? null;
       }
       if (targetSectionId) {
-        void handleCreateLinkedEntry({
-          sectionId: targetSectionId,
-          cardId: current.card.id,
-        }).catch((err) => {
-          errorMessage = err instanceof Error ? err.message : String(err);
-        });
-      }
+        void vault.commitScheduleDrag(targetSectionId).catch(vault.reportError.bind(vault));
+      } else vault.scheduleDrag = null;
     };
 
     window.addEventListener("pointermove", handlePointerMove);
@@ -138,85 +76,9 @@
     };
   });
 
-  async function handleCreateSection(dayId: string, name: string) {
-    await adapter.createSection(dayId, name);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleRenameSection(sectionId: string, name: string) {
-    await adapter.renameSection(sectionId, name);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleReorderSections(dayId: string, sectionIds: string[]) {
-    await adapter.reorderSections(dayId, sectionIds);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleDeleteSection(sectionId: string) {
-    await adapter.deleteSection(sectionId);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleCreateStandaloneEntry(input: CreateStandaloneEntryInput) {
-    await adapter.createStandaloneEntry(input);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleCreateLinkedEntry(input: CreateLinkedEntryInput) {
-    await adapter.createLinkedEntry(input);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  function handleBadgeClick(dayId: string, entryId: string | null) {
-    scheduleOpen = true;
-    activeDayId = dayId;
-    highlightedEntryId = entryId;
-    if (highlightTimer) clearTimeout(highlightTimer);
-    if (entryId) {
-      highlightTimer = setTimeout(() => {
-        highlightedEntryId = null;
-        highlightTimer = null;
-      }, 2000);
-    }
-  }
-
-  async function handleUpdateScheduleEntry(input: UpdateScheduleEntryInput) {
-    await adapter.updateScheduleEntry(input);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleDeleteScheduleEntry(entryId: string) {
-    await adapter.deleteScheduleEntry(entryId);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleMoveScheduleEntry(input: MoveScheduleEntryInput) {
-    await adapter.moveScheduleEntry(input);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  async function handleReorderDays(tripId: string, dayIds: string[]) {
-    await adapter.reorderDays(tripId, dayIds);
-    await loadScheduleForTrip(activeTripId);
-  }
-
-  onMount(async () => {
-    try {
-      const [path, loadedTrips] = await Promise.all([
-        adapter.getVaultPath(),
-        adapter.listTrips(),
-      ]);
-      vaultPath = path;
-      trips = loadedTrips;
-      if (loadedTrips.length > 0) {
-        activeTripId = loadedTrips[0].id;
-      }
-    } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
-    } finally {
-      loading = false;
-    }
+  onMount(() => {
+    void vault.load().catch(vault.reportError.bind(vault));
+    return () => vault.dispose();
   });
 
   function openCreateModal() {
@@ -228,10 +90,10 @@
   }
 
   function openEditModal() {
-    if (!activeTrip) return;
-    formTitle = activeTrip.title;
-    formStartDate = activeTrip.startDate ?? "";
-    formDays = activeTrip.dayCount;
+    if (!vault.activeTrip) return;
+    formTitle = vault.activeTrip.title;
+    formStartDate = vault.activeTrip.startDate ?? "";
+    formDays = vault.activeTrip.dayCount;
     formError = null;
     tripModalMode = "edit";
   }
@@ -243,53 +105,30 @@
     submitting = true;
     try {
       if (tripModalMode === "create") {
-        const created = await adapter.createTrip({
+        await vault.createTrip({
           title: formTitle,
           startDate: formStartDate.trim() || null,
           dayCount: Number(formDays),
         });
-        trips = [created, ...trips];
-        activeTripId = created.id;
-      } else if (tripModalMode === "edit" && activeTrip) {
-        const targetDays = Number(formDays);
-        const trimmedTitle = formTitle.trim();
-        if (!trimmedTitle) {
-          throw new Error("Trip title cannot be empty");
-        }
-        if (targetDays < 1) {
-          throw new Error("Trip must have at least 1 day");
-        }
-
-        if (targetDays < activeTrip.dayCount) {
-          const trimmedEntriesCount = scheduleDays
-            .slice(targetDays)
-            .reduce(
-              (sum, day) =>
-                sum + day.sections.reduce((s, sec) => s + sec.entries.length, 0),
-              0
-            );
-          if (trimmedEntriesCount > 0) {
-            pendingTrimConfirm = {
-              id: activeTrip.id,
-              title: trimmedTitle,
-              startDate: formStartDate.trim() || null,
-              dayCount: targetDays,
-              trimmedDayCount: activeTrip.dayCount - targetDays,
-              trimmedEntriesCount,
-            };
-            tripModalMode = null;
-            return;
-          }
-        }
-
-        const updated = await adapter.updateTrip({
-          id: activeTrip.id,
+      } else if (tripModalMode === "edit" && vault.activeTrip) {
+        const result = await vault.updateTrip({
+          id: vault.activeTrip.id,
           title: formTitle,
           startDate: formStartDate.trim() || null,
-          dayCount: targetDays,
+          dayCount: Number(formDays),
         });
-        trips = trips.map((t) => (t.id === updated.id ? updated : t));
-        await loadScheduleForTrip(updated.id);
+        if (result.status === "needs_trim_confirmation") {
+          pendingTrimConfirm = {
+            id: vault.activeTrip.id,
+            title: formTitle.trim(),
+            startDate: formStartDate.trim() || null,
+            dayCount: Number(formDays),
+            trimmedDayCount: result.trimmedDayCount,
+            trimmedEntriesCount: result.affectedEntryCount,
+          };
+          tripModalMode = null;
+          return;
+        }
       }
       tripModalMode = null;
     } catch (err) {
@@ -303,18 +142,16 @@
     if (!pendingTrimConfirm) return;
     trimming = true;
     try {
-      const updated = await adapter.updateTrip({
+      await vault.updateTrip({
         id: pendingTrimConfirm.id,
         title: pendingTrimConfirm.title,
         startDate: pendingTrimConfirm.startDate,
         dayCount: pendingTrimConfirm.dayCount,
         trimMode,
       });
-      trips = trips.map((t) => (t.id === updated.id ? updated : t));
-      await loadScheduleForTrip(updated.id);
       pendingTrimConfirm = null;
     } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
+      vault.reportError(err);
       pendingTrimConfirm = null;
     } finally {
       trimming = false;
@@ -322,17 +159,13 @@
   }
 
   async function handleConfirmDelete() {
-    if (!activeTrip) return;
+    if (!vault.activeTrip) return;
     deleting = true;
     try {
-      const deletedId = activeTrip.id;
-      await adapter.deleteTrip(deletedId);
-      const remaining = trips.filter((t) => t.id !== deletedId);
-      trips = remaining;
-      activeTripId = remaining.length > 0 ? remaining[0].id : null;
+      await vault.deleteTrip(vault.activeTrip.id);
       showDeleteConfirm = false;
     } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
+      vault.reportError(err);
     } finally {
       deleting = false;
     }
@@ -353,14 +186,14 @@
     </div>
 
     <nav class="flex-1 overflow-y-auto p-2 space-y-1" aria-label="Trips">
-      {#if !loading && trips.length === 0}
+      {#if !vault.loading && vault.trips.length === 0}
         <p class="px-2 py-4 text-xs text-slate-400 text-center">No Trips yet</p>
       {:else}
-        {#each trips as trip (trip.id)}
+        {#each vault.trips as trip (trip.id)}
           <button
             type="button"
-            onclick={() => (activeTripId = trip.id)}
-            class="w-full text-left px-3 py-2 rounded-lg text-sm transition {trip.id === activeTripId
+            onclick={() => void vault.selectTrip(trip.id).catch(vault.reportError.bind(vault))}
+            class="w-full text-left px-3 py-2 rounded-lg text-sm transition {trip.id === vault.activeTripId
               ? 'bg-blue-50 text-blue-700 font-medium'
               : 'text-slate-700 hover:bg-slate-100'}"
           >
@@ -375,30 +208,31 @@
 
     <div class="px-3 py-2.5 border-t border-slate-200 bg-slate-50">
       <div class="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Vault</div>
-      <div class="text-xs text-slate-600 truncate mt-0.5" title={vaultPath}>
-        {vaultPath || "Initializing…"}
+      <div class="text-xs text-slate-600 truncate mt-0.5" title={vault.vaultPath}>
+        {vault.vaultPath || "Initializing…"}
       </div>
     </div>
   </aside>
 
   <main class="flex-1 flex flex-col min-w-0">
-    {#if errorMessage}
-      <div class="m-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
-        {errorMessage}
+    {#if vault.errorMessage}
+      <div class="m-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3">
+        <span>{vault.errorMessage}</span>
+        <button type="button" aria-label="Clear error" onclick={() => vault.clearError()} class="text-red-500 hover:text-red-800">✕</button>
       </div>
     {/if}
 
-    {#if loading}
+    {#if vault.loading}
       <div class="flex-1 flex items-center justify-center text-sm text-slate-500">
         Loading Vault…
       </div>
-    {:else if activeTrip}
+    {:else if vault.activeTrip}
       <header class="h-14 px-5 border-b border-slate-200 bg-white flex items-center justify-between shrink-0 gap-4">
         <div class="min-w-0">
-          <h1 class="text-base font-semibold text-slate-900 truncate">{activeTrip.title}</h1>
+          <h1 class="text-base font-semibold text-slate-900 truncate">{vault.activeTrip.title}</h1>
           <p class="text-xs text-slate-500">
-            {activeTrip.dayCount} {activeTrip.dayCount === 1 ? "day" : "days"}{activeTrip.startDate
-              ? ` · Starts ${activeTrip.startDate}`
+            {vault.activeTrip.dayCount} {vault.activeTrip.dayCount === 1 ? "day" : "days"}{vault.activeTrip.startDate
+              ? ` · Starts ${vault.activeTrip.startDate}`
               : " · Flexible dates"}
           </p>
         </div>
@@ -406,9 +240,9 @@
         <div class="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onclick={() => (scheduleOpen = !scheduleOpen)}
-            aria-expanded={scheduleOpen}
-            class="px-3 py-1.5 text-xs font-medium rounded-lg border transition {scheduleOpen
+            onclick={() => (vault.scheduleOpen = !vault.scheduleOpen)}
+            aria-expanded={vault.scheduleOpen}
+            class="px-3 py-1.5 text-xs font-medium rounded-lg border transition {vault.scheduleOpen
               ? 'border-blue-300 bg-blue-50 text-blue-700'
               : 'border-slate-300 text-slate-700 bg-white hover:bg-slate-50'}"
           >
@@ -432,85 +266,10 @@
       </header>
 
       <div class="flex-1 flex min-h-0 overflow-hidden">
-        <Canvas
-          trip={activeTrip}
-          {adapter}
-          days={scheduleDays}
-          onCreateLinkedEntry={handleCreateLinkedEntry}
-          onBadgeClick={handleBadgeClick}
-          onScheduleChanged={() => loadScheduleForTrip(activeTripId)}
-          onStartScheduleDrag={(card, clientX, clientY) => {
-            scheduleDragState = {
-              card,
-              clientX,
-              clientY,
-              active: false,
-              hoveredSectionId: null,
-            };
-          }}
-          onTripUpdated={(updated) => {
-            trips = trips.map((t) => (t.id === updated.id ? updated : t));
-          }}
-          onError={(msg) => {
-            errorMessage = msg;
-          }}
-        />
+        <Canvas />
 
-        {#if scheduleOpen}
-          <SchedulePanel
-            trip={activeTrip}
-            days={scheduleDays}
-            {activeDayId}
-            {highlightedEntryId}
-            isScheduleDragging={scheduleDragState?.active ?? false}
-            scheduleDropSectionId={scheduleDragState?.hoveredSectionId ?? null}
-            onScheduleDragHoverDay={(dayId) => {
-              if (scheduleDragState) activeDayId = dayId;
-            }}
-            onScheduleDragHoverSection={(sectionId) => {
-              if (scheduleDragState) {
-                scheduleDragState = {
-                  ...scheduleDragState,
-                  hoveredSectionId: sectionId,
-                };
-              }
-            }}
-            onScheduleDragDropSection={async (sectionId) => {
-              if (!scheduleDragState) return;
-              const cardId = scheduleDragState.card.id;
-              scheduleDragState = null;
-              await handleCreateLinkedEntry({ sectionId, cardId });
-            }}
-            onSelectDay={(id) => (activeDayId = id)}
-            onClose={() => (scheduleOpen = false)}
-            onReorderDays={handleReorderDays}
-            onCreateSection={handleCreateSection}
-            onRenameSection={handleRenameSection}
-            onReorderSections={handleReorderSections}
-            onDeleteSection={handleDeleteSection}
-            onCreateStandaloneEntry={handleCreateStandaloneEntry}
-            onUpdateScheduleEntry={handleUpdateScheduleEntry}
-            onDeleteScheduleEntry={handleDeleteScheduleEntry}
-            onMoveScheduleEntry={handleMoveScheduleEntry}
-            onExportHtml={async (includeBackupIdeas) => {
-              const slug = activeTrip.title
-                .trim()
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, "-")
-                .replace(/^-|-$/g, "");
-              await adapter.saveItineraryHtml({
-                tripId: activeTrip.id,
-                includeBackupIdeas,
-                defaultFilename: `${slug || "itinerary"}.html`,
-              });
-            }}
-            onExportPdf={async (includeBackupIdeas) => {
-              await adapter.printItineraryPdf({
-                tripId: activeTrip.id,
-                includeBackupIdeas,
-              });
-            }}
-          />
+        {#if vault.scheduleOpen}
+          <SchedulePanel />
         {/if}
       </div>
     {:else}
@@ -614,7 +373,7 @@
   </div>
 {/if}
 
-{#if showDeleteConfirm && activeTrip}
+{#if showDeleteConfirm && vault.activeTrip}
   <div
     class="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
     role="dialog"
@@ -626,7 +385,7 @@
         Delete Trip
       </h2>
       <p class="text-sm text-slate-600">
-        Delete <span class="font-medium text-slate-900">"{activeTrip.title}"</span>? This will permanently remove the Trip, its Schedule, and all saved media from your Vault.
+        Delete <span class="font-medium text-slate-900">"{vault.activeTrip.title}"</span>? This will permanently remove the Trip, its Schedule, and all saved media from your Vault.
       </p>
       <div class="flex justify-end gap-2 pt-2">
         <button
@@ -649,13 +408,13 @@
   </div>
 {/if}
 
-{#if scheduleDragState?.active}
+{#if vault.scheduleDrag?.active}
   <div
     data-testid="schedule-drag-ghost"
     class="fixed z-50 pointer-events-none px-3 py-1.5 rounded-full bg-blue-600 text-white text-xs font-medium shadow-lg"
-    style="left: {scheduleDragState.clientX + 12}px; top: {scheduleDragState.clientY + 12}px;"
+    style="left: {vault.scheduleDrag.clientX + 12}px; top: {vault.scheduleDrag.clientY + 12}px;"
   >
-    {scheduleDragState.card.title ?? scheduleDragState.card.sourceUrl ?? "Card"}
+    {vault.scheduleDrag.card.title ?? vault.scheduleDrag.card.sourceUrl ?? "Card"}
   </div>
 {/if}
 

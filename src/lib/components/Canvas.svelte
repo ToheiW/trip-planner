@@ -2,14 +2,10 @@
   import { onMount } from "svelte";
   import type {
     Card,
-    CreateLinkedEntryInput,
     DeleteCardMode,
     Group,
-    ScheduleDay,
-    Trip,
   } from "../domain/types";
-  import type { PlatformAdapter } from "../platform/adapter";
-  import { isEditableTarget, parseClipboardContent } from "../canvas/clipboard";
+  import { isEditableTarget } from "../canvas/clipboard";
   import {
     GROUP_COLORS,
     computeDropTargetIndex,
@@ -18,49 +14,28 @@
   } from "../canvas/groups";
   import CardItem from "./CardItem.svelte";
   import GroupContainer from "./GroupContainer.svelte";
+  import { useVault } from "../state/vaultContext";
+  import { setCanvasContext } from "../canvas/canvasContext";
+  import type { PreviewSession } from "../state/VaultState.svelte";
 
-  let {
-    trip,
-    adapter,
-    days,
-    onCreateLinkedEntry,
-    onBadgeClick,
-    onScheduleChanged,
-    onStartScheduleDrag,
-    onTripUpdated,
-    onError,
-  }: {
-    trip: Trip;
-    adapter: PlatformAdapter;
-    days: ScheduleDay[];
-    onCreateLinkedEntry: (input: CreateLinkedEntryInput) => Promise<void>;
-    onBadgeClick: (dayId: string, entryId: string | null) => void;
-    onScheduleChanged?: () => Promise<void>;
-    onStartScheduleDrag: (card: Card, clientX: number, clientY: number) => void;
-    onTripUpdated: (updated: Trip) => void;
-    onError: (message: string) => void;
-  } = $props();
-
-  let cards = $state<Card[]>([]);
-  let groups = $state<Group[]>([]);
+  const vault = useVault();
+  let trip = $derived(vault.activeTrip!);
+  let days = $derived(vault.scheduleDays);
+  let cards = $derived(vault.cards);
+  let groups = $derived(vault.groups);
+  const onError = (message: string) => vault.reportError(message);
+  const onBadgeClick = (dayId: string, entryId: string | null) => vault.showScheduleEntry(dayId, entryId);
+  const onStartScheduleDrag = (card: Card, clientX: number, clientY: number) => vault.startScheduleDrag(card, clientX, clientY);
   let selectedCardId = $state<string | null>(null);
   let selectedGroupId = $state<string | null>(null);
 
   let editingCardId = $state<string | null>(null);
-  let editTitle = $state("");
-  let editNotes = $state("");
-  let editSourceUrl = $state("");
-
   let editingGroupId = $state<string | null>(null);
-  let editGroupTitle = $state("");
-  let editGroupColor = $state("sky");
 
   let dropTargetGroupId = $state<string | null>(null);
   let dropRejectedGroupId = $state<string | null>(null);
 
   let schedulePopoverCardId = $state<string | null>(null);
-  let schedulePopoverSectionId = $state("");
-  let schedulePopoverNote = $state("");
   let pendingDeleteCard = $state<Card | null>(null);
   let panX = $state(0);
   let panY = $state(0);
@@ -116,6 +91,8 @@
     origImageHeight: number;
     moved: boolean;
   } | null>(null);
+  let dragPreview: PreviewSession<Card | Group> | null = null;
+  let resizePreview: PreviewSession<Card> | null = null;
 
   let lightboxCardId = $state<string | null>(null);
   let lightboxCard = $derived(cards.find((c) => c.id === lightboxCardId) ?? null);
@@ -144,6 +121,15 @@
     selectedGroupId = null;
     editingCardId = null;
     editingGroupId = null;
+    schedulePopoverCardId = null;
+    dropTargetGroupId = null;
+    dropRejectedGroupId = null;
+    lightboxCardId = null;
+    pendingDeleteCard = null;
+    dragState = null;
+    resizeState = null;
+    dragPreview = null;
+    resizePreview = null;
 
     if (trip.cameraInitialized) {
       panX = trip.cameraX;
@@ -155,22 +141,9 @@
       zoom = 1;
     }
 
-    Promise.all([adapter.listCards(currentTripId), adapter.listGroups(currentTripId)])
-      .then(([loadedCards, loadedGroups]) => {
-        if (loadedTripId !== currentTripId) return;
-        cards = loadedCards;
-        groups = loadedGroups;
-        if (
-          !trip.cameraInitialized &&
-          (loadedCards.some((c) => c.groupId === null) ||
-            loadedGroups.some((g) => g.parentGroupId === null))
-        ) {
-          applyFitAll(loadedCards, loadedGroups, false);
-        }
-      })
-      .catch((err) => {
-        onError(err instanceof Error ? err.message : String(err));
-      });
+    if (!trip.cameraInitialized && (cards.some((c) => c.groupId === null) || groups.some((g) => g.parentGroupId === null))) {
+      applyFitAll(cards, groups, false);
+    }
   });
 
   function clampZoom(value: number): number {
@@ -203,17 +176,6 @@
     };
   }
 
-  async function refreshCanvasItems(targetTripId: string = trip.id) {
-    const [loadedCards, loadedGroups] = await Promise.all([
-      adapter.listCards(targetTripId),
-      adapter.listGroups(targetTripId),
-    ]);
-    if (loadedTripId === targetTripId) {
-      cards = loadedCards;
-      groups = loadedGroups;
-    }
-  }
-
   async function persistCamera(targetTripId: string = trip.id) {
     if (cameraSaveTimer) {
       clearTimeout(cameraSaveTimer);
@@ -221,13 +183,12 @@
     }
     pendingCameraTripId = null;
     try {
-      const updated = await adapter.updateTripCamera({
+      await vault.updateTripCamera({
         tripId: targetTripId,
         cameraX: panX,
         cameraY: panY,
         cameraZoom: zoom,
       });
-      onTripUpdated(updated);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -311,7 +272,7 @@
     const center = getCanvasCenterWorld();
     const offset = (cards.length % 5) * 20;
     try {
-      const created = await adapter.createCard({
+      const created = await vault.createCard({
         tripId: trip.id,
         title: null,
         notes: null,
@@ -319,7 +280,6 @@
         posX: center.x + offset,
         posY: center.y + offset,
       });
-      cards = [...cards, created];
       selectedCardId = created.id;
       selectedGroupId = null;
     } catch (err) {
@@ -332,7 +292,7 @@
     const offset = (groups.length % 5) * 24;
     const color = GROUP_COLORS[groups.length % GROUP_COLORS.length].key;
     try {
-      const created = await adapter.createGroup({
+      const created = await vault.createGroup({
         tripId: trip.id,
         parentGroupId: null,
         title: "New Group",
@@ -341,7 +301,6 @@
         posY: center.y + offset,
         wrapWidth: null,
       });
-      groups = [...groups, created];
       selectedGroupId = created.id;
       selectedCardId = null;
     } catch (err) {
@@ -353,152 +312,41 @@
     selectedCardId = card.id;
     selectedGroupId = null;
     editingGroupId = null;
+    schedulePopoverCardId = null;
     editingCardId = card.id;
-    editTitle = card.title ?? "";
-    editNotes = card.notes ?? "";
-    editSourceUrl = card.sourceUrl ?? "";
   }
 
   function cancelEditingCard() {
     editingCardId = null;
   }
 
-  async function saveEditingCard(event: SubmitEvent) {
-    event.preventDefault();
-    if (!editingCardId) return;
-    try {
-      const updated = await adapter.updateCard({
-        id: editingCardId,
-        title: editTitle.trim() || null,
-        notes: editNotes.trim() || null,
-        sourceUrl: editSourceUrl.trim() || null,
-      });
-      cards = cards.map((c) => (c.id === updated.id ? updated : c));
-      editingCardId = null;
-      await onScheduleChanged?.();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   function openSchedulePopover(cardId: string) {
+    editingCardId = null;
+    editingGroupId = null;
     schedulePopoverCardId = cardId;
-    schedulePopoverSectionId = days[0]?.sections[0]?.id ?? "";
-    schedulePopoverNote = "";
-  }
-
-  async function submitSchedulePopover(event: SubmitEvent, cardId: string) {
-    event.preventDefault();
-    if (!schedulePopoverSectionId) return;
-    try {
-      await onCreateLinkedEntry({
-        sectionId: schedulePopoverSectionId,
-        cardId,
-        notes: schedulePopoverNote.trim() || null,
-      });
-      schedulePopoverCardId = null;
-      schedulePopoverNote = "";
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
   }
 
   function startEditingGroup(group: Group) {
     selectedGroupId = group.id;
     selectedCardId = null;
     editingCardId = null;
+    schedulePopoverCardId = null;
     editingGroupId = group.id;
-    editGroupTitle = group.title;
-    editGroupColor = group.color;
   }
 
   function cancelEditingGroup() {
     editingGroupId = null;
   }
 
-  async function saveEditingGroup(event: SubmitEvent) {
-    event.preventDefault();
-    if (!editingGroupId) return;
-    try {
-      const updated = await adapter.updateGroup({
-        id: editingGroupId,
-        title: editGroupTitle,
-        color: editGroupColor,
-      });
-      groups = groups.map((g) => (g.id === updated.id ? updated : g));
-      editingGroupId = null;
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   async function handlePasteFromClipboard() {
     try {
-      const clipImg = await adapter.readClipboardImage();
-      if (clipImg) {
-        if (selectedCardId) {
-          const updated = await adapter.attachImageBytesToCard({
-            cardId: selectedCardId,
-            bytes: clipImg.bytes,
-            extension: clipImg.extension,
-          });
-          cards = cards.map((c) => (c.id === updated.id ? updated : c));
-          return;
-        }
-        const center = getCanvasCenterWorld();
-        const offset = (cards.length % 5) * 20;
-        const created = await adapter.createCardFromImageBytes({
-          tripId: trip.id,
-          bytes: clipImg.bytes,
-          extension: clipImg.extension,
-          posX: center.x + offset,
-          posY: center.y + offset,
-        });
-        cards = [...cards, created];
-        selectedCardId = created.id;
-        return;
-      }
-
-      const raw = await adapter.readClipboardText();
-      const parsed = parseClipboardContent(raw);
-      if (!parsed) return;
-
-      if (parsed.kind === "url" && selectedCardId) {
-        const selected = cards.find((c) => c.id === selectedCardId);
-        if (selected) {
-          const updated = await adapter.updateCard({
-            id: selected.id,
-            title: selected.title ?? parsed.defaultTitle,
-            notes: selected.notes,
-            sourceUrl: parsed.url,
-          });
-          cards = cards.map((c) => (c.id === updated.id ? updated : c));
-          return;
-        }
-      }
-
       const center = getCanvasCenterWorld();
       const offset = (cards.length % 5) * 20;
-      const created = await adapter.createCard(
-        parsed.kind === "url"
-          ? {
-              tripId: trip.id,
-              title: parsed.defaultTitle,
-              notes: null,
-              sourceUrl: parsed.url,
-              posX: center.x + offset,
-              posY: center.y + offset,
-            }
-          : {
-              tripId: trip.id,
-              title: null,
-              notes: parsed.text,
-              sourceUrl: null,
-              posX: center.x + offset,
-              posY: center.y + offset,
-            }
-      );
-      cards = [...cards, created];
+      const created = await vault.pasteFromClipboard(selectedCardId, {
+        x: center.x + offset,
+        y: center.y + offset,
+      });
+      if (!created) return;
       selectedCardId = created.id;
       selectedGroupId = null;
     } catch (err) {
@@ -533,7 +381,7 @@
       const createdCards: Card[] = [];
       for (let i = 0; i < imagePaths.length; i++) {
         const offset = i * 24;
-        const created = await adapter.createCardFromImageFile({
+        const created = await vault.createCardFromImageFile({
           tripId: trip.id,
           filePath: imagePaths[i],
           posX: baseWorld.x + offset,
@@ -541,7 +389,6 @@
         });
         createdCards.push(created);
       }
-      cards = [...cards, ...createdCards];
       selectedCardId = createdCards[createdCards.length - 1].id;
       selectedGroupId = null;
     } catch (err) {
@@ -551,10 +398,12 @@
 
   async function handleImportImagesFromToolbar() {
     try {
-      const paths = await adapter.pickImageFiles({ multiple: true });
-      if (paths.length === 0) return;
       const center = getCanvasCenterWorld();
-      await importImageFilesAt(paths, center);
+      const createdCards = await vault.pickAndImportImages(center);
+      if (createdCards.length > 0) {
+        selectedCardId = createdCards[createdCards.length - 1].id;
+        selectedGroupId = null;
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -562,14 +411,7 @@
 
   async function handlePickImageForCard(cardId: string) {
     try {
-      const paths = await adapter.pickImageFiles({ multiple: false });
-      if (paths.length === 0) return;
-      const updated = await adapter.attachImageFileToCard({
-        cardId,
-        filePath: paths[0],
-      });
-      cards = cards.map((c) => (c.id === updated.id ? updated : c));
-      await onScheduleChanged?.();
+      await vault.pickAndAttachImage(cardId);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -596,7 +438,7 @@
         if (!IMAGE_EXTENSIONS.has(ext) && !file.type.startsWith("image/")) continue;
         const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
         const offset = i * 24;
-        const created = await adapter.createCardFromImageBytes({
+        const created = await vault.createCardFromImageBytes({
           tripId: trip.id,
           bytes,
           extension: ext || "png",
@@ -606,7 +448,6 @@
         createdCards.push(created);
       }
       if (createdCards.length > 0) {
-        cards = [...cards, ...createdCards];
         selectedCardId = createdCards[createdCards.length - 1].id;
         selectedGroupId = null;
       }
@@ -623,14 +464,10 @@
 
   async function executeDeleteCard(cardId: string, mode?: DeleteCardMode) {
     try {
-      await adapter.deleteCard(cardId, mode);
-      cards = cards.filter((c) => c.id !== cardId);
+      await vault.deleteCard(cardId, mode);
       if (selectedCardId === cardId) selectedCardId = null;
       if (editingCardId === cardId) editingCardId = null;
       pendingDeleteCard = null;
-      if (mode) {
-        await onScheduleChanged?.();
-      }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -651,12 +488,11 @@
     if (selectedGroupId) {
       const idToDelete = selectedGroupId;
       try {
-        await adapter.deleteGroup(idToDelete);
+        await vault.deleteGroup(idToDelete);
         selectedGroupId = null;
         if (editingGroupId === idToDelete) {
           editingGroupId = null;
         }
-        await refreshCanvasItems(trip.id);
       } catch (err) {
         onError(err instanceof Error ? err.message : String(err));
       }
@@ -718,6 +554,7 @@
       origGroupId: card.groupId,
       moved: false,
     };
+    dragPreview = vault.beginCardPreview(card.id);
   }
 
   function handleGroupPointerDown(event: PointerEvent, group: Group) {
@@ -739,6 +576,7 @@
       origParentGroupId: group.parentGroupId,
       moved: false,
     };
+    dragPreview = vault.beginGroupPreview(group.id);
   }
 
   function handleWrapWidthPointerDown(event: PointerEvent, group: Group) {
@@ -757,6 +595,7 @@
       origWidth,
       moved: false,
     };
+    dragPreview = vault.beginGroupPreview(group.id);
   }
 
   function handleResizePointerDown(event: PointerEvent, card: Card) {
@@ -771,16 +610,16 @@
       origImageHeight: card.imageHeight,
       moved: false,
     };
+    resizePreview = vault.beginCardPreview(card.id);
   }
 
   async function toggleCardImageFit(card: Card) {
     try {
       const nextFit = card.imageFit === "fill" ? "fit" : "fill";
-      const updated = await adapter.updateCardImageFit({
+      await vault.updateCardImageFit({
         id: card.id,
         imageFit: nextFit,
       });
-      cards = cards.map((c) => (c.id === updated.id ? updated : c));
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -824,11 +663,7 @@
           MAX_CARD_IMAGE_HEIGHT,
           Math.max(MIN_CARD_IMAGE_HEIGHT, Math.round(resizeState.origImageHeight + dy))
         );
-        cards = cards.map((c) =>
-          c.id === resizeState!.cardId
-            ? { ...c, width: nextWidth, imageHeight: nextImageHeight }
-            : c
-        );
+        resizePreview?.preview({ width: nextWidth, imageHeight: nextImageHeight });
         return;
       }
       if (panDragState) {
@@ -846,11 +681,8 @@
         const dx = (event.clientX - dragState.startClientX) / zoom;
         if (!dragState.moved && Math.abs(dx) < 1) return;
         dragState.moved = true;
-        const activeGroupId = dragState.groupId;
         const nextWidth = Math.max(280, Math.min(1400, Math.round(dragState.origWidth + dx)));
-        groups = groups.map((g) =>
-          g.id === activeGroupId ? { ...g, wrapWidth: nextWidth } : g
-        );
+        dragPreview?.preview({ wrapWidth: nextWidth });
         return;
       }
 
@@ -864,24 +696,17 @@
         dropRejectedGroupId = null;
 
         if (dragState.origGroupId === null) {
-          const activeCardId = dragState.cardId;
           const nextX = Math.round((dragState.origPosX + dx) * 100) / 100;
           const nextY = Math.round((dragState.origPosY + dy) * 100) / 100;
-          cards = cards.map((c) =>
-            c.id === activeCardId ? { ...c, posX: nextX, posY: nextY } : c
-          );
+          dragPreview?.preview({ posX: nextX, posY: nextY });
         }
         return;
       }
 
       // Group drag
       const activeGroupId = dragState.groupId;
-      const targetGid = findDropTargetGroupId(
-        event.clientX,
-        event.clientY,
-        activeGroupId
-      );
-      if (targetGid && isGroupDescendant(groups, activeGroupId, targetGid)) {
+      const targetGid = findDropTargetGroupId(event.clientX, event.clientY);
+      if (targetGid && (targetGid === activeGroupId || isGroupDescendant(groups, activeGroupId, targetGid))) {
         dropRejectedGroupId = targetGid;
         dropTargetGroupId = null;
       } else {
@@ -892,30 +717,19 @@
       if (dragState.origParentGroupId === null) {
         const nextX = Math.round((dragState.origPosX + dx) * 100) / 100;
         const nextY = Math.round((dragState.origPosY + dy) * 100) / 100;
-        groups = groups.map((g) =>
-          g.id === activeGroupId ? { ...g, posX: nextX, posY: nextY } : g
-        );
+        dragPreview?.preview({ posX: nextX, posY: nextY });
       }
     };
 
     const handlePointerUp = (event: PointerEvent) => {
       if (resizeState) {
         const finishedResize = resizeState;
+        const preview = resizePreview;
         resizeState = null;
+        resizePreview = null;
         if (finishedResize.moved) {
-          const resizedCard = cards.find((c) => c.id === finishedResize.cardId);
-          if (resizedCard) {
-            void adapter
-              .updateCardSize({
-                id: resizedCard.id,
-                width: resizedCard.width,
-                imageHeight: resizedCard.imageHeight,
-              })
-              .catch((err) => {
-                onError(err instanceof Error ? err.message : String(err));
-              });
-          }
-        }
+          void preview?.commit({ kind: "resize" }).catch(vault.reportError.bind(vault));
+        } else preview?.cancel();
         return;
       }
       if (panDragState) {
@@ -928,30 +742,22 @@
       }
       if (!dragState) return;
       const finished = dragState;
+      const preview = dragPreview;
+      dragPreview = null;
       const hoveredTargetGroupId = dropTargetGroupId;
       const hoveredRejectedGroupId = dropRejectedGroupId;
       dragState = null;
       dropTargetGroupId = null;
       dropRejectedGroupId = null;
 
-      if (!finished.moved) return;
+      if (!finished.moved) { preview?.cancel(); return; }
 
       if (finished.kind === "card") {
         suppressNextImageClick = true;
       }
 
       if (finished.kind === "wrapWidth") {
-        const resizedGroup = groups.find((g) => g.id === finished.groupId);
-        if (resizedGroup) {
-          void adapter
-            .updateGroupWrapWidth({
-              id: resizedGroup.id,
-              wrapWidth: resizedGroup.wrapWidth,
-            })
-            .catch((err) => {
-              onError(err instanceof Error ? err.message : String(err));
-            });
-        }
+        void preview?.commit({ kind: "wrapWidth" }).catch(vault.reportError.bind(vault));
         return;
       }
 
@@ -963,42 +769,12 @@
             event.clientY,
             finished.cardId
           );
-          void adapter
-            .moveCard({
-              cardId: finished.cardId,
-              targetGroupId: hoveredTargetGroupId,
-              targetIndex,
-            })
-            .then(() => refreshCanvasItems(trip.id))
-            .catch((err) => {
-              onError(err instanceof Error ? err.message : String(err));
-            });
+          void preview?.commit({ kind: "move", targetGroupId: hoveredTargetGroupId, targetIndex }).catch(vault.reportError.bind(vault));
         } else if (finished.origGroupId !== null) {
           const world = clientToWorld(event.clientX, event.clientY);
-          void adapter
-            .moveCard({
-              cardId: finished.cardId,
-              targetGroupId: null,
-              posX: world.x,
-              posY: world.y,
-            })
-            .then(() => refreshCanvasItems(trip.id))
-            .catch((err) => {
-              onError(err instanceof Error ? err.message : String(err));
-            });
+          void preview?.commit({ kind: "move", targetGroupId: null, posX: world.x, posY: world.y }).catch(vault.reportError.bind(vault));
         } else {
-          const movedCard = cards.find((c) => c.id === finished.cardId);
-          if (movedCard) {
-            void adapter
-              .updateCardPosition({
-                id: movedCard.id,
-                posX: movedCard.posX,
-                posY: movedCard.posY,
-              })
-              .catch((err) => {
-                onError(err instanceof Error ? err.message : String(err));
-              });
-          }
+          void preview?.commit({ kind: "position" }).catch(vault.reportError.bind(vault));
         }
         return;
       }
@@ -1006,11 +782,7 @@
       // Group pointerup
       if (hoveredRejectedGroupId) {
         onError("Cannot move a group into itself or its descendants");
-        groups = groups.map((g) =>
-          g.id === finished.groupId
-            ? { ...g, posX: finished.origPosX, posY: finished.origPosY }
-            : g
-        );
+        preview?.cancel();
         return;
       }
 
@@ -1021,49 +793,19 @@
           event.clientY,
           finished.groupId
         );
-        void adapter
-          .moveGroup({
-            groupId: finished.groupId,
-            targetParentGroupId: hoveredTargetGroupId,
-            targetIndex,
-          })
-          .then(() => refreshCanvasItems(trip.id))
-          .catch((err) => {
-            onError(err instanceof Error ? err.message : String(err));
-          });
+        void preview?.commit({ kind: "move", targetParentGroupId: hoveredTargetGroupId, targetIndex }).catch(vault.reportError.bind(vault));
       } else if (finished.origParentGroupId !== null) {
         const world = clientToWorld(event.clientX, event.clientY);
-        void adapter
-          .moveGroup({
-            groupId: finished.groupId,
-            targetParentGroupId: null,
-            posX: world.x,
-            posY: world.y,
-          })
-          .then(() => refreshCanvasItems(trip.id))
-          .catch((err) => {
-            onError(err instanceof Error ? err.message : String(err));
-          });
+        void preview?.commit({ kind: "move", targetParentGroupId: null, posX: world.x, posY: world.y }).catch(vault.reportError.bind(vault));
       } else {
-        const movedGroup = groups.find((g) => g.id === finished.groupId);
-        if (movedGroup) {
-          void adapter
-            .updateGroupPosition({
-              id: movedGroup.id,
-              posX: movedGroup.posX,
-              posY: movedGroup.posY,
-            })
-            .catch((err) => {
-              onError(err instanceof Error ? err.message : String(err));
-            });
-        }
+        void preview?.commit({ kind: "position" }).catch(vault.reportError.bind(vault));
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
-    const unlistenDrop = adapter.onNativeFileDrop?.((paths, position) => {
+    const unlistenDrop = vault.onNativeFileDrop((paths, position) => {
       const world = clientToWorld(position.x, position.y);
       void importImageFilesAt(paths, world);
     });
@@ -1071,8 +813,34 @@
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
-      unlistenDrop?.();
+      unlistenDrop();
     };
+  });
+
+  setCanvasContext({
+    get selectedCardId() { return selectedCardId; },
+    get selectedGroupId() { return selectedGroupId; },
+    get editingCardId() { return editingCardId; },
+    get editingGroupId() { return editingGroupId; },
+    get dropTargetGroupId() { return dropTargetGroupId; },
+    get dropRejectedGroupId() { return dropRejectedGroupId; },
+    get schedulePopoverCardId() { return schedulePopoverCardId; },
+    editCard: startEditingCard,
+    editGroup: startEditingGroup,
+    closeCardEditor: cancelEditingCard,
+    closeGroupEditor: cancelEditingGroup,
+    cardPointerDown: handleCardPointerDown,
+    groupPointerDown: handleGroupPointerDown,
+    wrapWidthPointerDown: handleWrapWidthPointerDown,
+    resizeCardPointerDown: handleResizePointerDown,
+    openUrl: (url) => { void vault.openExternalUrl(url).catch(vault.reportError.bind(vault)); },
+    pickImage: (cardId) => { void handlePickImageForCard(cardId); },
+    openLightbox: handleOpenLightbox,
+    toggleImageFit: (card) => { void toggleCardImageFit(card); },
+    startScheduleDrag: onStartScheduleDrag,
+    badgeClick: onBadgeClick,
+    openSchedulePopover,
+    closeSchedulePopover: () => { schedulePopoverCardId = null; },
   });
 </script>
 
@@ -1171,91 +939,11 @@
       style="transform: translate3d({panX}px, {panY}px, 0) scale({zoom}); transform-origin: 0 0;"
     >
       {#each rootGroups as group (group.id)}
-        <GroupContainer
-          {group}
-          allGroups={groups}
-          allCards={cards}
-          {selectedGroupId}
-          {selectedCardId}
-          {editingGroupId}
-          {editingCardId}
-          {dropTargetGroupId}
-          {dropRejectedGroupId}
-          {editGroupTitle}
-          {editGroupColor}
-          editCardTitle={editTitle}
-          editCardNotes={editNotes}
-          editCardSourceUrl={editSourceUrl}
-          {days}
-          tripStartDate={trip.startDate}
-          {schedulePopoverCardId}
-          {schedulePopoverSectionId}
-          {schedulePopoverNote}
-          onEditGroupTitleChange={(v) => (editGroupTitle = v)}
-          onEditGroupColorChange={(v) => (editGroupColor = v)}
-          onEditCardTitleChange={(v) => (editTitle = v)}
-          onEditCardNotesChange={(v) => (editNotes = v)}
-          onEditCardSourceUrlChange={(v) => (editSourceUrl = v)}
-          onGroupPointerDown={handleGroupPointerDown}
-          onWrapWidthPointerDown={handleWrapWidthPointerDown}
-          onStartEditGroup={startEditingGroup}
-          onSaveEditGroup={saveEditingGroup}
-          onCancelEditGroup={cancelEditingGroup}
-          onCardPointerDown={handleCardPointerDown}
-          onStartEditCard={startEditingCard}
-          onSaveEditCard={saveEditingCard}
-          onCancelEditCard={cancelEditingCard}
-          onOpenUrl={(url) => void adapter.openExternalUrl(url)}
-          resolveImageSrc={(path) => adapter.resolveImageSrc(path)}
-          onPickImageCard={(cardId) => void handlePickImageForCard(cardId)}
-          onOpenLightbox={handleOpenLightbox}
-          onToggleImageFit={(card) => void toggleCardImageFit(card)}
-          onResizeCardPointerDown={handleResizePointerDown}
-          {onStartScheduleDrag}
-          {onBadgeClick}
-          onOpenSchedulePopover={openSchedulePopover}
-          onCloseSchedulePopover={() => (schedulePopoverCardId = null)}
-          onSchedulePopoverSectionChange={(v) => (schedulePopoverSectionId = v)}
-          onSchedulePopoverNoteChange={(v) => (schedulePopoverNote = v)}
-          onSubmitSchedulePopover={submitSchedulePopover}
-        />
+        <GroupContainer {group} />
       {/each}
 
       {#each rootCards as card (card.id)}
-        <CardItem
-          {card}
-          nested={false}
-          selected={selectedCardId === card.id}
-          editing={editingCardId === card.id}
-          {editTitle}
-          {editNotes}
-          {editSourceUrl}
-          {days}
-          tripStartDate={trip.startDate}
-          {schedulePopoverCardId}
-          {schedulePopoverSectionId}
-          {schedulePopoverNote}
-          onEditTitleChange={(v) => (editTitle = v)}
-          onEditNotesChange={(v) => (editNotes = v)}
-          onEditSourceUrlChange={(v) => (editSourceUrl = v)}
-          onPointerDown={handleCardPointerDown}
-          onStartEdit={startEditingCard}
-          onSaveEdit={saveEditingCard}
-          onCancelEdit={cancelEditingCard}
-          onOpenUrl={(url) => void adapter.openExternalUrl(url)}
-          resolveImageSrc={(path) => adapter.resolveImageSrc(path)}
-          onPickImage={(cardId) => void handlePickImageForCard(cardId)}
-          onOpenLightbox={handleOpenLightbox}
-          onToggleImageFit={(c) => void toggleCardImageFit(c)}
-          onResizePointerDown={handleResizePointerDown}
-          {onStartScheduleDrag}
-          {onBadgeClick}
-          onOpenSchedulePopover={openSchedulePopover}
-          onCloseSchedulePopover={() => (schedulePopoverCardId = null)}
-          onSchedulePopoverSectionChange={(v) => (schedulePopoverSectionId = v)}
-          onSchedulePopoverNoteChange={(v) => (schedulePopoverNote = v)}
-          onSubmitSchedulePopover={submitSchedulePopover}
-        />
+        <CardItem {card} nested={false} />
       {/each}
     </div>
   </section>
@@ -1282,7 +970,7 @@
           ✕
         </button>
         <img
-          src={adapter.resolveImageSrc(lightboxCard.imagePath)}
+          src={vault.resolveImageSrc(lightboxCard.imagePath)}
           alt={lightboxCard.title ?? "Trip inspiration"}
           class="max-w-[90vw] max-h-[85vh] object-contain rounded-lg shadow-2xl"
         />

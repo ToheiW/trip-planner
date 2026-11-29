@@ -1,112 +1,43 @@
 <script lang="ts">
-  import type { Card, Group, ScheduleDay } from "../domain/types";
-  import {
-    GROUP_COLORS,
-    getGroupChildrenOrdered,
-    getGroupColorStyle,
-  } from "../canvas/groups";
+  import type { Group } from "../domain/types";
+  import { GROUP_COLORS, getGroupColorStyle } from "../canvas/groups";
   import CardItem from "./CardItem.svelte";
   import GroupContainer from "./GroupContainer.svelte";
+  import { useVault } from "../state/vaultContext";
+  import { useCanvas } from "../canvas/canvasContext";
 
-  let {
-    group,
-    allGroups,
-    allCards,
-    selectedGroupId,
-    selectedCardId,
-    editingGroupId,
-    editingCardId,
-    dropTargetGroupId,
-    dropRejectedGroupId,
-    editGroupTitle,
-    editGroupColor,
-    editCardTitle,
-    editCardNotes,
-    editCardSourceUrl,
-    days,
-    tripStartDate,
-    schedulePopoverCardId,
-    schedulePopoverSectionId,
-    schedulePopoverNote,
-    onEditGroupTitleChange,
-    onEditGroupColorChange,
-    onEditCardTitleChange,
-    onEditCardNotesChange,
-    onEditCardSourceUrlChange,
-    onGroupPointerDown,
-    onWrapWidthPointerDown,
-    onStartEditGroup,
-    onSaveEditGroup,
-    onCancelEditGroup,
-    onCardPointerDown,
-    onStartEditCard,
-    onSaveEditCard,
-    onCancelEditCard,
-    onOpenUrl,
-    resolveImageSrc,
-    onPickImageCard,
-    onOpenLightbox,
-    onToggleImageFit,
-    onResizeCardPointerDown,
-    onStartScheduleDrag,
-    onBadgeClick,
-    onOpenSchedulePopover,
-    onCloseSchedulePopover,
-    onSchedulePopoverSectionChange,
-    onSchedulePopoverNoteChange,
-    onSubmitSchedulePopover,
-  }: {
-    group: Group;
-    allGroups: Group[];
-    allCards: Card[];
-    selectedGroupId: string | null;
-    selectedCardId: string | null;
-    editingGroupId: string | null;
-    editingCardId: string | null;
-    dropTargetGroupId: string | null;
-    dropRejectedGroupId: string | null;
-    editGroupTitle: string;
-    editGroupColor: string;
-    editCardTitle: string;
-    editCardNotes: string;
-    editCardSourceUrl: string;
-    days: ScheduleDay[];
-    tripStartDate: string | null;
-    schedulePopoverCardId: string | null;
-    schedulePopoverSectionId: string;
-    schedulePopoverNote: string;
-    onEditGroupTitleChange: (value: string) => void;
-    onEditGroupColorChange: (value: string) => void;
-    onEditCardTitleChange: (value: string) => void;
-    onEditCardNotesChange: (value: string) => void;
-    onEditCardSourceUrlChange: (value: string) => void;
-    onGroupPointerDown: (event: PointerEvent, group: Group) => void;
-    onWrapWidthPointerDown: (event: PointerEvent, group: Group) => void;
-    onStartEditGroup: (group: Group) => void;
-    onSaveEditGroup: (event: SubmitEvent) => void;
-    onCancelEditGroup: () => void;
-    onCardPointerDown: (event: PointerEvent, card: Card) => void;
-    onStartEditCard: (card: Card) => void;
-    onSaveEditCard: (event: SubmitEvent) => void;
-    onCancelEditCard: () => void;
-    onOpenUrl: (url: string) => void;
-    resolveImageSrc: (imagePath: string) => string;
-    onPickImageCard: (cardId: string) => void;
-    onOpenLightbox: (cardId: string) => void;
-    onToggleImageFit: (card: Card) => void;
-    onResizeCardPointerDown: (event: PointerEvent, card: Card) => void;
-    onStartScheduleDrag: (card: Card, clientX: number, clientY: number) => void;
-    onBadgeClick: (dayId: string, entryId: string | null) => void;
-    onOpenSchedulePopover: (cardId: string) => void;
-    onCloseSchedulePopover: () => void;
-    onSchedulePopoverSectionChange: (sectionId: string) => void;
-    onSchedulePopoverNoteChange: (note: string) => void;
-    onSubmitSchedulePopover: (event: SubmitEvent, cardId: string) => void;
-  } = $props();
+  let { group }: { group: Group } = $props();
+  const vault = useVault();
+  const canvas = useCanvas();
+  let selectedGroupId = $derived(canvas.selectedGroupId);
+  let dropTargetGroupId = $derived(canvas.dropTargetGroupId);
+  let dropRejectedGroupId = $derived(canvas.dropRejectedGroupId);
+  let editingGroupId = $derived(canvas.editingGroupId);
+  let editGroupTitle = $state("");
+  let editGroupColor = $state("sky");
+  let editGroupError = $state<string | null>(null);
+  const onEditGroupTitleChange = (value: string) => { editGroupTitle = value; };
+  const onEditGroupColorChange = (value: string) => { editGroupColor = value; };
+  const onGroupPointerDown = canvas.groupPointerDown.bind(canvas);
+  const onWrapWidthPointerDown = canvas.wrapWidthPointerDown.bind(canvas);
+  const onStartEditGroup = (target: Group) => {
+    editGroupTitle = target.title;
+    editGroupColor = target.color;
+    editGroupError = null;
+    canvas.editGroup(target);
+  };
+  const onSaveEditGroup = async (event: SubmitEvent) => {
+    event.preventDefault();
+    try {
+      await vault.updateGroup({ id: group.id, title: editGroupTitle, color: editGroupColor });
+      canvas.closeGroupEditor();
+    } catch (error) { editGroupError = error instanceof Error ? error.message : String(error); }
+  };
+  const onCancelEditGroup = canvas.closeGroupEditor.bind(canvas);
 
   let isTopLevel = $derived(group.parentGroupId === null);
   let colorStyle = $derived(getGroupColorStyle(group.color));
-  let children = $derived(getGroupChildrenOrdered(group.id, allGroups, allCards));
+  let children = $derived(vault.childrenOfGroup(group.id));
   let isSelected = $derived(selectedGroupId === group.id);
   let isEditing = $derived(editingGroupId === group.id);
   let isDropTarget = $derived(dropTargetGroupId === group.id);
@@ -148,6 +79,9 @@
         onsubmit={onSaveEditGroup}
         class="w-full space-y-2 bg-white/90 rounded-lg p-2 border border-slate-200"
       >
+        {#if editGroupError}
+          <p class="text-xs text-red-600">{editGroupError}</p>
+        {/if}
         <div>
           <label for="group-title-{group.id}" class="sr-only">Group Title</label>
           <input
@@ -224,89 +158,9 @@
     {:else}
       {#each children as child (child.kind === "group" ? child.group.id : child.card.id)}
         {#if child.kind === "group"}
-          <GroupContainer
-            group={child.group}
-            {allGroups}
-            {allCards}
-            {selectedGroupId}
-            {selectedCardId}
-            {editingGroupId}
-            {editingCardId}
-            {dropTargetGroupId}
-            {dropRejectedGroupId}
-            {editGroupTitle}
-            {editGroupColor}
-            {editCardTitle}
-            {editCardNotes}
-            {editCardSourceUrl}
-            {onEditGroupTitleChange}
-            {onEditGroupColorChange}
-            {onEditCardTitleChange}
-            {onEditCardNotesChange}
-            {onEditCardSourceUrlChange}
-            {onGroupPointerDown}
-            {onWrapWidthPointerDown}
-            {onStartEditGroup}
-            {onSaveEditGroup}
-            {onCancelEditGroup}
-            {onCardPointerDown}
-            {onStartEditCard}
-            {onSaveEditCard}
-            {onCancelEditCard}
-            {onOpenUrl}
-            {resolveImageSrc}
-            {onPickImageCard}
-            {onOpenLightbox}
-            {onToggleImageFit}
-            {onResizeCardPointerDown}
-            {days}
-            {tripStartDate}
-            {schedulePopoverCardId}
-            {schedulePopoverSectionId}
-            {schedulePopoverNote}
-            {onStartScheduleDrag}
-            {onBadgeClick}
-            {onOpenSchedulePopover}
-            {onCloseSchedulePopover}
-            {onSchedulePopoverSectionChange}
-            {onSchedulePopoverNoteChange}
-            {onSubmitSchedulePopover}
-          />
+          <GroupContainer group={child.group} />
         {:else}
-          <CardItem
-            card={child.card}
-            nested={true}
-            selected={selectedCardId === child.card.id}
-            editing={editingCardId === child.card.id}
-            editTitle={editCardTitle}
-            editNotes={editCardNotes}
-            editSourceUrl={editCardSourceUrl}
-            {days}
-            {tripStartDate}
-            {schedulePopoverCardId}
-            {schedulePopoverSectionId}
-            {schedulePopoverNote}
-            onEditTitleChange={onEditCardTitleChange}
-            onEditNotesChange={onEditCardNotesChange}
-            onEditSourceUrlChange={onEditCardSourceUrlChange}
-            onPointerDown={onCardPointerDown}
-            onStartEdit={onStartEditCard}
-            onSaveEdit={onSaveEditCard}
-            onCancelEdit={onCancelEditCard}
-            {onOpenUrl}
-            {resolveImageSrc}
-            onPickImage={onPickImageCard}
-            {onOpenLightbox}
-            {onToggleImageFit}
-            onResizePointerDown={onResizeCardPointerDown}
-            {onStartScheduleDrag}
-            {onBadgeClick}
-            {onOpenSchedulePopover}
-            {onCloseSchedulePopover}
-            {onSchedulePopoverSectionChange}
-            {onSchedulePopoverNoteChange}
-            {onSubmitSchedulePopover}
-          />
+          <CardItem card={child.card} nested={true} />
         {/if}
       {/each}
     {/if}

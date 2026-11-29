@@ -1,97 +1,76 @@
 <script lang="ts">
-  import type { Card, ScheduleDay } from "../domain/types";
-  import { formatCardDayBadge, formatDayTabLabel } from "../domain/scheduleFormat";
+  import type { Card } from "../domain/types";
+  import { formatDayTabLabel } from "../domain/scheduleFormat";
+  import { useVault } from "../state/vaultContext";
+  import { useCanvas } from "../canvas/canvasContext";
 
-  let {
-    card,
-    selected,
-    editing,
-    nested = false,
-    editTitle,
-    editNotes,
-    editSourceUrl,
-    days,
-    tripStartDate,
-    schedulePopoverCardId,
-    schedulePopoverSectionId,
-    schedulePopoverNote,
-    onEditTitleChange,
-    onEditNotesChange,
-    onEditSourceUrlChange,
-    onPointerDown,
-    onStartEdit,
-    onSaveEdit,
-    onCancelEdit,
-    onOpenUrl,
-    resolveImageSrc,
-    onPickImage,
-    onOpenLightbox,
-    onToggleImageFit,
-    onResizePointerDown,
-    onStartScheduleDrag,
-    onBadgeClick,
-    onOpenSchedulePopover,
-    onCloseSchedulePopover,
-    onSchedulePopoverSectionChange,
-    onSchedulePopoverNoteChange,
-    onSubmitSchedulePopover,
-  }: {
-    card: Card;
-    selected: boolean;
-    editing: boolean;
-    nested?: boolean;
-    editTitle: string;
-    editNotes: string;
-    editSourceUrl: string;
-    days: ScheduleDay[];
-    tripStartDate: string | null;
-    schedulePopoverCardId: string | null;
-    schedulePopoverSectionId: string;
-    schedulePopoverNote: string;
-    onEditTitleChange: (value: string) => void;
-    onEditNotesChange: (value: string) => void;
-    onEditSourceUrlChange: (value: string) => void;
-    onPointerDown: (event: PointerEvent, card: Card) => void;
-    onStartEdit: (card: Card) => void;
-    onSaveEdit: (event: SubmitEvent) => void;
-    onCancelEdit: () => void;
-    onOpenUrl: (url: string) => void;
-    resolveImageSrc: (imagePath: string) => string;
-    onPickImage: (cardId: string) => void;
-    onOpenLightbox: (cardId: string) => void;
-    onToggleImageFit: (card: Card) => void;
-    onResizePointerDown: (event: PointerEvent, card: Card) => void;
-    onStartScheduleDrag: (card: Card, clientX: number, clientY: number) => void;
-    onBadgeClick: (dayId: string, entryId: string | null) => void;
-    onOpenSchedulePopover: (cardId: string) => void;
-    onCloseSchedulePopover: () => void;
-    onSchedulePopoverSectionChange: (sectionId: string) => void;
-    onSchedulePopoverNoteChange: (note: string) => void;
-    onSubmitSchedulePopover: (event: SubmitEvent, cardId: string) => void;
-  } = $props();
+  let { card, nested = false }: { card: Card; nested?: boolean } = $props();
+  const vault = useVault();
+  const canvas = useCanvas();
+  let selected = $derived(canvas.selectedCardId === card.id);
+  let editing = $derived(canvas.editingCardId === card.id);
+  let editTitle = $state("");
+  let editNotes = $state("");
+  let editSourceUrl = $state("");
+  let editError = $state<string | null>(null);
+  let days = $derived(vault.scheduleDays);
+  let tripStartDate = $derived(vault.activeTrip?.startDate ?? null);
+  let schedulePopoverCardId = $derived(canvas.schedulePopoverCardId);
+  let schedulePopoverSectionId = $state("");
+  let schedulePopoverNote = $state("");
+  let schedulePopoverError = $state<string | null>(null);
+  const onEditTitleChange = (value: string) => { editTitle = value; };
+  const onEditNotesChange = (value: string) => { editNotes = value; };
+  const onEditSourceUrlChange = (value: string) => { editSourceUrl = value; };
+  const onPointerDown = canvas.cardPointerDown.bind(canvas);
+  const onStartEdit = (target: Card) => {
+    editTitle = target.title ?? "";
+    editNotes = target.notes ?? "";
+    editSourceUrl = target.sourceUrl ?? "";
+    editError = null;
+    canvas.editCard(target);
+  };
+  const onSaveEdit = async (event: SubmitEvent) => {
+    event.preventDefault();
+    try {
+      await vault.updateCard({
+        id: card.id,
+        title: editTitle.trim() || null,
+        notes: editNotes.trim() || null,
+        sourceUrl: editSourceUrl.trim() || null,
+      });
+      canvas.closeCardEditor();
+    } catch (error) { editError = error instanceof Error ? error.message : String(error); }
+  };
+  const onCancelEdit = canvas.closeCardEditor.bind(canvas);
+  const onOpenUrl = canvas.openUrl.bind(canvas);
+  const resolveImageSrc = vault.resolveImageSrc.bind(vault);
+  const onPickImage = canvas.pickImage.bind(canvas);
+  const onOpenLightbox = canvas.openLightbox.bind(canvas);
+  const onToggleImageFit = canvas.toggleImageFit.bind(canvas);
+  const onResizePointerDown = canvas.resizeCardPointerDown.bind(canvas);
+  const onStartScheduleDrag = canvas.startScheduleDrag.bind(canvas);
+  const onBadgeClick = canvas.badgeClick.bind(canvas);
+  const onOpenSchedulePopover = (cardId: string) => {
+    schedulePopoverSectionId = vault.scheduleDays[0]?.sections[0]?.id ?? "";
+    schedulePopoverNote = "";
+    schedulePopoverError = null;
+    canvas.openSchedulePopover(cardId);
+  };
+  const onCloseSchedulePopover = canvas.closeSchedulePopover.bind(canvas);
+  const onSchedulePopoverSectionChange = (sectionId: string) => { schedulePopoverSectionId = sectionId; };
+  const onSchedulePopoverNoteChange = (note: string) => { schedulePopoverNote = note; };
+  const onSubmitSchedulePopover = async (event: SubmitEvent, cardId: string) => {
+    event.preventDefault();
+    if (!schedulePopoverSectionId) return;
+    try {
+      await vault.createLinkedEntry({ sectionId: schedulePopoverSectionId, cardId, notes: schedulePopoverNote.trim() || null });
+      canvas.closeSchedulePopover();
+    } catch (error) { schedulePopoverError = error instanceof Error ? error.message : String(error); }
+  };
 
-  let schedSummary = $derived.by(() => {
-    const dayIndices: number[] = [];
-    let firstDayId: string | null = null;
-    let firstEntryId: string | null = null;
-    days.forEach((day, dayIdx) => {
-      for (const section of day.sections) {
-        for (const entry of section.entries) {
-          if (entry.cardId === card.id) {
-            dayIndices.push(dayIdx);
-            if (!firstDayId) {
-              firstDayId = day.id;
-              firstEntryId = entry.id;
-            }
-          }
-        }
-      }
-    });
-    return {
-      badge: formatCardDayBadge(dayIndices),
-      firstDayId,
-      firstEntryId,
-    };
+  let schedSummary = $derived(vault.cardScheduleMap.get(card.id) ?? {
+    badge: null, firstDayId: null, firstEntryId: null, dayIndices: [], entryCount: 0,
   });
 
   function formatDisplayUrl(url: string): string {
@@ -126,6 +105,9 @@
 >
   {#if editing}
     <form onsubmit={onSaveEdit} class="space-y-2">
+      {#if editError}
+        <p class="text-xs text-red-600">{editError}</p>
+      {/if}
       <div>
         <label for="card-title-{card.id}" class="sr-only">Card Title</label>
         <input
@@ -315,6 +297,9 @@
         onpointerdown={(e) => e.stopPropagation()}
         class="mt-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2"
       >
+        {#if schedulePopoverError}
+          <p class="text-xs text-red-600">{schedulePopoverError}</p>
+        {/if}
         <div>
           <label for="sched-target-{card.id}" class="block text-[11px] font-medium text-slate-700 mb-1">
             Day &amp; Section
