@@ -1,6 +1,6 @@
 # Separate Vault Persistence and Desktop Boundaries
 
-Status: ready-for-agent
+Status: needs-triage
 
 ## Problem Statement
 
@@ -55,3 +55,11 @@ Use the real Rust and SQLite Vault as the authority for persistence behavior. Gi
 ## Further Notes
 
 The snapshot is an implementation contract, not a new domain term. The existing glossary and the decisions on a single user-visible Vault and a custom Svelte DOM Canvas remain applicable.
+
+## Answer
+
+All four implementation tickets were completed. The active Trip now loads from one transactional Vault snapshot, frontend persistence/desktop/Itinerary boundaries are separate, representative requests are covered through the real Tauri command boundary, and persistence rules are exercised against SQLite rather than a frontend Vault model.
+
+## Comments
+
+The feature remains marked `needs-triage` so a maintainer can review the completed implementation; ticket-level closure evidence and verification details remain in `issues/01` through `issues/04`.

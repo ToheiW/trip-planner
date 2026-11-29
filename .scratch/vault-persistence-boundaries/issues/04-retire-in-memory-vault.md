@@ -4,7 +4,7 @@
 
 **Blocked by:** 02: Separate desktop, Vault, and Itinerary interfaces; 03: Test the real Tauri Vault boundary.
 
-**Status:** resolved
+Status: needs-triage
 
 - [x] Meaningful existing scenarios are migrated to real Rust Vault tests with temporary SQLite databases or focused frontend stubs, as appropriate, before the in-memory Vault is removed.
 - [x] Vault rule coverage includes relevant observed differences between the fake and real implementation; newly discovered real Vault defects are evaluated separately.
@@ -14,8 +14,8 @@
 
 ## Answer
 
-Removed the in-memory platform adapter. SQLite-backed Rust tests remain authoritative for Vault rules and compatibility, while frontend tests now compose explicit Trip, Schedule, Canvas, Group, desktop, and Itinerary response-handler packs over a thin default stub. Focused tests inject their own failures instead of depending on a second Vault rules engine.
+Removed the in-memory platform adapter and the generic frontend response-handler packs. SQLite-backed Rust tests remain authoritative for Vault rules and compatibility; each frontend test now opts into only the fixed command responses, refreshed reads, or failures its user workflow exercises.
 
 ## Comments
 
-All 41 existing frontend workflow tests, 27 Rust tests, and 3 real Tauri IPC boundary tests pass. No browser-only Vault was added and no new real-Vault defect was found.
+All 41 frontend workflow tests, 28 Rust tests, and 3 real Tauri IPC boundary tests pass. The Rust suite includes a hand-authored existing-Vault database fixture that is opened independently of current Vault initialization before its saved Trip is read through the snapshot boundary. No browser-only Vault was added and no new real-Vault defect was found.

@@ -1,6 +1,6 @@
 # Unify Active Trip State Behind Context Seams
 
-Status: resolved
+Status: needs-triage
 
 ## Problem Statement
 

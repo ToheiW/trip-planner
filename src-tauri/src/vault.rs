@@ -2627,7 +2627,45 @@ fn run_migrations(conn: &Connection) -> Result<(), VaultError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn opens_an_existing_vault_created_before_the_snapshot_boundary() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        fs::create_dir_all(vault_root.join("assets/existing-trip")).unwrap();
+        let fixture = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        fixture
+            .execute_batch(include_str!("../tests/fixtures/existing_vault.sql"))
+            .unwrap();
+        drop(fixture);
+
+        let service = VaultService::open(vault_root).expect("existing Vault should open");
+
+        let trips = service.list_trips().expect("existing Trips should load");
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].id, "existing-trip");
+        assert_eq!(trips[0].title, "Saved Siquijor Trip");
+        assert_eq!(trips[0].day_count, 1);
+
+        let snapshot = service
+            .get_trip_snapshot("existing-trip")
+            .expect("existing Trip snapshot should load");
+        assert_eq!(snapshot.cards.len(), 1);
+        assert_eq!(snapshot.cards[0].title.as_deref(), Some("Coco Grove"));
+        assert_eq!(snapshot.groups.len(), 1);
+        assert_eq!(snapshot.groups[0].title, "Stay");
+        assert_eq!(snapshot.schedule_days.len(), 1);
+        assert_eq!(snapshot.schedule_days[0].sections.len(), 1);
+        assert_eq!(
+            snapshot.schedule_days[0].sections[0].entries[0]
+                .linked_card
+                .as_ref()
+                .and_then(|card| card.title.as_deref()),
+            Some("Coco Grove")
+        );
+    }
 
     #[test]
     fn trip_snapshot_keeps_canvas_and_schedule_consistent_during_a_concurrent_write() {

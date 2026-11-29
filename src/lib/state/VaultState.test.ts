@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Card, Trip, TripSnapshot } from "../domain/types";
+import type { Card, ScheduleDay, Trip, TripSnapshot } from "../domain/types";
 import { createWorkflowScenario } from "../../test/workflowScenario";
 import type { ScenarioSeed } from "../../test/scenarioData";
 import { VaultState } from "./VaultState.svelte";
+import { makeScheduleDays } from "../../test/stubServices";
 
 function makeTrip(overrides: Partial<Trip> = {}): Trip {
   return {
@@ -41,23 +42,28 @@ function makeCard(overrides: Partial<Card> = {}): Card {
   };
 }
 
-function stateScenario(seed: ScenarioSeed = {}) {
-  const test = createWorkflowScenario(seed, [
-    "trips", "schedule", "canvas", "groups", "desktop", "itinerary",
-  ]);
+function stateScenario(seed: ScenarioSeed = {}, vault: Parameters<typeof createWorkflowScenario>[1] = {}) {
+  const test = createWorkflowScenario(seed, vault);
   return Object.assign(test.services, { test });
 }
 
 describe("VaultState", () => {
   it("loads one coherent active Trip and refreshes linked Schedule Entries after a Card edit", async () => {
+    const trip = makeTrip();
+    const card = makeCard();
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [{
+      id: "entry-1", sectionId: days[0].sections[0].id, cardId: card.id,
+      title: null, notes: null, sortOrder: 0, linkedCard: card,
+    }];
+    const updatedCard = makeCard({ title: "Coco Grove Resort" });
+    const updatedDays = structuredClone(days);
+    updatedDays[0].sections[0].entries[0].linkedCard = updatedCard;
     const adapter = stateScenario({
-      initialTrips: [makeTrip()],
-      initialCards: [makeCard()],
-    });
-    const firstDay = (await adapter.vault.getTripScheduleDays("trip-1"))[0];
-    await adapter.vault.createLinkedEntry({
-      sectionId: firstDay.sections[0].id,
-      cardId: "card-1",
+      initialTrips: [trip], initialCards: [card], scheduleDays: { "trip-1": days },
+    }, {
+      updateCard: async () => updatedCard,
+      getTripScheduleDays: async () => updatedDays,
     });
 
     const vault = new VaultState(adapter);
@@ -114,12 +120,24 @@ describe("VaultState", () => {
   });
 
   it("requires typed confirmation before trimming scheduled days or deleting a linked Card", async () => {
+    const trip = makeTrip();
+    const card = makeCard();
+    const days = makeScheduleDays(trip);
+    days[1].sections[0].entries = [{
+      id: "entry-1", sectionId: days[1].sections[0].id, cardId: card.id,
+      title: null, notes: null, sortOrder: 0, linkedCard: card,
+    }];
+    const detachedDays = structuredClone(days);
+    detachedDays[1].sections[0].entries[0] = {
+      ...detachedDays[1].sections[0].entries[0], cardId: null,
+      title: "Coco Grove", linkedCard: null,
+    };
     const adapter = stateScenario({
-      initialTrips: [makeTrip()],
-      initialCards: [makeCard()],
+      initialTrips: [trip], initialCards: [card], scheduleDays: { "trip-1": days },
+    }, {
+      deleteCard: async () => undefined,
+      getTripScheduleDays: async () => detachedDays,
     });
-    const days = await adapter.vault.getTripScheduleDays("trip-1");
-    await adapter.vault.createLinkedEntry({ sectionId: days[1].sections[0].id, cardId: "card-1" });
     const vault = new VaultState(adapter);
     await vault.load();
 
@@ -197,11 +215,24 @@ describe("VaultState", () => {
   });
 
   it("syncs every linked Card media path while skipping Schedule reloads for unscheduled Cards", async () => {
+    const trip = makeTrip();
+    const linkedCard = makeCard();
+    const looseCard = makeCard({ id: "card-2", title: "Loose idea" });
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [{
+      id: "entry-1", sectionId: days[0].sections[0].id, cardId: linkedCard.id,
+      title: null, notes: null, sortOrder: 0, linkedCard,
+    }];
     const adapter = stateScenario({
-      initialTrips: [makeTrip()],
-      initialCards: [makeCard(), makeCard({ id: "card-2", title: "Loose idea" })],
+      initialTrips: [trip], initialCards: [linkedCard, looseCard], scheduleDays: { "trip-1": days },
       clipboardImage: { bytes: [1, 2, 3], extension: "png" },
       pickedImageFiles: ["/tmp/replacement.webp"],
+    }, {
+      attachImageBytesToCard: async () => makeCard({ imagePath: "assets/clipboard.png" }),
+      attachImageFileToCard: async () => makeCard({ imagePath: "assets/replacement.webp" }),
+      updateCardImageFit: async () => makeCard({ imageFit: "fit" }),
+      updateCard: async () => makeCard({ id: "card-2", title: "Loose idea edited" }),
+      getTripScheduleDays: async () => days,
     });
     const getSchedule = adapter.vault.getTripScheduleDays.bind(adapter.vault);
     let scheduleLoads = 0;
@@ -209,8 +240,6 @@ describe("VaultState", () => {
       scheduleLoads += 1;
       return getSchedule(tripId);
     };
-    const firstDay = (await adapter.vault.getTripScheduleDays("trip-1"))[0];
-    await adapter.vault.createLinkedEntry({ sectionId: firstDay.sections[0].id, cardId: "card-1" });
     const vault = new VaultState(adapter);
     await vault.load();
     scheduleLoads = 0;
@@ -253,12 +282,30 @@ describe("VaultState", () => {
   });
 
   it("follows through a confirmed trim and makes Schedule drag commits idempotent", async () => {
-    const adapter = stateScenario({
-      initialTrips: [makeTrip()],
-      initialCards: [makeCard()],
+    const trip = makeTrip();
+    const card = makeCard();
+    const days = makeScheduleDays(trip);
+    days[1].sections[0].entries = [{
+      id: "existing-entry", sectionId: days[1].sections[0].id, cardId: card.id,
+      title: null, notes: null, sortOrder: 0, linkedCard: card,
+    }];
+    const trimmedDays: ScheduleDay[] = [structuredClone(days[0])];
+    trimmedDays[0].sections[0].entries = [{
+      ...days[1].sections[0].entries[0], sectionId: trimmedDays[0].sections[0].id,
+    }];
+    const scheduledDays = structuredClone(trimmedDays);
+    scheduledDays[0].sections[0].entries.push({
+      id: "new-entry", sectionId: scheduledDays[0].sections[0].id, cardId: card.id,
+      title: null, notes: null, sortOrder: 1, linkedCard: card,
     });
-    const days = await adapter.vault.getTripScheduleDays("trip-1");
-    await adapter.vault.createLinkedEntry({ sectionId: days[1].sections[0].id, cardId: "card-1" });
+    const scheduleResponses = [trimmedDays, scheduledDays];
+    const adapter = stateScenario({
+      initialTrips: [trip], initialCards: [card], scheduleDays: { "trip-1": days },
+    }, {
+      updateTrip: async (input) => makeTrip({ dayCount: input.dayCount }),
+      createLinkedEntry: async () => scheduledDays[0].sections[0].entries[1],
+      getTripScheduleDays: async () => scheduleResponses.shift() ?? scheduledDays,
+    });
     const vault = new VaultState(adapter);
     await vault.load();
 

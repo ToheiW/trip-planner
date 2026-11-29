@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: Open a Trip from a consistent Vault snapshot; completion of architecture review point 1, active Trip state consolidation.
 
-**Status:** resolved
+Status: needs-triage
 
 - [x] A runnable test harness uses the actual Tauri command boundary and a temporary SQLite Vault; its execution and desktop environment requirements are documented.
 - [x] Tests cover a Trip snapshot read, a mutation, and an error, including command registration and serialized payloads.

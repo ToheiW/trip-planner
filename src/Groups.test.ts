@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { createWorkflowScenario } from "./test/workflowScenario";
 import type { ScenarioSeed } from "./test/scenarioData";
@@ -59,8 +59,8 @@ function makeCard(overrides: Partial<Card> = {}): Card {
   };
 }
 
-function groupScenario(seed: ScenarioSeed = {}) {
-  const test = createWorkflowScenario(seed, ["trips", "canvas", "groups", "desktop"]);
+function groupScenario(seed: ScenarioSeed = {}, vault: Parameters<typeof createWorkflowScenario>[1] = {}) {
+  const test = createWorkflowScenario(seed, vault);
   return Object.assign(test.services, { test });
 }
 
@@ -85,6 +85,18 @@ describe("Nested Auto-Layout Groups", () => {
   it("creates a Group from the toolbar, edits its label and pastel color, and drags it on the Canvas", async () => {
     const adapter = groupScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
+    }, {
+      createGroup: async (input) => makeGroup({
+        id: "created-group", tripId: input.tripId, title: input.title,
+        color: input.color ?? "sky", posX: input.posX, posY: input.posY,
+      }),
+      updateGroup: async (input) => makeGroup({
+        id: input.id, tripId: "t1", title: input.title, color: input.color,
+      }),
+      updateGroupPosition: async (input) => makeGroup({
+        id: input.id, tripId: "t1", title: "Siquijor", color: "mint",
+        posX: input.posX, posY: input.posY,
+      }),
     });
 
     render(App, { props: { adapter } });
@@ -95,10 +107,7 @@ describe("Nested Auto-Layout Groups", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: /\+ Add Group/i }));
 
-    await waitFor(async () => {
-      const groups = await adapter.vault.listGroups("t1");
-      expect(groups).toHaveLength(1);
-    });
+    expect(await screen.findByText("New Group")).toBeInTheDocument();
 
     const editBtn = screen.getByRole("button", { name: /Edit group/i });
     await fireEvent.click(editBtn);
@@ -108,10 +117,9 @@ describe("Nested Auto-Layout Groups", () => {
     await fireEvent.click(screen.getByRole("button", { name: /Color mint/i }));
     await fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
 
-    await waitFor(async () => {
-      const groups = await adapter.vault.listGroups("t1");
-      expect(groups[0].title).toBe("Siquijor");
-      expect(groups[0].color).toBe("mint");
+    expect(await screen.findByRole("region", { name: "Siquijor" })).toBeInTheDocument();
+    expect(adapter.vault.updateGroup).toHaveBeenCalledWith({
+      id: "created-group", title: "Siquijor", color: "mint",
     });
 
     const groupEl = screen.getByTestId("canvas-group");
@@ -119,10 +127,7 @@ describe("Nested Auto-Layout Groups", () => {
     await fireEvent.pointerMove(window, { clientX: 320, clientY: 270 });
     await fireEvent.pointerUp(window, { clientX: 320, clientY: 270 });
 
-    await waitFor(async () => {
-      const groups = await adapter.vault.listGroups("t1");
-      expect(groups[0].posX).not.toBe(groups[0].posY);
-    });
+    await waitFor(() => expect(adapter.vault.updateGroupPosition).toHaveBeenCalled());
   });
 
   it("supports drag-in/drag-out reparenting, nesting, and rejects cycles", async () => {
@@ -142,8 +147,27 @@ describe("Nested Auto-Layout Groups", () => {
       initialCards: [
         makeCard({ id: "c1", tripId: "t1", title: "Coco Grove", posX: 20, posY: 20 }),
       ],
+    }, {
+      moveCard: async () => makeCard({ id: "c1", tripId: "t1", groupId: "g-sub" }),
+      moveGroup: async (input) => makeGroup({
+        id: input.groupId, tripId: "t1", title: input.groupId === "g-root" ? "Siquijor" : "Stay",
+        parentGroupId: input.targetParentGroupId,
+      }),
     });
-    const moveGroup = adapter.vault.moveGroup.bind(adapter.vault);
+    adapter.vault.listCards = vi.fn().mockResolvedValue([
+      makeCard({ id: "c1", tripId: "t1", title: "Coco Grove", groupId: "g-sub" }),
+    ]);
+    adapter.vault.listGroups = vi.fn()
+      .mockResolvedValueOnce([
+        makeGroup({ id: "g-root", tripId: "t1", title: "Siquijor" }),
+        makeGroup({ id: "g-sub", tripId: "t1", parentGroupId: "g-root", title: "Stay" }),
+      ])
+      .mockResolvedValue([
+        makeGroup({ id: "g-root", tripId: "t1", title: "Siquijor" }),
+        makeGroup({ id: "g-sub", tripId: "t1", parentGroupId: null, title: "Stay" }),
+      ]);
+    const moveGroupSpy = adapter.vault.moveGroup;
+    const moveGroup = moveGroupSpy.bind(adapter.vault);
     adapter.vault.moveGroup = async (input: MoveGroupInput): Promise<Group> => {
       if (input.groupId === "g-root" && input.targetParentGroupId === "g-sub") {
         throw new Error("Cannot move a group into itself or its descendants");
@@ -172,10 +196,9 @@ describe("Nested Auto-Layout Groups", () => {
     await fireEvent.pointerMove(window, { clientX: 220, clientY: 250 });
     await fireEvent.pointerUp(window, { clientX: 220, clientY: 250 });
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards[0].groupId).toBe("g-sub");
-    });
+    await waitFor(() => expect(adapter.vault.moveCard).toHaveBeenCalledWith(expect.objectContaining({
+      cardId: "c1", targetGroupId: "g-sub",
+    })));
 
     // 2. Attempt to drag parent `Siquijor` into its own descendant `Stay` -> rejected
     const rootHeader = rootGroupEl.querySelector('[data-testid="group-header-g-root"]')!;
@@ -188,20 +211,15 @@ describe("Nested Auto-Layout Groups", () => {
         screen.getByText(/Cannot move a group into itself or its descendants/i)
       ).toBeInTheDocument();
     });
-    const groupsAfterCycle = await adapter.vault.listGroups("t1");
-    expect(groupsAfterCycle.find((g) => g.id === "g-root")?.parentGroupId).toBeNull();
-
     // 3. Drag nested sub-group `Stay` out onto empty root Canvas (outside g-root)
     const subHeader = subGroupEl.querySelector('[data-testid="group-header-g-sub"]')!;
     await fireEvent.pointerDown(subHeader, { button: 0, clientX: 180, clientY: 200 });
     await fireEvent.pointerMove(window, { clientX: 750, clientY: 150 });
     await fireEvent.pointerUp(window, { clientX: 750, clientY: 150 });
 
-    await waitFor(async () => {
-      const groups = await adapter.vault.listGroups("t1");
-      const sub = groups.find((g) => g.id === "g-sub");
-      expect(sub?.parentGroupId).toBeNull();
-    });
+    await waitFor(() => expect(moveGroupSpy).toHaveBeenCalledWith(expect.objectContaining({
+      groupId: "g-sub", targetParentGroupId: null,
+    })));
   });
 
   it("adjusts top-level Group wrap width via right-edge handle and safely promotes on delete", async () => {
@@ -233,7 +251,18 @@ describe("Nested Auto-Layout Groups", () => {
           sortOrder: 0,
         }),
       ],
+    }, {
+      updateGroupWrapWidth: async (input) => makeGroup({
+        id: input.id, tripId: "t1", title: "Siquijor", wrapWidth: input.wrapWidth,
+      }),
+      deleteGroup: async () => undefined,
     });
+    adapter.vault.listGroups = vi.fn().mockResolvedValue([
+      makeGroup({ id: "g-root", tripId: "t1", title: "Siquijor", wrapWidth: 640 }),
+    ]);
+    adapter.vault.listCards = vi.fn().mockResolvedValue([
+      makeCard({ id: "c1", tripId: "t1", groupId: "g-root", title: "Coco Grove" }),
+    ]);
 
     render(App, { props: { adapter } });
 
@@ -247,10 +276,9 @@ describe("Nested Auto-Layout Groups", () => {
     await fireEvent.pointerMove(window, { clientX: 740, clientY: 200 });
     await fireEvent.pointerUp(window, { clientX: 740, clientY: 200 });
 
-    await waitFor(async () => {
-      const groups = await adapter.vault.listGroups("t1");
-      expect(groups.find((g) => g.id === "g-root")?.wrapWidth).toBe(640);
-    });
+    await waitFor(() => expect(adapter.vault.updateGroupWrapWidth).toHaveBeenCalledWith({
+      id: "g-root", wrapWidth: 640,
+    }));
 
     // Select nested group `Stay` and delete it -> promotes `Coco Grove` to `Siquijor`
     const subHeader = document.querySelector('[data-testid="group-header-g-sub"]')!;
@@ -259,12 +287,8 @@ describe("Nested Auto-Layout Groups", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
 
-    await waitFor(async () => {
-      const groups = await adapter.vault.listGroups("t1");
-      expect(groups).toHaveLength(1);
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(1);
-      expect(cards[0].groupId).toBe("g-root");
-    });
+    await waitFor(() => expect(screen.queryByText("Stay")).not.toBeInTheDocument());
+    expect(adapter.vault.deleteGroup).toHaveBeenCalledWith("g-sub");
+    expect(screen.getByText("Coco Grove")).toBeInTheDocument();
   });
 });

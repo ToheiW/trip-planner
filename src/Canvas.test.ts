@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { createWorkflowScenario } from "./test/workflowScenario";
 import type { ScenarioSeed } from "./test/scenarioData";
@@ -42,8 +42,8 @@ function makeCard(overrides: Partial<Card> = {}): Card {
   };
 }
 
-function canvasScenario(seed: ScenarioSeed = {}) {
-  const test = createWorkflowScenario(seed, ["trips", "canvas", "desktop"]);
+function canvasScenario(seed: ScenarioSeed = {}, vault: Parameters<typeof createWorkflowScenario>[1] = {}) {
+  const test = createWorkflowScenario(seed, vault);
   return Object.assign(test.services, { test });
 }
 
@@ -51,6 +51,8 @@ describe("Canvas and Text/Link Cards", () => {
   it("renders canvas toolbar and creates a blank Card when clicking + Add Card", async () => {
     const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
+    }, {
+      createCard: async (input) => makeCard({ id: "created-card", ...input }),
     });
 
     render(App, { props: { adapter } });
@@ -65,20 +67,21 @@ describe("Canvas and Text/Link Cards", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: /\+ Add Card/i }));
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(1);
-    });
-
-    expect(screen.getByText(/Empty Card/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Empty Card/i)).toBeInTheDocument();
+    expect(adapter.vault.createCard).toHaveBeenCalledWith(expect.objectContaining({ tripId: "t1" }));
   });
 
   it("routes Cmd+V on empty Canvas for URLs and plain text, while respecting focused inputs", async () => {
     const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
       clipboardText: "https://www.airbnb.com/rooms/42",
+    }, {
+      createCard: async (input) => makeCard({ id: `created-${input.sourceUrl ? "url" : "text"}`, ...input }),
     });
 
+    adapter.desktop.readClipboardText = vi.fn()
+      .mockResolvedValueOnce("https://www.airbnb.com/rooms/42")
+      .mockResolvedValueOnce("Bring reef-safe sunscreen and dry bag");
     render(App, { props: { adapter } });
     await waitFor(() => {
       expect(screen.getByTestId("canvas-surface")).toBeInTheDocument();
@@ -87,23 +90,15 @@ describe("Canvas and Text/Link Cards", () => {
     // Cmd+V with URL spawns a link Card with domain-derived title
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(1);
-      expect(cards[0].sourceUrl).toBe("https://www.airbnb.com/rooms/42");
-      expect(cards[0].title).toBe("airbnb.com");
-    });
+    await waitFor(() => expect(adapter.vault.createCard).toHaveBeenCalledWith(expect.objectContaining({
+      sourceUrl: "https://www.airbnb.com/rooms/42", title: "airbnb.com",
+    })));
 
     // Cmd+V with plain text spawns a text-note Card
-    adapter.test.data.clipboardText = "Bring reef-safe sunscreen and dry bag";
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
-
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(2);
-      expect(cards[1].notes).toBe("Bring reef-safe sunscreen and dry bag");
-      expect(cards[1].sourceUrl).toBeNull();
-    });
+    await waitFor(() => expect(adapter.vault.createCard).toHaveBeenCalledWith(expect.objectContaining({
+      notes: "Bring reef-safe sunscreen and dry bag", sourceUrl: null,
+    })));
 
     // Cmd+V while an input is focused must NOT spawn a Card
     await fireEvent.click(screen.getByRole("button", { name: /\+ New Trip/i }));
@@ -111,8 +106,7 @@ describe("Canvas and Text/Link Cards", () => {
     titleInput.focus();
     await fireEvent.keyDown(titleInput, { key: "v", metaKey: true });
 
-    const cardsAfterInputPaste = await adapter.vault.listCards("t1");
-    expect(cardsAfterInputPaste).toHaveLength(2);
+    expect(adapter.vault.createCard).toHaveBeenCalledTimes(2);
   });
 
   it("opens inline editing on double-click or Edit button, saves Card fields, and opens source URL", async () => {
@@ -127,6 +121,10 @@ describe("Canvas and Text/Link Cards", () => {
           sourceUrl: "https://www.cocogrovebeachresort.com",
         }),
       ],
+    }, {
+      updateCard: async (input) => makeCard({
+        id: input.id, tripId: "t1", title: input.title, notes: input.notes, sourceUrl: input.sourceUrl,
+      }),
     });
 
     render(App, { props: { adapter } });
@@ -155,9 +153,10 @@ describe("Canvas and Text/Link Cards", () => {
       expect(screen.getByText("Book beachfront cottage")).toBeInTheDocument();
     });
 
-    const cards = await adapter.vault.listCards("t1");
-    expect(cards[0].title).toBe("Coco Grove Resort");
-    expect(cards[0].sourceUrl).toBe("https://cocogrove.example.com");
+    expect(adapter.vault.updateCard).toHaveBeenCalledWith({
+      id: "c1", title: "Coco Grove Resort", notes: "Book beachfront cottage",
+      sourceUrl: "https://cocogrove.example.com",
+    });
 
     // Double-clicking the card also opens edit mode
     await fireEvent.dblClick(screen.getByTestId("canvas-card"));
@@ -180,6 +179,12 @@ describe("Canvas and Text/Link Cards", () => {
         makeCard({ id: "c1", tripId: "t1", title: "Card One", posX: 100, posY: 100 }),
         makeCard({ id: "c2", tripId: "t1", title: "Card Two", posX: 400, posY: 100 }),
       ],
+    }, {
+      updateCardPosition: async (input) => makeCard({
+        id: input.id, tripId: "t1", title: input.id === "c1" ? "Card One" : "Card Two",
+        posX: input.posX, posY: input.posY,
+      }),
+      deleteCard: async () => undefined,
     });
 
     render(App, { props: { adapter } });
@@ -196,22 +201,17 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.pointerMove(window, { pointerId: 1, clientX: 195, clientY: 160 });
     await fireEvent.pointerUp(window, { pointerId: 1, clientX: 195, clientY: 160 });
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards[0].posX).toBe(175);
-      expect(cards[0].posY).toBe(140);
-    });
+    await waitFor(() => expect(adapter.vault.updateCardPosition).toHaveBeenCalledWith({
+      id: "c1", posX: 175, posY: 140,
+    }));
 
     // Delete first card via toolbar Delete button
     const deleteBtn = screen.getByRole("button", { name: /^Delete$/i });
     expect(deleteBtn).not.toBeDisabled();
     await fireEvent.click(deleteBtn);
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(1);
-      expect(cards[0].id).toBe("c2");
-    });
+    await waitFor(() => expect(screen.queryByText("Card One")).not.toBeInTheDocument());
+    expect(adapter.vault.deleteCard).toHaveBeenCalledWith("c1", undefined);
 
     // Select second card and delete via Backspace key
     await fireEvent.pointerDown(screen.getByTestId("canvas-card"), {
@@ -224,10 +224,8 @@ describe("Canvas and Text/Link Cards", () => {
 
     await fireEvent.keyDown(window, { key: "Backspace" });
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(0);
-    });
+    await waitFor(() => expect(screen.queryByText("Card Two")).not.toBeInTheDocument());
+    expect(adapter.vault.deleteCard).toHaveBeenCalledWith("c2", undefined);
   });
 
   it("supports two-finger wheel pan, ctrlKey pinch-to-zoom, and per-Trip camera persistence", async () => {
@@ -247,6 +245,12 @@ describe("Canvas and Text/Link Cards", () => {
         makeCard({ id: "c1", tripId: "t1", title: "Alpha", posX: 0, posY: 0 }),
         makeCard({ id: "c2", tripId: "t2", title: "Beta", posX: 50, posY: 50 }),
       ],
+    }, {
+      updateTripCamera: async (input) => makeTrip({
+        id: input.tripId, title: input.tripId === "t1" ? "Trip One" : "Trip Two",
+        cameraX: input.cameraX, cameraY: input.cameraY,
+        cameraZoom: input.cameraZoom, cameraInitialized: true,
+      }),
     });
 
     render(App, { props: { adapter } });
@@ -295,12 +299,27 @@ describe("Canvas and Text/Link Cards", () => {
     expect(screen.getByTestId("canvas-world").style.transform).toBe(savedT1Transform);
   });
 
-  it("pastes clipboard image onto empty Canvas vs. attaches image or URL onto selected Card", async () => {
+  it("routes clipboard image and URL responses for empty and selected Cards", async () => {
     const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
       clipboardImage: { bytes: [137, 80, 78, 71], extension: "png" },
+    }, {
+      createCardFromImageBytes: async (input) => makeCard({
+        id: "clipboard-card", tripId: input.tripId,
+        imagePath: `assets/${input.tripId}/clipboard.${input.extension}`,
+        posX: input.posX, posY: input.posY,
+      }),
+      updateCard: async (input) => makeCard({ tripId: "t1", ...input }),
+      attachImageBytesToCard: async (input) => makeCard({
+        id: input.cardId, tripId: "t1", imagePath: `assets/t1/replacement.${input.extension}`,
+      }),
     });
 
+    adapter.desktop.readClipboardImage = vi.fn()
+      .mockResolvedValueOnce({ bytes: [137, 80, 78, 71], extension: "png" })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ bytes: [1, 2, 3], extension: "jpg" });
+    adapter.desktop.readClipboardText = vi.fn().mockResolvedValueOnce("https://www.instagram.com/p/siquijor123");
     render(App, { props: { adapter } });
     await waitFor(() => {
       expect(screen.getByTestId("canvas-surface")).toBeInTheDocument();
@@ -309,48 +328,41 @@ describe("Canvas and Text/Link Cards", () => {
     // Cmd+V on empty Canvas with clipboard image spawns normalized image Card
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(1);
-      expect(cards[0].imagePath).toMatch(/^assets\/t1\/.+\.png$/);
-      expect(cards[0].width).toBe(240);
-      expect(cards[0].imageHeight).toBe(160);
-      expect(cards[0].imageFit).toBe("fill");
-    });
-
-    const firstImgPath = (await adapter.vault.listCards("t1"))[0].imagePath!;
-    expect(adapter.test.data.storedAssets.has(firstImgPath)).toBe(true);
+    await waitFor(() => expect(adapter.vault.createCardFromImageBytes).toHaveBeenCalledWith(expect.objectContaining({
+      tripId: "t1", bytes: [137, 80, 78, 71], extension: "png",
+    })));
 
     // Newly spawned Card is selected -> Cmd+V with URL attaches sourceUrl to selected Card
-    adapter.test.data.clipboardImage = null;
-    adapter.test.data.clipboardText = "https://www.instagram.com/p/siquijor123";
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
-
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(1);
-      expect(cards[0].sourceUrl).toBe("https://www.instagram.com/p/siquijor123");
-    });
+    await waitFor(() => expect(adapter.vault.updateCard).toHaveBeenCalledWith(expect.objectContaining({
+      sourceUrl: "https://www.instagram.com/p/siquijor123",
+    })));
 
     // Cmd+V with new clipboard image while Card is selected replaces image and cleans up old asset
-    adapter.test.data.clipboardImage = { bytes: [1, 2, 3], extension: "jpg" };
     await fireEvent.keyDown(window, { key: "v", metaKey: true });
-
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(1);
-      expect(cards[0].imagePath).not.toBe(firstImgPath);
-      expect(cards[0].imagePath).toMatch(/\.jpg$/);
-      expect(adapter.test.data.storedAssets.has(firstImgPath)).toBe(false);
-    });
+    await waitFor(() => expect(adapter.vault.attachImageBytesToCard).toHaveBeenCalledWith(expect.objectContaining({
+      bytes: [1, 2, 3], extension: "jpg",
+    })));
   });
 
   it("imports images via toolbar file picker and Card editor file picker", async () => {
     const adapter = canvasScenario({
       initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
       pickedImageFiles: ["/Users/traveler/Downloads/lagoon.png", "/Users/traveler/Downloads/cafe.jpg"],
+    }, {
+      createCardFromImageFile: async (input) => makeCard({
+        id: input.filePath.includes("lagoon") ? "lagoon" : "cafe", tripId: input.tripId,
+        imagePath: `assets/t1/${input.filePath.split("/").pop()}`,
+        posX: input.posX, posY: input.posY,
+      }),
+      attachImageFileToCard: async (input) => makeCard({
+        id: input.cardId, tripId: "t1", imagePath: "assets/t1/updated.webp",
+      }),
     });
 
+    adapter.desktop.pickImageFiles = vi.fn()
+      .mockResolvedValueOnce(["/Users/traveler/Downloads/lagoon.png", "/Users/traveler/Downloads/cafe.jpg"])
+      .mockResolvedValueOnce(["/Users/traveler/Downloads/updated.webp"]);
     render(App, { props: { adapter } });
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Import Images/i })).toBeInTheDocument();
@@ -358,25 +370,18 @@ describe("Canvas and Text/Link Cards", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: /Import Images/i }));
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards).toHaveLength(2);
-      expect(cards[0].imagePath).toMatch(/\.png$/);
-      expect(cards[1].imagePath).toMatch(/\.jpg$/);
-    });
+    await waitFor(() => expect(adapter.vault.createCardFromImageFile).toHaveBeenCalledTimes(2));
 
     // Open editor on first Card and replace its image via editor file picker
-    adapter.test.data.pickedImageFiles = ["/Users/traveler/Downloads/updated.webp"];
     const editButtons = screen.getAllByRole("button", { name: /Edit card/i });
     await fireEvent.click(editButtons[0]);
 
     const replaceBtn = screen.getByRole("button", { name: /Replace Image/i });
     await fireEvent.click(replaceBtn);
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards[0].imagePath).toMatch(/\.webp$/);
-    });
+    await waitFor(() => expect(adapter.vault.attachImageFileToCard).toHaveBeenCalledWith(expect.objectContaining({
+      filePath: "/Users/traveler/Downloads/updated.webp",
+    })));
   });
 
   it("toggles Fill/Fit on image Cards, opens/closes Lightbox, and persists manual corner resize", async () => {
@@ -393,6 +398,16 @@ describe("Canvas and Text/Link Cards", () => {
           imageHeight: 160,
         }),
       ],
+    }, {
+      updateCardImageFit: async (input) => makeCard({
+        id: input.id, tripId: "t1", title: "Cambugahay Falls",
+        imagePath: "assets/t1/falls.png", imageFit: input.imageFit,
+      }),
+      updateCardSize: async (input) => makeCard({
+        id: input.id, tripId: "t1", title: "Cambugahay Falls",
+        imagePath: "assets/t1/falls.png", imageFit: "fit",
+        width: input.width, imageHeight: input.imageHeight,
+      }),
     });
 
     render(App, { props: { adapter } });
@@ -408,12 +423,11 @@ describe("Canvas and Text/Link Cards", () => {
     expect(fitToggle).toHaveTextContent("Fill");
     await fireEvent.click(fitToggle);
 
-    await waitFor(async () => {
+    await waitFor(() => {
       expect(fitToggle).toHaveTextContent("Fit");
       expect(img.className).toContain("object-contain");
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards[0].imageFit).toBe("fit");
     });
+    expect(adapter.vault.updateCardImageFit).toHaveBeenCalledWith({ id: "img-1", imageFit: "fit" });
 
     // Click image to open Lightbox, dismiss with Escape
     await fireEvent.click(img);
@@ -438,11 +452,9 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.pointerMove(window, { clientX: 340, clientY: 220 });
     await fireEvent.pointerUp(window);
 
-    await waitFor(async () => {
-      const cards = await adapter.vault.listCards("t1");
-      expect(cards[0].width).toBe(340);
-      expect(cards[0].imageHeight).toBe(220);
-    });
+    await waitFor(() => expect(adapter.vault.updateCardSize).toHaveBeenCalledWith({
+      id: "img-1", width: 340, imageHeight: 220,
+    }));
   });
 
   it("does not dismiss card or group edit mode on pointerdown inside the edit form", async () => {
@@ -456,6 +468,8 @@ describe("Canvas and Text/Link Cards", () => {
           notes: "Nice beach",
         }),
       ],
+    }, {
+      updateCard: async (input) => makeCard({ tripId: "t1", ...input }),
     });
 
     render(App, { props: { adapter } });
