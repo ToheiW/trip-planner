@@ -1,6 +1,6 @@
 # Consolidate Vault Internals Around Atomic Trip Snapshots
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
