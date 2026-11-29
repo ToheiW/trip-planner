@@ -10,8 +10,10 @@ import type {
   CreateCardFromImageFileInput,
   CreateCardInput,
   CreateGroupInput,
+  CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  DeleteCardMode,
   Group,
   MoveCardInput,
   MoveGroupInput,
@@ -59,6 +61,8 @@ export function createTauriAdapter(): PlatformAdapter {
       invoke<void>("delete_section", { sectionId }),
     createStandaloneEntry: (input: CreateStandaloneEntryInput) =>
       invoke<ScheduleEntry>("create_standalone_entry", { input }),
+    createLinkedEntry: (input: CreateLinkedEntryInput) =>
+      invoke<ScheduleEntry>("create_linked_entry", { input }),
     updateScheduleEntry: (input: UpdateScheduleEntryInput) =>
       invoke<ScheduleEntry>("update_schedule_entry", { input }),
     deleteScheduleEntry: (entryId: string) =>
@@ -72,7 +76,8 @@ export function createTauriAdapter(): PlatformAdapter {
     updateCard: (input: UpdateCardInput) => invoke<Card>("update_card", { input }),
     updateCardPosition: (input: UpdateCardPositionInput) =>
       invoke<Card>("update_card_position", { input }),
-    deleteCard: (cardId: string) => invoke<void>("delete_card", { cardId }),
+    deleteCard: (cardId: string, mode?: DeleteCardMode) =>
+      invoke<void>("delete_card", { cardId, mode: mode ?? null }),
     createCardFromImageBytes: (input: CreateCardFromImageBytesInput) =>
       invoke<Card>("create_card_from_image_bytes", { input }),
     createCardFromImageFile: (input: CreateCardFromImageFileInput) =>

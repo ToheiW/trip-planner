@@ -30,3 +30,32 @@ export function formatDayTabLabel(
   }).format(date);
   return `Day ${dayNumber} · ${weekday} ${monthDay}`;
 }
+
+/**
+ * Formats 0-based scheduled day indices into a compact badge label:
+ * e.g., `Day 1`, `Day 1–3`, or `Day 1, 3`.
+ */
+export function formatCardDayBadge(dayIndices: number[]): string | null {
+  const uniqueSorted = Array.from(new Set(dayIndices)).sort((a, b) => a - b);
+  if (uniqueSorted.length === 0) {
+    return null;
+  }
+
+  const ranges: string[] = [];
+  let start = uniqueSorted[0];
+  let end = uniqueSorted[0];
+
+  for (let i = 1; i < uniqueSorted.length; i++) {
+    const current = uniqueSorted[i];
+    if (current === end + 1) {
+      end = current;
+    } else {
+      ranges.push(start === end ? `${start + 1}` : `${start + 1}–${end + 1}`);
+      start = current;
+      end = current;
+    }
+  }
+  ranges.push(start === end ? `${start + 1}` : `${start + 1}–${end + 1}`);
+
+  return `Day ${ranges.join(", ")}`;
+}

@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Card, Group, Trip } from "../domain/types";
+  import type {
+    Card,
+    CreateLinkedEntryInput,
+    DeleteCardMode,
+    Group,
+    ScheduleDay,
+    Trip,
+  } from "../domain/types";
   import type { PlatformAdapter } from "../platform/adapter";
   import { isEditableTarget, parseClipboardContent } from "../canvas/clipboard";
   import {
@@ -15,11 +22,21 @@
   let {
     trip,
     adapter,
+    days,
+    onCreateLinkedEntry,
+    onBadgeClick,
+    onScheduleChanged,
+    onStartScheduleDrag,
     onTripUpdated,
     onError,
   }: {
     trip: Trip;
     adapter: PlatformAdapter;
+    days: ScheduleDay[];
+    onCreateLinkedEntry: (input: CreateLinkedEntryInput) => Promise<void>;
+    onBadgeClick: (dayId: string, entryId: string | null) => void;
+    onScheduleChanged?: () => Promise<void>;
+    onStartScheduleDrag: (card: Card, clientX: number, clientY: number) => void;
     onTripUpdated: (updated: Trip) => void;
     onError: (message: string) => void;
   } = $props();
@@ -41,6 +58,10 @@
   let dropTargetGroupId = $state<string | null>(null);
   let dropRejectedGroupId = $state<string | null>(null);
 
+  let schedulePopoverCardId = $state<string | null>(null);
+  let schedulePopoverSectionId = $state("");
+  let schedulePopoverNote = $state("");
+  let pendingDeleteCard = $state<Card | null>(null);
   let panX = $state(0);
   let panY = $state(0);
   let zoom = $state(1);
@@ -354,6 +375,29 @@
       });
       cards = cards.map((c) => (c.id === updated.id ? updated : c));
       editingCardId = null;
+      await onScheduleChanged?.();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function openSchedulePopover(cardId: string) {
+    schedulePopoverCardId = cardId;
+    schedulePopoverSectionId = days[0]?.sections[0]?.id ?? "";
+    schedulePopoverNote = "";
+  }
+
+  async function submitSchedulePopover(event: SubmitEvent, cardId: string) {
+    event.preventDefault();
+    if (!schedulePopoverSectionId) return;
+    try {
+      await onCreateLinkedEntry({
+        sectionId: schedulePopoverSectionId,
+        cardId,
+        notes: schedulePopoverNote.trim() || null,
+      });
+      schedulePopoverCardId = null;
+      schedulePopoverNote = "";
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -525,6 +569,7 @@
         filePath: paths[0],
       });
       cards = cards.map((c) => (c.id === updated.id ? updated : c));
+      await onScheduleChanged?.();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -570,19 +615,36 @@
     }
   }
 
+  function hasLinkedEntries(cardId: string): boolean {
+    return days.some((d) =>
+      d.sections.some((s) => s.entries.some((e) => e.cardId === cardId))
+    );
+  }
+
+  async function executeDeleteCard(cardId: string, mode?: DeleteCardMode) {
+    try {
+      await adapter.deleteCard(cardId, mode);
+      cards = cards.filter((c) => c.id !== cardId);
+      if (selectedCardId === cardId) selectedCardId = null;
+      if (editingCardId === cardId) editingCardId = null;
+      pendingDeleteCard = null;
+      if (mode) {
+        await onScheduleChanged?.();
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleDeleteSelected() {
     if (selectedCardId) {
-      const idToDelete = selectedCardId;
-      try {
-        await adapter.deleteCard(idToDelete);
-        cards = cards.filter((c) => c.id !== idToDelete);
-        selectedCardId = null;
-        if (editingCardId === idToDelete) {
-          editingCardId = null;
-        }
-      } catch (err) {
-        onError(err instanceof Error ? err.message : String(err));
+      const card = cards.find((c) => c.id === selectedCardId);
+      if (!card) return;
+      if (hasLinkedEntries(card.id)) {
+        pendingDeleteCard = card;
+        return;
       }
+      await executeDeleteCard(card.id);
       return;
     }
 
@@ -1122,6 +1184,11 @@
           editCardTitle={editTitle}
           editCardNotes={editNotes}
           editCardSourceUrl={editSourceUrl}
+          {days}
+          tripStartDate={trip.startDate}
+          {schedulePopoverCardId}
+          {schedulePopoverSectionId}
+          {schedulePopoverNote}
           onEditGroupTitleChange={(v) => (editGroupTitle = v)}
           onEditGroupColorChange={(v) => (editGroupColor = v)}
           onEditCardTitleChange={(v) => (editTitle = v)}
@@ -1142,6 +1209,13 @@
           onOpenLightbox={handleOpenLightbox}
           onToggleImageFit={(card) => void toggleCardImageFit(card)}
           onResizeCardPointerDown={handleResizePointerDown}
+          {onStartScheduleDrag}
+          {onBadgeClick}
+          onOpenSchedulePopover={openSchedulePopover}
+          onCloseSchedulePopover={() => (schedulePopoverCardId = null)}
+          onSchedulePopoverSectionChange={(v) => (schedulePopoverSectionId = v)}
+          onSchedulePopoverNoteChange={(v) => (schedulePopoverNote = v)}
+          onSubmitSchedulePopover={submitSchedulePopover}
         />
       {/each}
 
@@ -1154,6 +1228,11 @@
           {editTitle}
           {editNotes}
           {editSourceUrl}
+          {days}
+          tripStartDate={trip.startDate}
+          {schedulePopoverCardId}
+          {schedulePopoverSectionId}
+          {schedulePopoverNote}
           onEditTitleChange={(v) => (editTitle = v)}
           onEditNotesChange={(v) => (editNotes = v)}
           onEditSourceUrlChange={(v) => (editSourceUrl = v)}
@@ -1167,6 +1246,13 @@
           onOpenLightbox={handleOpenLightbox}
           onToggleImageFit={(c) => void toggleCardImageFit(c)}
           onResizePointerDown={handleResizePointerDown}
+          {onStartScheduleDrag}
+          {onBadgeClick}
+          onOpenSchedulePopover={openSchedulePopover}
+          onCloseSchedulePopover={() => (schedulePopoverCardId = null)}
+          onSchedulePopoverSectionChange={(v) => (schedulePopoverSectionId = v)}
+          onSchedulePopoverNoteChange={(v) => (schedulePopoverNote = v)}
+          onSubmitSchedulePopover={submitSchedulePopover}
         />
       {/each}
     </div>
@@ -1205,3 +1291,45 @@
     </div>
   {/if}
 </div>
+
+{#if pendingDeleteCard}
+  <div
+    class="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="delete-scheduled-card-heading"
+  >
+    <div class="w-full max-w-md rounded-xl bg-white shadow-xl border border-slate-200 p-5 space-y-4">
+      <h2 id="delete-scheduled-card-heading" class="text-base font-semibold text-slate-900">
+        Delete Scheduled Card
+      </h2>
+      <p class="text-sm text-slate-600">
+        <span class="font-medium text-slate-900">"{pendingDeleteCard.title ?? pendingDeleteCard.sourceUrl ?? "This Card"}"</span>
+        is linked to one or more Schedule Entries. Choose what to do with those entries:
+      </p>
+      <div class="flex flex-col gap-2 pt-1">
+        <button
+          type="button"
+          onclick={() => pendingDeleteCard && void executeDeleteCard(pendingDeleteCard.id, "delete_entries")}
+          class="w-full px-3.5 py-2 text-sm font-medium rounded-lg bg-red-600 text-white hover:bg-red-700 transition"
+        >
+          Delete Schedule Entries
+        </button>
+        <button
+          type="button"
+          onclick={() => pendingDeleteCard && void executeDeleteCard(pendingDeleteCard.id, "detach_entries")}
+          class="w-full px-3.5 py-2 text-sm font-medium rounded-lg border border-slate-300 text-slate-800 bg-white hover:bg-slate-50 transition"
+        >
+          Keep as Standalone Entries
+        </button>
+        <button
+          type="button"
+          onclick={() => (pendingDeleteCard = null)}
+          class="w-full px-3.5 py-2 text-sm rounded-lg text-slate-600 hover:bg-slate-100 transition"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

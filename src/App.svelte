@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import type { PlatformAdapter } from "./lib/platform/adapter";
   import type {
+    Card,
+    CreateLinkedEntryInput,
     CreateStandaloneEntryInput,
     MoveScheduleEntryInput,
     ScheduleDay,
@@ -43,6 +45,16 @@
   let scheduleOpen = $state(false);
   let scheduleDays = $state<ScheduleDay[]>([]);
   let activeDayId = $state<string | null>(null);
+  let highlightedEntryId = $state<string | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let scheduleDragState = $state<{
+    card: Card;
+    clientX: number;
+    clientY: number;
+    active: boolean;
+    hoveredSectionId: string | null;
+  } | null>(null);
 
   let activeTrip = $derived(
     trips.find((t) => t.id === activeTripId) ?? null
@@ -70,6 +82,62 @@
     void loadScheduleForTrip(activeTripId);
   });
 
+  $effect(() => {
+    if (!scheduleDragState) return;
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!scheduleDragState) return;
+      let nextHoveredSectionId = scheduleDragState.hoveredSectionId;
+      if (typeof document.elementsFromPoint === "function") {
+        const els = document.elementsFromPoint(event.clientX, event.clientY);
+        const dayEl = els.find((el) => el.hasAttribute("data-schedule-day-id"));
+        const dayId = dayEl?.getAttribute("data-schedule-day-id");
+        if (dayId && dayId !== activeDayId) {
+          activeDayId = dayId;
+        }
+        const secEl = els.find((el) => el.hasAttribute("data-schedule-section-id"));
+        const secId = secEl?.getAttribute("data-schedule-section-id") ?? null;
+        if (secId) {
+          nextHoveredSectionId = secId;
+        }
+      }
+      scheduleDragState = {
+        ...scheduleDragState,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        active: true,
+        hoveredSectionId: nextHoveredSectionId,
+      };
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      const current = scheduleDragState;
+      scheduleDragState = null;
+      if (!current || !current.active) return;
+      let targetSectionId = current.hoveredSectionId;
+      if (!targetSectionId && typeof document.elementsFromPoint === "function") {
+        const els = document.elementsFromPoint(event.clientX, event.clientY);
+        const secEl = els.find((el) => el.hasAttribute("data-schedule-section-id"));
+        targetSectionId = secEl?.getAttribute("data-schedule-section-id") ?? null;
+      }
+      if (targetSectionId) {
+        void handleCreateLinkedEntry({
+          sectionId: targetSectionId,
+          cardId: current.card.id,
+        }).catch((err) => {
+          errorMessage = err instanceof Error ? err.message : String(err);
+        });
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+  });
+
   async function handleCreateSection(dayId: string, name: string) {
     await adapter.createSection(dayId, name);
     await loadScheduleForTrip(activeTripId);
@@ -93,6 +161,24 @@
   async function handleCreateStandaloneEntry(input: CreateStandaloneEntryInput) {
     await adapter.createStandaloneEntry(input);
     await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleCreateLinkedEntry(input: CreateLinkedEntryInput) {
+    await adapter.createLinkedEntry(input);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  function handleBadgeClick(dayId: string, entryId: string | null) {
+    scheduleOpen = true;
+    activeDayId = dayId;
+    highlightedEntryId = entryId;
+    if (highlightTimer) clearTimeout(highlightTimer);
+    if (entryId) {
+      highlightTimer = setTimeout(() => {
+        highlightedEntryId = null;
+        highlightTimer = null;
+      }, 2000);
+    }
   }
 
   async function handleUpdateScheduleEntry(input: UpdateScheduleEntryInput) {
@@ -349,6 +435,19 @@
         <Canvas
           trip={activeTrip}
           {adapter}
+          days={scheduleDays}
+          onCreateLinkedEntry={handleCreateLinkedEntry}
+          onBadgeClick={handleBadgeClick}
+          onScheduleChanged={() => loadScheduleForTrip(activeTripId)}
+          onStartScheduleDrag={(card, clientX, clientY) => {
+            scheduleDragState = {
+              card,
+              clientX,
+              clientY,
+              active: false,
+              hoveredSectionId: null,
+            };
+          }}
           onTripUpdated={(updated) => {
             trips = trips.map((t) => (t.id === updated.id ? updated : t));
           }}
@@ -362,6 +461,26 @@
             trip={activeTrip}
             days={scheduleDays}
             {activeDayId}
+            {highlightedEntryId}
+            isScheduleDragging={scheduleDragState?.active ?? false}
+            scheduleDropSectionId={scheduleDragState?.hoveredSectionId ?? null}
+            onScheduleDragHoverDay={(dayId) => {
+              if (scheduleDragState) activeDayId = dayId;
+            }}
+            onScheduleDragHoverSection={(sectionId) => {
+              if (scheduleDragState) {
+                scheduleDragState = {
+                  ...scheduleDragState,
+                  hoveredSectionId: sectionId,
+                };
+              }
+            }}
+            onScheduleDragDropSection={async (sectionId) => {
+              if (!scheduleDragState) return;
+              const cardId = scheduleDragState.card.id;
+              scheduleDragState = null;
+              await handleCreateLinkedEntry({ sectionId, cardId });
+            }}
             onSelectDay={(id) => (activeDayId = id)}
             onClose={() => (scheduleOpen = false)}
             onReorderDays={handleReorderDays}
@@ -509,6 +628,16 @@
         </button>
       </div>
     </div>
+  </div>
+{/if}
+
+{#if scheduleDragState?.active}
+  <div
+    data-testid="schedule-drag-ghost"
+    class="fixed z-50 pointer-events-none px-3 py-1.5 rounded-full bg-blue-600 text-white text-xs font-medium shadow-lg"
+    style="left: {scheduleDragState.clientX + 12}px; top: {scheduleDragState.clientY + 12}px;"
+  >
+    {scheduleDragState.card.title ?? scheduleDragState.card.sourceUrl ?? "Card"}
   </div>
 {/if}
 

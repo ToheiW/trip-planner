@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
 import { InMemoryPlatformAdapter } from "./lib/platform/inMemoryAdapter";
-import type { Trip } from "./lib/domain/types";
+import type { Card, Trip } from "./lib/domain/types";
 
 function makeTrip(overrides: Partial<Trip> = {}): Trip {
   return {
@@ -376,6 +376,288 @@ describe("Trip Planner App Shell", () => {
     await waitFor(() => {
       expect(screen.queryByText("Flight arrives 11:15am")).not.toBeInTheDocument();
     });
+  });
+
+  it("schedules a Card via Add to Schedule popover when drawer is collapsed, updates live on Card edit, and supports independent per-entry notes", async () => {
+    const card: Card = {
+      id: "c1",
+      tripId: "t1",
+      groupId: null,
+      sortOrder: 0,
+      title: "Coco Grove Resort",
+      notes: "Beachfront cottages",
+      sourceUrl: "https://cocogrove.ph",
+      imagePath: null,
+      imageFit: "fill",
+      posX: 80,
+      posY: 100,
+      width: 240,
+      imageHeight: 160,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 3 })],
+      initialCards: [card],
+    });
+
+    render(App, { props: { adapter } });
+
+    await screen.findByText("Coco Grove Resort");
+    // Drawer is collapsed by default
+    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
+
+    // Open "Add to Schedule…" popover on the Card and schedule to Day 1 All-Day
+    await fireEvent.click(screen.getByRole("button", { name: /Add to Schedule/i }));
+    const sectionSelect = await screen.findByLabelText(/Schedule target/i);
+    const days = await adapter.getTripScheduleDays("t1");
+    await fireEvent.change(sectionSelect, {
+      target: { value: days[0].sections[0].id },
+    });
+    const noteInput = screen.getByLabelText(/Entry note/i);
+    await fireEvent.input(noteInput, { target: { value: "Check-in 2pm" } });
+    await fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
+
+    // Card remains on Canvas and shows "Day 1" badge
+    const badge1 = await screen.findByRole("button", { name: /Scheduled: Day 1/i });
+    expect(badge1).toHaveTextContent("Day 1");
+
+    // Schedule the same Card onto Day 3 All-Day -> badge updates to "Day 1, 3"
+    await fireEvent.click(screen.getByRole("button", { name: /Add to Schedule/i }));
+    await fireEvent.change(await screen.findByLabelText(/Schedule target/i), {
+      target: { value: days[2].sections[0].id },
+    });
+    await fireEvent.input(screen.getByLabelText(/Entry note/i), {
+      target: { value: "Check-out 11am" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
+
+    const badge13 = await screen.findByRole("button", { name: /Scheduled: Day 1, 3/i });
+    expect(badge13).toHaveTextContent("Day 1, 3");
+
+    // Open Schedule drawer and verify linked entries appear with live Card info + per-entry notes
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
+    const drawer = await screen.findByRole("complementary", { name: "Schedule" });
+    expect(drawer).toHaveTextContent("Coco Grove Resort");
+    expect(drawer).toHaveTextContent("Check-in 2pm");
+
+    // Edit Card title on Canvas -> linked Schedule Entry updates live
+    await fireEvent.click(screen.getByRole("button", { name: "Edit card" }));
+    const titleInput = screen.getByLabelText("Card Title");
+    await fireEvent.input(titleInput, { target: { value: "Coco Grove Beach Resort" } });
+    await fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(drawer).toHaveTextContent("Coco Grove Beach Resort");
+    });
+
+    // Edit per-entry note on Day 1 independently of Card's own notes
+    await fireEvent.click(
+      screen.getByRole("button", { name: /Edit entry Coco Grove Beach Resort/i })
+    );
+    const editNoteInput = screen.getByLabelText("Edit entry notes");
+    expect(screen.queryByLabelText("Edit entry title")).not.toBeInTheDocument();
+    await fireEvent.input(editNoteInput, { target: { value: "Early check-in 1pm" } });
+    await fireEvent.click(screen.getByRole("button", { name: /Save Entry/i }));
+
+    await waitFor(() => {
+      expect(drawer).toHaveTextContent("Early check-in 1pm");
+    });
+    // Card's own notes on Canvas remain unchanged
+    expect(screen.getByTestId("canvas-card")).toHaveTextContent("Beachfront cottages");
+  });
+
+  it("drags a Card via its schedule grip across panes onto a Day tab and Section without moving the Card on the Canvas", async () => {
+    const card: Card = {
+      id: "c1",
+      tripId: "t1",
+      groupId: null,
+      sortOrder: 0,
+      title: "Paliton Beach",
+      notes: "Sunset spot",
+      sourceUrl: null,
+      imagePath: null,
+      imageFit: "fill",
+      posX: 120,
+      posY: 140,
+      width: 240,
+      imageHeight: 160,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 3 })],
+      initialCards: [card],
+    });
+    const days = await adapter.getTripScheduleDays("t1");
+    await adapter.createSection(days[1].id, "Afternoon");
+
+    render(App, { props: { adapter } });
+
+    await screen.findByText("Paliton Beach");
+    // Open Schedule drawer (starts on Day 1)
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
+    await screen.findByRole("complementary", { name: "Schedule" });
+
+    const grip = screen.getByRole("button", { name: /Drag Paliton Beach to schedule/i });
+    const canvasCard = screen.getByTestId("canvas-card");
+    expect(canvasCard).toHaveStyle({ left: "120px", top: "140px" });
+
+    // Start dragging from the schedule grip
+    await fireEvent.pointerDown(grip, { button: 0, clientX: 200, clientY: 200 });
+    await fireEvent.pointerMove(window, { clientX: 500, clientY: 250 });
+
+    // Compact ghost pill appears, and Card on Canvas did NOT move
+    expect(screen.getByTestId("schedule-drag-ghost")).toHaveTextContent("Paliton Beach");
+    expect(canvasCard).toHaveStyle({ left: "120px", top: "140px" });
+
+    // Hover over Day 2 tab -> switches active day to Day 2
+    const day2Tab = screen.getByRole("tab", { name: /Day 2/i });
+    await fireEvent.pointerEnter(day2Tab);
+    const afternoonSection = await screen.findByRole("region", { name: "Afternoon" });
+
+    // Hover and release on Afternoon section -> links Card to Day 2 Afternoon
+    await fireEvent.pointerEnter(afternoonSection);
+    await fireEvent.pointerUp(afternoonSection);
+
+    await waitFor(() => {
+      expect(afternoonSection).toHaveTextContent("Paliton Beach");
+    });
+    expect(screen.queryByTestId("schedule-drag-ghost")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Scheduled: Day 2/i })).toHaveTextContent("Day 2");
+  });
+
+  it("clicking a Card's Day badge opens the Schedule drawer, switches to that day, and highlights the entry", async () => {
+    const card: Card = {
+      id: "c1",
+      tripId: "t1",
+      groupId: null,
+      sortOrder: 0,
+      title: "Cambugahay Falls",
+      notes: "Go early",
+      sourceUrl: null,
+      imagePath: null,
+      imageFit: "fill",
+      posX: 80,
+      posY: 80,
+      width: 240,
+      imageHeight: 160,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 3 })],
+      initialCards: [card],
+    });
+    const days = await adapter.getTripScheduleDays("t1");
+    await adapter.createLinkedEntry({
+      sectionId: days[1].sections[0].id,
+      cardId: "c1",
+    });
+
+    render(App, { props: { adapter } });
+
+    const badge = await screen.findByRole("button", { name: /Scheduled: Day 2/i });
+    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
+
+    await fireEvent.click(badge);
+
+    const drawer = await screen.findByRole("complementary", { name: "Schedule" });
+    expect(screen.getByRole("tab", { name: /Day 2/i })).toHaveAttribute("aria-selected", "true");
+    const entryItem = drawer.querySelector('[data-highlighted="true"]');
+    expect(entryItem).not.toBeNull();
+    expect(entryItem).toHaveTextContent("Cambugahay Falls");
+  });
+
+  it("deleting a scheduled Card prompts for delete_entries vs detach_entries and applies the chosen mode", async () => {
+    const cardA: Card = {
+      id: "c-a",
+      tripId: "t1",
+      groupId: null,
+      sortOrder: 0,
+      title: "Ferry Ticket",
+      notes: "OceanJet",
+      sourceUrl: null,
+      imagePath: null,
+      imageFit: "fill",
+      posX: 50,
+      posY: 50,
+      width: 240,
+      imageHeight: 160,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const cardB: Card = {
+      id: "c-b",
+      tripId: "t1",
+      groupId: null,
+      sortOrder: 1,
+      title: "Coco Grove",
+      notes: "Resort notes",
+      sourceUrl: null,
+      imagePath: null,
+      imageFit: "fill",
+      posX: 350,
+      posY: 50,
+      width: 240,
+      imageHeight: 160,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 2 })],
+      initialCards: [cardA, cardB],
+    });
+    const days = await adapter.getTripScheduleDays("t1");
+    await adapter.createLinkedEntry({
+      sectionId: days[0].sections[0].id,
+      cardId: "c-a",
+      notes: "8am departure",
+    });
+    await adapter.createLinkedEntry({
+      sectionId: days[0].sections[0].id,
+      cardId: "c-b",
+      notes: "Check-in 2pm",
+    });
+
+    render(App, { props: { adapter } });
+    await screen.findByText("Ferry Ticket");
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
+    const drawer = await screen.findByRole("complementary", { name: "Schedule" });
+
+    // Select Card A and click Delete -> confirmation dialog appears
+    const canvasViewport = screen.getByTestId("canvas-viewport");
+    await fireEvent.pointerDown(within(canvasViewport).getByText("Ferry Ticket"), { button: 0 });
+    await fireEvent.pointerUp(window);
+    await fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Delete Scheduled Card/i });
+    expect(dialog).toBeInTheDocument();
+    await fireEvent.click(
+      screen.getByRole("button", { name: /Delete Schedule Entries/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Ferry Ticket")).not.toBeInTheDocument();
+      expect(drawer).not.toHaveTextContent("Ferry Ticket");
+    });
+
+    // Select Card B and delete with Keep as Standalone Entries
+    await fireEvent.pointerDown(within(canvasViewport).getByText("Coco Grove"), { button: 0 });
+    await fireEvent.pointerUp(window);
+    await fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+
+    await screen.findByRole("dialog", { name: /Delete Scheduled Card/i });
+    await fireEvent.click(
+      screen.getByRole("button", { name: /Keep as Standalone Entries/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("canvas-card")).not.toBeInTheDocument();
+    });
+    expect(drawer).toHaveTextContent("Coco Grove");
+    expect(drawer).toHaveTextContent("Resort notes");
+    expect(drawer).toHaveTextContent("Check-in 2pm");
   });
 
   it("drags Day tabs to reorder whole days atomically and updates date labels", async () => {

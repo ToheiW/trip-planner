@@ -51,6 +51,8 @@ pub struct ScheduleEntry {
     pub title: Option<String>,
     pub notes: Option<String>,
     pub sort_order: i64,
+    #[serde(default)]
+    pub linked_card: Option<Card>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -109,9 +111,17 @@ pub struct CreateStandaloneEntryInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CreateLinkedEntryInput {
+    pub section_id: String,
+    pub card_id: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateScheduleEntryInput {
     pub id: String,
-    pub title: String,
+    pub title: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -178,6 +188,13 @@ pub struct UpdateCardPositionInput {
     pub id: String,
     pub pos_x: f64,
     pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteCardMode {
+    DeleteEntries,
+    DetachEntries,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -466,13 +483,6 @@ impl VaultService {
              ORDER BY sort_order ASC",
         )?;
 
-        let mut entry_stmt = conn.prepare(
-            "SELECT id, section_id, card_id, title, notes, sort_order
-             FROM schedule_entries
-             WHERE section_id = ?1
-             ORDER BY sort_order ASC",
-        )?;
-
         let mut days = Vec::new();
         for day_res in day_rows {
             let (id, t_id, sort_order) = day_res?;
@@ -489,20 +499,7 @@ impl VaultService {
             let mut sections = Vec::new();
             for sec in sec_rows {
                 let (sec_id, day_id, name, is_default_all_day, sec_sort_order) = sec?;
-                let entry_rows = entry_stmt.query_map(params![sec_id], |row| {
-                    Ok(ScheduleEntry {
-                        id: row.get(0)?,
-                        section_id: row.get(1)?,
-                        card_id: row.get(2)?,
-                        title: row.get(3)?,
-                        notes: row.get(4)?,
-                        sort_order: row.get(5)?,
-                    })
-                })?;
-                let mut entries = Vec::new();
-                for entry in entry_rows {
-                    entries.push(entry?);
-                }
+                let entries = load_section_entries(&conn, &sec_id)?;
                 sections.push(Section {
                     id: sec_id,
                     day_id,
@@ -1045,6 +1042,78 @@ impl VaultService {
             title: Some(title),
             notes,
             sort_order: next_order,
+            linked_card: None,
+        })
+    }
+
+    pub fn create_linked_entry(
+        &self,
+        input: CreateLinkedEntryInput,
+    ) -> Result<ScheduleEntry, VaultError> {
+        let notes = normalize_optional_text(input.notes);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let section_trip_id: Option<String> = conn
+            .query_row(
+                "SELECT d.trip_id
+                 FROM sections s
+                 JOIN schedule_days d ON s.day_id = d.id
+                 WHERE s.id = ?1",
+                params![input.section_id],
+                |row| row.get(0),
+            )
+            .ok();
+        let section_trip_id = section_trip_id.ok_or_else(|| {
+            VaultError::NotFound(format!("Section {} not found", input.section_id))
+        })?;
+
+        let card: Card = conn
+            .query_row(
+                "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                        image_path, image_fit, pos_x, pos_y, width, image_height,
+                        created_at, updated_at
+                 FROM cards
+                 WHERE id = ?1",
+                params![input.card_id],
+                row_to_card,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    VaultError::NotFound(format!("Card {} not found", input.card_id))
+                }
+                other => VaultError::Db(other),
+            })?;
+
+        if card.trip_id != section_trip_id {
+            return Err(VaultError::Validation(
+                "Cannot link a Card to a Section in a different Trip".into(),
+            ));
+        }
+
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM schedule_entries WHERE section_id = ?1",
+            params![input.section_id],
+            |row| row.get(0),
+        )?;
+
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO schedule_entries (id, section_id, card_id, title, notes, sort_order)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+            params![id, input.section_id, input.card_id, notes, next_order],
+        )?;
+
+        Ok(ScheduleEntry {
+            id,
+            section_id: input.section_id,
+            card_id: Some(input.card_id),
+            title: None,
+            notes,
+            sort_order: next_order,
+            linked_card: Some(card),
         })
     }
 
@@ -1052,12 +1121,6 @@ impl VaultService {
         &self,
         input: UpdateScheduleEntryInput,
     ) -> Result<ScheduleEntry, VaultError> {
-        let title = input.title.trim().to_string();
-        if title.is_empty() {
-            return Err(VaultError::Validation(
-                "Schedule Entry title cannot be empty".into(),
-            ));
-        }
         let notes = normalize_optional_text(input.notes);
 
         let conn = self
@@ -1065,33 +1128,38 @@ impl VaultService {
             .lock()
             .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
 
-        let updated = conn.execute(
-            "UPDATE schedule_entries SET title = ?1, notes = ?2 WHERE id = ?3",
-            params![title, notes, input.id],
-        )?;
-        if updated == 0 {
-            return Err(VaultError::NotFound(format!(
-                "Schedule Entry {} not found",
-                input.id
-            )));
+        let existing_card_id: Option<String> = conn
+            .query_row(
+                "SELECT card_id FROM schedule_entries WHERE id = ?1",
+                params![input.id],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    VaultError::NotFound(format!("Schedule Entry {} not found", input.id))
+                }
+                other => VaultError::Db(other),
+            })?;
+
+        if existing_card_id.is_some() {
+            conn.execute(
+                "UPDATE schedule_entries SET notes = ?1 WHERE id = ?2",
+                params![notes, input.id],
+            )?;
+        } else {
+            let title = input.title.unwrap_or_default().trim().to_string();
+            if title.is_empty() {
+                return Err(VaultError::Validation(
+                    "Schedule Entry title cannot be empty".into(),
+                ));
+            }
+            conn.execute(
+                "UPDATE schedule_entries SET title = ?1, notes = ?2 WHERE id = ?3",
+                params![title, notes, input.id],
+            )?;
         }
 
-        let entry = conn.query_row(
-            "SELECT id, section_id, card_id, title, notes, sort_order
-             FROM schedule_entries WHERE id = ?1",
-            params![input.id],
-            |row| {
-                Ok(ScheduleEntry {
-                    id: row.get(0)?,
-                    section_id: row.get(1)?,
-                    card_id: row.get(2)?,
-                    title: row.get(3)?,
-                    notes: row.get(4)?,
-                    sort_order: row.get(5)?,
-                })
-            },
-        )?;
-        Ok(entry)
+        fetch_schedule_entry_by_id(&conn, &input.id)
     }
 
     pub fn delete_schedule_entry(&self, entry_id: &str) -> Result<(), VaultError> {
@@ -1428,27 +1496,94 @@ impl VaultService {
         Ok(card)
     }
 
-    pub fn delete_card(&self, card_id: &str) -> Result<(), VaultError> {
-        let conn = self
+    pub fn delete_card(
+        &self,
+        card_id: &str,
+        mode: Option<DeleteCardMode>,
+    ) -> Result<(), VaultError> {
+        let mut conn = self
             .conn
             .lock()
             .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
 
-        let existing_image: Option<String> = conn
+        let tx = conn.transaction()?;
+
+        let card: Card = tx
             .query_row(
-                "SELECT image_path FROM cards WHERE id = ?1",
+                "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                        image_path, image_fit, pos_x, pos_y, width, image_height,
+                        created_at, updated_at
+                 FROM cards
+                 WHERE id = ?1",
                 params![card_id],
-                |row| row.get(0),
+                row_to_card,
             )
-            .map_err(|err| match err {
+            .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => {
                     VaultError::NotFound(format!("Card {card_id} not found"))
                 }
                 other => VaultError::Db(other),
             })?;
 
-        conn.execute("DELETE FROM cards WHERE id = ?1", params![card_id])?;
-        self.cleanup_orphan_asset(&conn, existing_image.as_deref())?;
+        let linked_entries: Vec<(String, String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, section_id, notes FROM schedule_entries WHERE card_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![card_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        if !linked_entries.is_empty() {
+            match mode {
+                None => {
+                    return Err(VaultError::Validation(
+                        "Card has linked Schedule Entries; specify delete_entries or detach_entries".into(),
+                    ));
+                }
+                Some(DeleteCardMode::DeleteEntries) => {
+                    tx.execute(
+                        "DELETE FROM schedule_entries WHERE card_id = ?1",
+                        params![card_id],
+                    )?;
+                    let mut affected_sections: Vec<String> = linked_entries
+                        .into_iter()
+                        .map(|(_, sec_id, _)| sec_id)
+                        .collect();
+                    affected_sections.sort();
+                    affected_sections.dedup();
+                    for sec_id in affected_sections {
+                        reindex_section_entries(&tx, &sec_id)?;
+                    }
+                }
+                Some(DeleteCardMode::DetachEntries) => {
+                    let resolved_title = card
+                        .title
+                        .clone()
+                        .or_else(|| card.source_url.clone())
+                        .unwrap_or_else(|| "Untitled Card".to_string());
+                    for (entry_id, _, entry_notes) in linked_entries {
+                        let combined_notes = match (card.notes.as_deref(), entry_notes.as_deref()) {
+                            (Some(c), Some(e)) => Some(format!("{c}\n\n{e}")),
+                            (Some(c), None) => Some(c.to_string()),
+                            (None, Some(e)) => Some(e.to_string()),
+                            (None, None) => None,
+                        };
+                        tx.execute(
+                            "UPDATE schedule_entries
+                             SET card_id = NULL, title = ?1, notes = ?2
+                             WHERE id = ?3",
+                            params![resolved_title, combined_notes, entry_id],
+                        )?;
+                    }
+                }
+            }
+        }
+
+        tx.execute("DELETE FROM cards WHERE id = ?1", params![card_id])?;
+        self.cleanup_orphan_asset(&tx, card.image_path.as_deref())?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2291,23 +2426,67 @@ fn reindex_section_entries(conn: &Connection, section_id: &str) -> Result<(), Va
     Ok(())
 }
 
-fn load_section_entries(conn: &Connection, section_id: &str) -> Result<Vec<ScheduleEntry>, VaultError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, section_id, card_id, title, notes, sort_order
-         FROM schedule_entries
-         WHERE section_id = ?1
-         ORDER BY sort_order ASC",
-    )?;
-    let rows = stmt.query_map(params![section_id], |row| {
-        Ok(ScheduleEntry {
-            id: row.get(0)?,
-            section_id: row.get(1)?,
-            card_id: row.get(2)?,
-            title: row.get(3)?,
-            notes: row.get(4)?,
-            sort_order: row.get(5)?,
+const SCHEDULE_ENTRY_SELECT: &str = "
+    SELECT e.id, e.section_id, e.card_id, e.title, e.notes, e.sort_order,
+           c.id, c.trip_id, c.group_id, c.sort_order, c.title, c.notes, c.source_url,
+           c.image_path, c.image_fit, c.pos_x, c.pos_y, c.width, c.image_height,
+           c.created_at, c.updated_at
+    FROM schedule_entries e
+    LEFT JOIN cards c ON e.card_id = c.id
+";
+
+fn row_to_schedule_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleEntry> {
+    let linked_card_id: Option<String> = row.get(6)?;
+    let linked_card = match linked_card_id {
+        Some(id) => Some(Card {
+            id,
+            trip_id: row.get(7)?,
+            group_id: row.get(8)?,
+            sort_order: row.get(9)?,
+            title: row.get(10)?,
+            notes: row.get(11)?,
+            source_url: row.get(12)?,
+            image_path: row.get(13)?,
+            image_fit: row.get(14)?,
+            pos_x: row.get(15)?,
+            pos_y: row.get(16)?,
+            width: row.get(17)?,
+            image_height: row.get(18)?,
+            created_at: row.get(19)?,
+            updated_at: row.get(20)?,
+        }),
+        None => None,
+    };
+
+    Ok(ScheduleEntry {
+        id: row.get(0)?,
+        section_id: row.get(1)?,
+        card_id: row.get(2)?,
+        title: row.get(3)?,
+        notes: row.get(4)?,
+        sort_order: row.get(5)?,
+        linked_card,
+    })
+}
+
+fn fetch_schedule_entry_by_id(
+    conn: &Connection,
+    entry_id: &str,
+) -> Result<ScheduleEntry, VaultError> {
+    let sql = format!("{SCHEDULE_ENTRY_SELECT} WHERE e.id = ?1");
+    conn.query_row(&sql, params![entry_id], row_to_schedule_entry)
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => {
+                VaultError::NotFound(format!("Schedule Entry {entry_id} not found"))
+            }
+            other => VaultError::Db(other),
         })
-    })?;
+}
+
+fn load_section_entries(conn: &Connection, section_id: &str) -> Result<Vec<ScheduleEntry>, VaultError> {
+    let sql = format!("{SCHEDULE_ENTRY_SELECT} WHERE e.section_id = ?1 ORDER BY e.sort_order ASC");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![section_id], row_to_schedule_entry)?;
     let mut entries = Vec::new();
     for entry in rows {
         entries.push(entry?);
@@ -2850,7 +3029,7 @@ mod tests {
         let updated = service
             .update_schedule_entry(UpdateScheduleEntryInput {
                 id: flight.id.clone(),
-                title: "Flight arrives 11:00am".into(),
+                title: Some("Flight arrives 11:00am".into()),
                 notes: Some("Delayed 30m".into()),
             })
             .expect("update_schedule_entry should succeed");
@@ -3355,11 +3534,11 @@ mod tests {
         assert_eq!(moved.title.as_deref(), Some("El Nido Lagoon"));
 
         service
-            .delete_card(&card.id)
+            .delete_card(&card.id, None)
             .expect("delete_card should succeed");
         assert!(service.list_cards(&trip.id).unwrap().is_empty());
 
-        let missing = service.delete_card(&card.id);
+        let missing = service.delete_card(&card.id, None);
         assert!(matches!(missing, Err(VaultError::NotFound(_))));
     }
 
@@ -3508,7 +3687,6 @@ mod tests {
                 pos_y: 20.0,
             })
             .unwrap();
-
         let img1_bytes = b"\x89PNG\r\n\x1a\nfirst-image".to_vec();
         let attached1 = service
             .attach_image_bytes_to_card(AttachImageBytesInput {
@@ -3539,7 +3717,7 @@ mod tests {
         assert!(vault_root.join(&rel2).exists());
 
         service
-            .delete_card(&card.id)
+            .delete_card(&card.id, None)
             .expect("delete_card should succeed");
         assert!(!vault_root.join(&rel2).exists(), "deleted card image should be cleaned up");
     }
@@ -4060,5 +4238,200 @@ mod tests {
             .collect();
         let unique: std::collections::HashSet<_> = positions.iter().copied().collect();
         assert_eq!(unique.len(), 3);
+    }
+
+    #[test]
+    fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: Some("2026-06-12".into()),
+                day_count: Some(3),
+            })
+            .unwrap();
+        let other_trip = service
+            .create_trip(CreateTripInput {
+                title: "Bohol".into(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let day1_all_day = days[0].sections[0].id.clone();
+        let day2_custom = service.create_section(&days[1].id, "Afternoon").unwrap();
+        let day3_all_day = days[2].sections[0].id.clone();
+
+        let card = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Coco Grove Resort".into()),
+                notes: Some("Beachfront cottages".into()),
+                source_url: Some("https://cocogrove.ph".into()),
+                pos_x: 50.0,
+                pos_y: 60.0,
+            })
+            .unwrap();
+
+        let e1 = service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day1_all_day.clone(),
+                card_id: card.id.clone(),
+                notes: Some("Check-in 2pm".into()),
+            })
+            .expect("link on day 1 should succeed");
+        let e2 = service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day2_custom.id.clone(),
+                card_id: card.id.clone(),
+                notes: None,
+            })
+            .expect("link on day 2 should succeed");
+        let e3 = service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day3_all_day.clone(),
+                card_id: card.id.clone(),
+                notes: Some("Check-out 11am".into()),
+            })
+            .expect("link on day 3 should succeed");
+
+        assert_eq!(e1.card_id.as_deref(), Some(card.id.as_str()));
+        assert_eq!(e1.notes.as_deref(), Some("Check-in 2pm"));
+        assert_eq!(
+            e1.linked_card.as_ref().and_then(|c| c.title.as_deref()),
+            Some("Coco Grove Resort")
+        );
+
+        let other_days = service.get_trip_schedule_days(&other_trip.id).unwrap();
+        let cross_trip = service.create_linked_entry(CreateLinkedEntryInput {
+            section_id: other_days[0].sections[0].id.clone(),
+            card_id: card.id.clone(),
+            notes: None,
+        });
+        assert!(matches!(cross_trip, Err(VaultError::Validation(_))));
+
+        service
+            .update_card(UpdateCardInput {
+                id: card.id.clone(),
+                title: Some("Coco Grove Beach Resort".into()),
+                notes: Some("Updated beachfront".into()),
+                source_url: Some("https://www.cocogrove.ph".into()),
+            })
+            .unwrap();
+
+        service
+            .update_schedule_entry(UpdateScheduleEntryInput {
+                id: e2.id.clone(),
+                title: None,
+                notes: Some("Pool day".into()),
+            })
+            .unwrap();
+
+        let updated_days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let d1_entry = &updated_days[0].sections[0].entries[0];
+        let d2_entry = &updated_days[1].sections[1].entries[0];
+        let d3_entry = &updated_days[2].sections[0].entries[0];
+
+        assert_eq!(d1_entry.id, e1.id);
+        assert_eq!(d3_entry.id, e3.id);
+        for entry in [d1_entry, d2_entry, d3_entry] {
+            let linked = entry.linked_card.as_ref().expect("linked_card should be present");
+            assert_eq!(linked.title.as_deref(), Some("Coco Grove Beach Resort"));
+            assert_eq!(linked.notes.as_deref(), Some("Updated beachfront"));
+            assert_eq!(linked.source_url.as_deref(), Some("https://www.cocogrove.ph"));
+        }
+        assert_eq!(d1_entry.notes.as_deref(), Some("Check-in 2pm"));
+        assert_eq!(d2_entry.notes.as_deref(), Some("Pool day"));
+        assert_eq!(d3_entry.notes.as_deref(), Some("Check-out 11am"));
+    }
+
+    #[test]
+    fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(2),
+            })
+            .unwrap();
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let day1_all_day = days[0].sections[0].id.clone();
+        let day2_all_day = days[1].sections[0].id.clone();
+
+        let card_a = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Siquijor Ferry".into()),
+                notes: Some("OceanJet".into()),
+                source_url: None,
+                pos_x: 10.0,
+                pos_y: 20.0,
+            })
+            .unwrap();
+        let card_b = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Paliton Beach".into()),
+                notes: Some("Sunset spot".into()),
+                source_url: Some("https://maps.example.com/paliton".into()),
+                pos_x: 30.0,
+                pos_y: 40.0,
+            })
+            .unwrap();
+
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day1_all_day.clone(),
+                card_id: card_a.id.clone(),
+                notes: Some("Check-in 8am".into()),
+            })
+            .unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day2_all_day.clone(),
+                card_id: card_a.id.clone(),
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day1_all_day.clone(),
+                card_id: card_b.id.clone(),
+                notes: Some("Bring towel".into()),
+            })
+            .unwrap();
+
+        let missing_mode = service.delete_card(&card_a.id, None);
+        assert!(matches!(missing_mode, Err(VaultError::Validation(_))));
+
+        service
+            .delete_card(&card_a.id, Some(DeleteCardMode::DeleteEntries))
+            .expect("delete_entries should succeed");
+
+        let days_after_delete = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(days_after_delete[0].sections[0].entries.len(), 1);
+        assert!(days_after_delete[1].sections[0].entries.is_empty());
+
+        service
+            .delete_card(&card_b.id, Some(DeleteCardMode::DetachEntries))
+            .expect("detach_entries should succeed");
+
+        assert!(service.list_cards(&trip.id).unwrap().is_empty());
+        let days_after_detach = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(days_after_detach[0].sections[0].entries.len(), 1);
+        let detached = &days_after_detach[0].sections[0].entries[0];
+        assert_eq!(detached.card_id, None);
+        assert_eq!(detached.linked_card, None);
+        assert_eq!(detached.title.as_deref(), Some("Paliton Beach"));
+        assert_eq!(
+            detached.notes.as_deref(),
+            Some("Sunset spot\n\nBring towel")
+        );
     }
 }

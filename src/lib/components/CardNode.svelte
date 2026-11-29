@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Card } from "../domain/types";
+  import type { Card, ScheduleDay } from "../domain/types";
+  import { formatCardDayBadge, formatDayTabLabel } from "../domain/scheduleFormat";
 
   let {
     card,
@@ -9,6 +10,11 @@
     editTitle,
     editNotes,
     editSourceUrl,
+    days,
+    tripStartDate,
+    schedulePopoverCardId,
+    schedulePopoverSectionId,
+    schedulePopoverNote,
     onEditTitleChange,
     onEditNotesChange,
     onEditSourceUrlChange,
@@ -22,6 +28,13 @@
     onOpenLightbox,
     onToggleImageFit,
     onResizePointerDown,
+    onStartScheduleDrag,
+    onBadgeClick,
+    onOpenSchedulePopover,
+    onCloseSchedulePopover,
+    onSchedulePopoverSectionChange,
+    onSchedulePopoverNoteChange,
+    onSubmitSchedulePopover,
   }: {
     card: Card;
     selected: boolean;
@@ -30,6 +43,11 @@
     editTitle: string;
     editNotes: string;
     editSourceUrl: string;
+    days: ScheduleDay[];
+    tripStartDate: string | null;
+    schedulePopoverCardId: string | null;
+    schedulePopoverSectionId: string;
+    schedulePopoverNote: string;
     onEditTitleChange: (value: string) => void;
     onEditNotesChange: (value: string) => void;
     onEditSourceUrlChange: (value: string) => void;
@@ -43,7 +61,38 @@
     onOpenLightbox: (cardId: string) => void;
     onToggleImageFit: (card: Card) => void;
     onResizePointerDown: (event: PointerEvent, card: Card) => void;
+    onStartScheduleDrag: (card: Card, clientX: number, clientY: number) => void;
+    onBadgeClick: (dayId: string, entryId: string | null) => void;
+    onOpenSchedulePopover: (cardId: string) => void;
+    onCloseSchedulePopover: () => void;
+    onSchedulePopoverSectionChange: (sectionId: string) => void;
+    onSchedulePopoverNoteChange: (note: string) => void;
+    onSubmitSchedulePopover: (event: SubmitEvent, cardId: string) => void;
   } = $props();
+
+  let schedSummary = $derived.by(() => {
+    const dayIndices: number[] = [];
+    let firstDayId: string | null = null;
+    let firstEntryId: string | null = null;
+    days.forEach((day, dayIdx) => {
+      for (const section of day.sections) {
+        for (const entry of section.entries) {
+          if (entry.cardId === card.id) {
+            dayIndices.push(dayIdx);
+            if (!firstDayId) {
+              firstDayId = day.id;
+              firstEntryId = entry.id;
+            }
+          }
+        }
+      }
+    });
+    return {
+      badge: formatCardDayBadge(dayIndices),
+      firstDayId,
+      firstEntryId,
+    };
+  });
 
   function formatDisplayUrl(url: string): string {
     try {
@@ -176,17 +225,33 @@
           <h3 class="text-sm font-semibold text-slate-900 break-words">{card.title}</h3>
         {/if}
       </div>
-      <button
-        type="button"
-        aria-label="Edit card"
-        onclick={(e) => {
-          e.stopPropagation();
-          onStartEdit(card);
-        }}
-        class="shrink-0 px-1.5 py-0.5 text-[11px] font-medium rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
-      >
-        Edit
-      </button>
+      <div class="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          data-testid="schedule-grip"
+          aria-label={`Drag ${card.title ?? card.sourceUrl ?? "card"} to schedule`}
+          title="Drag to Schedule"
+          onpointerdown={(e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            onStartScheduleDrag(card, e.clientX, e.clientY);
+          }}
+          class="px-1.5 py-0.5 text-[11px] font-medium rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50 cursor-grab active:cursor-grabbing transition"
+        >
+          ⋮⋮
+        </button>
+        <button
+          type="button"
+          aria-label="Edit card"
+          onclick={(e) => {
+            e.stopPropagation();
+            onStartEdit(card);
+          }}
+          class="px-1.5 py-0.5 text-[11px] font-medium rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
+        >
+          Edit
+        </button>
+      </div>
     </div>
     {#if card.notes}
       <p
@@ -210,6 +275,94 @@
     {/if}
     {#if !card.imagePath && !card.title && !card.notes && !card.sourceUrl}
       <p class="text-xs italic text-slate-400 mt-1">Empty Card — double-click to edit</p>
+    {/if}
+
+    <div class="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-1.5 flex-wrap">
+      {#if schedSummary.badge}
+        <button
+          type="button"
+          aria-label={`Scheduled: ${schedSummary.badge}`}
+          onclick={(e) => {
+            e.stopPropagation();
+            if (schedSummary.firstDayId) {
+              onBadgeClick(schedSummary.firstDayId, schedSummary.firstEntryId);
+            }
+          }}
+          class="px-2 py-0.5 text-[11px] font-medium rounded-full bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition"
+        >
+          {schedSummary.badge}
+        </button>
+      {:else}
+        <span></span>
+      {/if}
+
+      <button
+        type="button"
+        aria-label="Add to Schedule"
+        onclick={(e) => {
+          e.stopPropagation();
+          onOpenSchedulePopover(card.id);
+        }}
+        class="px-2 py-0.5 text-[11px] font-medium rounded-md border border-slate-200 text-slate-600 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/60 transition"
+      >
+        Add to Schedule…
+      </button>
+    </div>
+
+    {#if schedulePopoverCardId === card.id}
+      <form
+        onsubmit={(e) => onSubmitSchedulePopover(e, card.id)}
+        onpointerdown={(e) => e.stopPropagation()}
+        class="mt-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2"
+      >
+        <div>
+          <label for="sched-target-{card.id}" class="block text-[11px] font-medium text-slate-700 mb-1">
+            Day &amp; Section
+          </label>
+          <select
+            id="sched-target-{card.id}"
+            aria-label="Schedule target"
+            value={schedulePopoverSectionId}
+            onchange={(e) => onSchedulePopoverSectionChange((e.currentTarget as HTMLSelectElement).value)}
+            class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            {#each days as day, dayIdx (day.id)}
+              {#each day.sections as sec (sec.id)}
+                <option value={sec.id}>
+                  {formatDayTabLabel(dayIdx, tripStartDate)} · {sec.name}
+                </option>
+              {/each}
+            {/each}
+          </select>
+        </div>
+        <div>
+          <label for="sched-note-{card.id}" class="sr-only">Entry note</label>
+          <input
+            id="sched-note-{card.id}"
+            type="text"
+            aria-label="Entry note"
+            value={schedulePopoverNote}
+            oninput={(e) => onSchedulePopoverNoteChange((e.currentTarget as HTMLInputElement).value)}
+            placeholder="Optional entry note…"
+            class="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+        <div class="flex justify-end gap-1.5">
+          <button
+            type="button"
+            onclick={onCloseSchedulePopover}
+            class="px-2 py-1 text-[11px] rounded border border-slate-300 text-slate-600 hover:bg-white"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600 text-white hover:bg-blue-700"
+          >
+            Add
+          </button>
+        </div>
+      </form>
     {/if}
   {/if}
   <div

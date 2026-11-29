@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Card, Group } from "../domain/types";
+  import type { Card, Group, ScheduleDay } from "../domain/types";
   import {
     GROUP_COLORS,
     getGroupChildrenOrdered,
@@ -23,6 +23,11 @@
     editCardTitle,
     editCardNotes,
     editCardSourceUrl,
+    days,
+    tripStartDate,
+    schedulePopoverCardId,
+    schedulePopoverSectionId,
+    schedulePopoverNote,
     onEditGroupTitleChange,
     onEditGroupColorChange,
     onEditCardTitleChange,
@@ -43,6 +48,13 @@
     onOpenLightbox,
     onToggleImageFit,
     onResizeCardPointerDown,
+    onStartScheduleDrag,
+    onBadgeClick,
+    onOpenSchedulePopover,
+    onCloseSchedulePopover,
+    onSchedulePopoverSectionChange,
+    onSchedulePopoverNoteChange,
+    onSubmitSchedulePopover,
   }: {
     group: Group;
     allGroups: Group[];
@@ -58,6 +70,11 @@
     editCardTitle: string;
     editCardNotes: string;
     editCardSourceUrl: string;
+    days: ScheduleDay[];
+    tripStartDate: string | null;
+    schedulePopoverCardId: string | null;
+    schedulePopoverSectionId: string;
+    schedulePopoverNote: string;
     onEditGroupTitleChange: (value: string) => void;
     onEditGroupColorChange: (value: string) => void;
     onEditCardTitleChange: (value: string) => void;
@@ -78,6 +95,13 @@
     onOpenLightbox: (cardId: string) => void;
     onToggleImageFit: (card: Card) => void;
     onResizeCardPointerDown: (event: PointerEvent, card: Card) => void;
+    onStartScheduleDrag: (card: Card, clientX: number, clientY: number) => void;
+    onBadgeClick: (dayId: string, entryId: string | null) => void;
+    onOpenSchedulePopover: (cardId: string) => void;
+    onCloseSchedulePopover: () => void;
+    onSchedulePopoverSectionChange: (sectionId: string) => void;
+    onSchedulePopoverNoteChange: (note: string) => void;
+    onSubmitSchedulePopover: (event: SubmitEvent, cardId: string) => void;
   } = $props();
 
   let isTopLevel = $derived(group.parentGroupId === null);
@@ -235,6 +259,18 @@
             {onOpenLightbox}
             {onToggleImageFit}
             {onResizeCardPointerDown}
+            {days}
+            {tripStartDate}
+            {schedulePopoverCardId}
+            {schedulePopoverSectionId}
+            {schedulePopoverNote}
+            {onStartScheduleDrag}
+            {onBadgeClick}
+            {onOpenSchedulePopover}
+            {onCloseSchedulePopover}
+            {onSchedulePopoverSectionChange}
+            {onSchedulePopoverNoteChange}
+            {onSubmitSchedulePopover}
           />
         {:else}
           <CardNode
@@ -245,6 +281,11 @@
             editTitle={editCardTitle}
             editNotes={editCardNotes}
             editSourceUrl={editCardSourceUrl}
+            {days}
+            {tripStartDate}
+            {schedulePopoverCardId}
+            {schedulePopoverSectionId}
+            {schedulePopoverNote}
             onEditTitleChange={onEditCardTitleChange}
             onEditNotesChange={onEditCardNotesChange}
             onEditSourceUrlChange={onEditCardSourceUrlChange}
@@ -258,6 +299,13 @@
             {onOpenLightbox}
             {onToggleImageFit}
             onResizePointerDown={onResizeCardPointerDown}
+            {onStartScheduleDrag}
+            {onBadgeClick}
+            {onOpenSchedulePopover}
+            {onCloseSchedulePopover}
+            {onSchedulePopoverSectionChange}
+            {onSchedulePopoverNoteChange}
+            {onSubmitSchedulePopover}
           />
         {/if}
       {/each}

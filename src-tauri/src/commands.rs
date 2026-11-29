@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use crate::vault::{
     AttachImageBytesInput, AttachImageFileInput, Card, CreateCardFromImageBytesInput,
-    CreateCardFromImageFileInput, CreateCardInput, CreateGroupInput, CreateStandaloneEntryInput,
-    CreateTripInput, Group, MoveCardInput, MoveGroupInput, MoveScheduleEntryInput, ScheduleDay,
-    ScheduleEntry, Section, Trip, UpdateCardImageFitInput, UpdateCardInput,
-    UpdateCardPositionInput, UpdateCardSizeInput, UpdateGroupInput, UpdateGroupPositionInput,
-    UpdateGroupWrapWidthInput, UpdateScheduleEntryInput, UpdateTripCameraInput, UpdateTripInput,
-    VaultService,
+    CreateCardFromImageFileInput, CreateCardInput, CreateGroupInput, CreateLinkedEntryInput,
+    CreateStandaloneEntryInput, CreateTripInput, DeleteCardMode, Group, MoveCardInput,
+    MoveGroupInput, MoveScheduleEntryInput, ScheduleDay, ScheduleEntry, Section, Trip,
+    UpdateCardImageFitInput, UpdateCardInput, UpdateCardPositionInput, UpdateCardSizeInput,
+    UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput,
+    UpdateScheduleEntryInput, UpdateTripCameraInput, UpdateTripInput, VaultService,
 };
 
 #[tauri::command]
@@ -114,6 +114,14 @@ pub fn create_standalone_entry(
 }
 
 #[tauri::command]
+pub fn create_linked_entry(
+    vault: State<'_, VaultService>,
+    input: CreateLinkedEntryInput,
+) -> Result<ScheduleEntry, String> {
+    vault.create_linked_entry(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn update_schedule_entry(
     vault: State<'_, VaultService>,
     input: UpdateScheduleEntryInput,
@@ -179,8 +187,12 @@ pub fn update_card_position(
 }
 
 #[tauri::command]
-pub fn delete_card(vault: State<'_, VaultService>, card_id: String) -> Result<(), String> {
-    vault.delete_card(&card_id).map_err(|e| e.to_string())
+pub fn delete_card(
+    vault: State<'_, VaultService>,
+    card_id: String,
+    mode: Option<DeleteCardMode>,
+) -> Result<(), String> {
+    vault.delete_card(&card_id, mode).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

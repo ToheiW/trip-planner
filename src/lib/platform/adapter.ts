@@ -7,8 +7,10 @@ import type {
   CreateCardFromImageFileInput,
   CreateCardInput,
   CreateGroupInput,
+  CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  DeleteCardMode,
   Group,
   MoveCardInput,
   MoveGroupInput,
@@ -42,6 +44,7 @@ export interface PlatformAdapter {
   reorderSections(dayId: string, sectionIds: string[]): Promise<void>;
   deleteSection(sectionId: string): Promise<void>;
   createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<ScheduleEntry>;
+  createLinkedEntry(input: CreateLinkedEntryInput): Promise<ScheduleEntry>;
   updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<ScheduleEntry>;
   deleteScheduleEntry(entryId: string): Promise<void>;
   moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void>;
@@ -50,7 +53,7 @@ export interface PlatformAdapter {
   createCard(input: CreateCardInput): Promise<Card>;
   updateCard(input: UpdateCardInput): Promise<Card>;
   updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
-  deleteCard(cardId: string): Promise<void>;
+  deleteCard(cardId: string, mode?: DeleteCardMode): Promise<void>;
   createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card>;
   createCardFromImageFile(input: CreateCardFromImageFileInput): Promise<Card>;
   attachImageBytesToCard(input: AttachImageBytesInput): Promise<Card>;

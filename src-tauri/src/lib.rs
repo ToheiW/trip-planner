@@ -21,6 +21,7 @@ pub fn run() {
             commands::reorder_sections,
             commands::delete_section,
             commands::create_standalone_entry,
+            commands::create_linked_entry,
             commands::update_schedule_entry,
             commands::delete_schedule_entry,
             commands::move_schedule_entry,

@@ -16,6 +16,12 @@
     trip,
     days,
     activeDayId,
+    highlightedEntryId = null,
+    isScheduleDragging = false,
+    scheduleDropSectionId = null,
+    onScheduleDragHoverDay,
+    onScheduleDragHoverSection,
+    onScheduleDragDropSection,
     onSelectDay,
     onClose,
     onReorderDays,
@@ -31,6 +37,12 @@
     trip: Trip;
     days: ScheduleDay[];
     activeDayId: string | null;
+    highlightedEntryId?: string | null;
+    isScheduleDragging?: boolean;
+    scheduleDropSectionId?: string | null;
+    onScheduleDragHoverDay?: (dayId: string) => void;
+    onScheduleDragHoverSection?: (sectionId: string | null) => void;
+    onScheduleDragDropSection?: (sectionId: string) => Promise<void>;
     onSelectDay: (dayId: string) => void;
     onClose: () => void;
     onReorderDays: (tripId: string, dayIds: string[]) => Promise<void>;
@@ -60,6 +72,7 @@
   let newEntryNotes = $state("");
 
   let editingEntryId = $state<string | null>(null);
+  let editingEntryIsLinked = $state(false);
   let editEntryTitle = $state("");
   let editEntryNotes = $state("");
 
@@ -139,8 +152,20 @@
     }
   }
 
+  function getEntryDisplayTitle(entry: ScheduleEntry): string {
+    if (entry.cardId) {
+      return (
+        entry.linkedCard?.title ??
+        entry.linkedCard?.sourceUrl ??
+        "Untitled Card"
+      );
+    }
+    return entry.title ?? "";
+  }
+
   function startEditEntry(entry: ScheduleEntry) {
     editingEntryId = entry.id;
+    editingEntryIsLinked = entry.cardId !== null;
     editEntryTitle = entry.title ?? "";
     editEntryNotes = entry.notes ?? "";
     sectionError = null;
@@ -151,7 +176,7 @@
     try {
       await onUpdateScheduleEntry({
         id: entryId,
-        title: editEntryTitle,
+        title: editingEntryIsLinked ? null : editEntryTitle,
         notes: editEntryNotes.trim() || null,
       });
       editingEntryId = null;
@@ -302,6 +327,10 @@
         type="button"
         role="tab"
         aria-selected={isSelected}
+        data-schedule-day-id={day.id}
+        onpointerenter={() => {
+          if (isScheduleDragging) onScheduleDragHoverDay?.(day.id);
+        }}
         draggable="true"
         ondragstart={(e) => handleDayDragStart(e, day.id)}
         ondragend={handleDragEnd}
@@ -342,6 +371,18 @@
       {#each activeDay.sections as section, secIdx (section.id)}
         <section
           aria-label={section.name}
+          data-schedule-section-id={section.id}
+          onpointerenter={() => {
+            if (isScheduleDragging) onScheduleDragHoverSection?.(section.id);
+          }}
+          onpointerleave={() => {
+            if (isScheduleDragging && scheduleDropSectionId === section.id) {
+              onScheduleDragHoverSection?.(null);
+            }
+          }}
+          onpointerup={() => {
+            if (isScheduleDragging) void onScheduleDragDropSection?.(section.id);
+          }}
           ondragover={(e) => {
             e.preventDefault();
             dropTargetId = section.id;
@@ -350,8 +391,8 @@
             if (dropTargetId === section.id) dropTargetId = null;
           }}
           ondrop={(e) => void handleDropOnSection(e, section)}
-          class="rounded-xl border p-3 space-y-2 transition {dropTargetId === section.id
-            ? 'border-blue-400 bg-blue-50/50'
+          class="rounded-xl border p-3 space-y-2 transition {dropTargetId === section.id || scheduleDropSectionId === section.id
+            ? 'border-blue-400 bg-blue-50/50 ring-2 ring-blue-300/50'
             : 'border-slate-200 bg-slate-50/60'}"
         >
           <div class="flex items-center justify-between gap-2">
@@ -434,8 +475,11 @@
           {:else}
             <ul class="space-y-1.5">
               {#each section.entries as entry, entryIdx (entry.id)}
+                {@const displayTitle = getEntryDisplayTitle(entry)}
+                {@const isHighlighted = highlightedEntryId === entry.id}
                 <li
-                  aria-label={entry.title ?? "Schedule entry"}
+                  aria-label={displayTitle || "Schedule entry"}
+                  data-highlighted={isHighlighted ? "true" : undefined}
                   draggable="true"
                   ondragstart={(e) => handleEntryDragStart(e, entry.id)}
                   ondragend={handleDragEnd}
@@ -444,7 +488,9 @@
                     e.stopPropagation();
                   }}
                   ondrop={(e) => void handleDropOnEntry(e, section.id, entryIdx)}
-                  class="rounded-lg bg-white border border-slate-200 px-2.5 py-2 shadow-2xs cursor-grab active:cursor-grabbing"
+                  class="rounded-lg border px-2.5 py-2 shadow-2xs cursor-grab active:cursor-grabbing transition {isHighlighted
+                    ? 'border-blue-500 bg-blue-50/50 ring-2 ring-blue-400'
+                    : 'bg-white border-slate-200'}"
                 >
                   {#if editingEntryId === entry.id}
                     <form
@@ -454,17 +500,19 @@
                       }}
                       class="space-y-1.5"
                     >
-                      <input
-                        type="text"
-                        aria-label="Edit entry title"
-                        bind:value={editEntryTitle}
-                        class="w-full px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
+                      {#if !editingEntryIsLinked}
+                        <input
+                          type="text"
+                          aria-label="Edit entry title"
+                          bind:value={editEntryTitle}
+                          class="w-full px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      {/if}
                       <input
                         type="text"
                         aria-label="Edit entry notes"
                         bind:value={editEntryNotes}
-                        placeholder="Optional notes…"
+                        placeholder={editingEntryIsLinked ? "Per-entry note…" : "Optional notes…"}
                         class="w-full px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
                       <div class="flex justify-end gap-1.5">
@@ -486,16 +534,19 @@
                   {:else}
                     <div class="flex items-start justify-between gap-2">
                       <div class="min-w-0">
-                        <div class="text-xs font-medium text-slate-800">{entry.title}</div>
+                        <div class="text-xs font-medium text-slate-800">{displayTitle}</div>
+                        {#if entry.linkedCard?.notes}
+                          <p class="text-[11px] text-slate-500 mt-0.5">{entry.linkedCard.notes}</p>
+                        {/if}
                         {#if entry.notes}
-                          <p class="text-[11px] text-slate-500 mt-0.5">{entry.notes}</p>
+                          <p class="text-[11px] text-blue-700 mt-0.5">{entry.notes}</p>
                         {/if}
                       </div>
 
                       <div class="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          aria-label={`Edit entry ${entry.title ?? ""}`}
+                          aria-label={`Edit entry ${displayTitle}`}
                           onclick={() => startEditEntry(entry)}
                           class="px-1.5 py-0.5 text-[11px] rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
                         >
@@ -503,7 +554,7 @@
                         </button>
                         <button
                           type="button"
-                          aria-label={`Delete entry ${entry.title ?? ""}`}
+                          aria-label={`Delete entry ${displayTitle}`}
                           onclick={() => void onDeleteScheduleEntry(entry.id)}
                           class="px-1.5 py-0.5 text-[11px] rounded border border-red-200 text-red-600 hover:bg-red-50"
                         >
@@ -514,7 +565,7 @@
 
                     <div class="mt-1.5 flex items-center justify-end">
                       <select
-                        aria-label={`Move entry ${entry.title ?? ""} to`}
+                        aria-label={`Move entry ${displayTitle} to`}
                         value=""
                         onchange={(e) => {
                           const target = e.currentTarget.value;
