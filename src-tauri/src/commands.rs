@@ -1,11 +1,16 @@
+use std::fs;
 use std::process::Command;
 
+use serde::Serialize;
 use tauri::State;
+use uuid::Uuid;
 
 use crate::vault::{
-    Card, CreateCardInput, CreateLinkedEntryInput, CreateStandaloneEntryInput, CreateTripInput,
-    DeleteCardMode, MoveScheduleEntryInput, ScheduleDay, ScheduleEntry, Section, Trip,
-    UpdateCardInput, UpdateCardPositionInput, UpdateScheduleEntryInput, UpdateTripCameraInput,
+    AttachImageBytesInput, AttachImageFileInput, Card, CreateCardFromImageBytesInput,
+    CreateCardFromImageFileInput, CreateCardInput, CreateLinkedEntryInput,
+    CreateStandaloneEntryInput, CreateTripInput, DeleteCardMode, MoveScheduleEntryInput,
+    ScheduleDay, ScheduleEntry, Section, Trip, UpdateCardImageFitInput, UpdateCardInput,
+    UpdateCardPositionInput, UpdateCardSizeInput, UpdateScheduleEntryInput, UpdateTripCameraInput,
     UpdateTripInput, VaultService,
 };
 
@@ -47,6 +52,17 @@ pub fn get_trip_schedule_days(
 ) -> Result<Vec<ScheduleDay>, String> {
     vault
         .get_trip_schedule_days(&trip_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reorder_days(
+    vault: State<'_, VaultService>,
+    trip_id: String,
+    day_ids: Vec<String>,
+) -> Result<(), String> {
+    vault
+        .reorder_days(&trip_id, &day_ids)
         .map_err(|e| e.to_string())
 }
 
@@ -176,6 +192,158 @@ pub fn delete_card(
     mode: Option<DeleteCardMode>,
 ) -> Result<(), String> {
     vault.delete_card(&card_id, mode).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_card_from_image_bytes(
+    vault: State<'_, VaultService>,
+    input: CreateCardFromImageBytesInput,
+) -> Result<Card, String> {
+    vault
+        .create_card_from_image_bytes(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_card_from_image_file(
+    vault: State<'_, VaultService>,
+    input: CreateCardFromImageFileInput,
+) -> Result<Card, String> {
+    vault
+        .create_card_from_image_file(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn attach_image_bytes_to_card(
+    vault: State<'_, VaultService>,
+    input: AttachImageBytesInput,
+) -> Result<Card, String> {
+    vault
+        .attach_image_bytes_to_card(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn attach_image_file_to_card(
+    vault: State<'_, VaultService>,
+    input: AttachImageFileInput,
+) -> Result<Card, String> {
+    vault
+        .attach_image_file_to_card(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_card_image_fit(
+    vault: State<'_, VaultService>,
+    input: UpdateCardImageFitInput,
+) -> Result<Card, String> {
+    vault.update_card_image_fit(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_card_size(
+    vault: State<'_, VaultService>,
+    input: UpdateCardSizeInput,
+) -> Result<Card, String> {
+    vault.update_card_size(input).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardImage {
+    pub bytes: Vec<u8>,
+    pub extension: String,
+}
+
+#[tauri::command]
+pub fn read_clipboard_image() -> Result<Option<ClipboardImage>, String> {
+    let temp_path = std::env::temp_dir().join(format!("tp-clip-{}.png", Uuid::new_v4()));
+    let path_str = temp_path.to_string_lossy().replace('"', "\\\"");
+    let script = format!(
+        "try\n\
+            set imgData to the clipboard as «class PNGf»\n\
+            set f to open for access POSIX file \"{path_str}\" with write permission\n\
+            set eof of f to 0\n\
+            write imgData to f\n\
+            close access f\n\
+            return \"ok\"\n\
+        on error\n\
+            try\n\
+                close access POSIX file \"{path_str}\"\n\
+            end try\n\
+            return \"none\"\n\
+        end try"
+    );
+
+    let output = Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .map_err(|e| format!("Failed to read clipboard image: {e}"))?;
+
+    if !output.status.success() {
+        let _ = fs::remove_file(&temp_path);
+        return Ok(None);
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if stdout.trim() != "ok" || !temp_path.exists() {
+        let _ = fs::remove_file(&temp_path);
+        return Ok(None);
+    }
+
+    let bytes = fs::read(&temp_path).map_err(|e| format!("Failed to read temp image: {e}"))?;
+    let _ = fs::remove_file(&temp_path);
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(ClipboardImage {
+        bytes,
+        extension: "png".to_string(),
+    }))
+}
+
+#[tauri::command]
+pub fn pick_image_files(multiple: bool) -> Result<Vec<String>, String> {
+    let script = if multiple {
+        "try\n\
+            set chosen to choose file of type {\"public.image\"} with multiple selections allowed\n\
+            set out to \"\"\n\
+            repeat with f in chosen\n\
+                set out to out & POSIX path of f & linefeed\n\
+            end repeat\n\
+            return out\n\
+        on error number -128\n\
+            return \"\"\n\
+        end try"
+    } else {
+        "try\n\
+            set chosen to choose file of type {\"public.image\"}\n\
+            return POSIX path of chosen\n\
+        on error number -128\n\
+            return \"\"\n\
+        end try"
+    };
+
+    let output = Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .map_err(|e| format!("Failed to open file picker: {e}"))?;
+
+    if !output.status.success() {
+        return Ok(Vec::new());
+    }
+
+    let paths = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    Ok(paths)
 }
 
 #[tauri::command]

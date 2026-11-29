@@ -68,11 +68,28 @@
     moved: boolean;
   } | null>(null);
 
+  let resizeState = $state<{
+    cardId: string;
+    startClientX: number;
+    startClientY: number;
+    origWidth: number;
+    origImageHeight: number;
+    moved: boolean;
+  } | null>(null);
+
+  let lightboxCardId = $state<string | null>(null);
+  let lightboxCard = $derived(cards.find((c) => c.id === lightboxCardId) ?? null);
+  let suppressNextImageClick = false;
+
   let cameraSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingCameraTripId: string | null = null;
 
   const MIN_ZOOM = 0.2;
   const MAX_ZOOM = 3.0;
+  const MIN_CARD_WIDTH = 180;
+  const MAX_CARD_WIDTH = 640;
+  const MIN_CARD_IMAGE_HEIGHT = 100;
+  const MAX_CARD_IMAGE_HEIGHT = 600;
 
   $effect(() => {
     const currentTripId = trip.id;
@@ -186,7 +203,7 @@
       minX = Math.min(minX, c.posX);
       minY = Math.min(minY, c.posY);
       maxX = Math.max(maxX, c.posX + c.width);
-      maxY = Math.max(maxY, c.posY + 140);
+      maxY = Math.max(maxY, c.posY + (c.imagePath ? c.imageHeight + 80 : 140));
     }
 
     const { width: vw, height: vh } = getViewportSize();
@@ -316,9 +333,48 @@
 
   async function handlePasteFromClipboard() {
     try {
+      const clipImg = await adapter.readClipboardImage();
+      if (clipImg) {
+        if (selectedCardId) {
+          const updated = await adapter.attachImageBytesToCard({
+            cardId: selectedCardId,
+            bytes: clipImg.bytes,
+            extension: clipImg.extension,
+          });
+          cards = cards.map((c) => (c.id === updated.id ? updated : c));
+          return;
+        }
+        const center = getViewportCenterWorld();
+        const offset = (cards.length % 5) * 20;
+        const created = await adapter.createCardFromImageBytes({
+          tripId: trip.id,
+          bytes: clipImg.bytes,
+          extension: clipImg.extension,
+          posX: center.x + offset,
+          posY: center.y + offset,
+        });
+        cards = [...cards, created];
+        selectedCardId = created.id;
+        return;
+      }
+
       const raw = await adapter.readClipboardText();
       const parsed = parseClipboardContent(raw);
       if (!parsed) return;
+
+      if (parsed.kind === "url" && selectedCardId) {
+        const selected = cards.find((c) => c.id === selectedCardId);
+        if (selected) {
+          const updated = await adapter.updateCard({
+            id: selected.id,
+            title: selected.title ?? parsed.defaultTitle,
+            notes: selected.notes,
+            sourceUrl: parsed.url,
+          });
+          cards = cards.map((c) => (c.id === updated.id ? updated : c));
+          return;
+        }
+      }
 
       const center = getViewportCenterWorld();
       const offset = (cards.length % 5) * 20;
@@ -343,6 +399,115 @@
       );
       cards = [...cards, created];
       selectedCardId = created.id;
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const IMAGE_EXTENSIONS = new Set([
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "heic",
+    "heif",
+    "bmp",
+    "tiff",
+    "tif",
+    "avif",
+    "svg",
+  ]);
+
+  function isSupportedImagePath(filePath: string): boolean {
+    const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
+    return IMAGE_EXTENSIONS.has(ext);
+  }
+
+  function clientToWorld(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = viewportEl?.getBoundingClientRect();
+    const vx = rect ? clientX - rect.left : clientX;
+    const vy = rect ? clientY - rect.top : clientY;
+    return {
+      x: Math.round((vx - panX) / zoom),
+      y: Math.round((vy - panY) / zoom),
+    };
+  }
+
+  async function importImageFilesAt(paths: string[], baseWorld: { x: number; y: number }) {
+    const imagePaths = paths.filter(isSupportedImagePath);
+    if (imagePaths.length === 0) return;
+    try {
+      const createdCards: Card[] = [];
+      for (let i = 0; i < imagePaths.length; i++) {
+        const offset = i * 24;
+        const created = await adapter.createCardFromImageFile({
+          tripId: trip.id,
+          filePath: imagePaths[i],
+          posX: baseWorld.x + offset,
+          posY: baseWorld.y + offset,
+        });
+        createdCards.push(created);
+      }
+      cards = [...cards, ...createdCards];
+      selectedCardId = createdCards[createdCards.length - 1].id;
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleImportImagesFromToolbar() {
+    try {
+      const paths = await adapter.pickImageFiles({ multiple: true });
+      if (paths.length === 0) return;
+      const center = getViewportCenterWorld();
+      await importImageFilesAt(paths, center);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handlePickImageForCard(cardId: string) {
+    try {
+      const paths = await adapter.pickImageFiles({ multiple: false });
+      if (paths.length === 0) return;
+      const updated = await adapter.attachImageFileToCard({
+        cardId,
+        filePath: paths[0],
+      });
+      cards = cards.map((c) => (c.id === updated.id ? updated : c));
+      await onScheduleChanged?.();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleViewportDrop(event: DragEvent) {
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
+    const baseWorld = clientToWorld(event.clientX, event.clientY);
+    try {
+      const createdCards: Card[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+        if (!IMAGE_EXTENSIONS.has(ext) && !file.type.startsWith("image/")) continue;
+        const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+        const offset = i * 24;
+        const created = await adapter.createCardFromImageBytes({
+          tripId: trip.id,
+          bytes,
+          extension: ext || "png",
+          posX: baseWorld.x + offset,
+          posY: baseWorld.y + offset,
+        });
+        createdCards.push(created);
+      }
+      if (createdCards.length > 0) {
+        cards = [...cards, ...createdCards];
+        selectedCardId = createdCards[createdCards.length - 1].id;
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -420,6 +585,7 @@
 
     event.stopPropagation();
     selectedCardId = card.id;
+    suppressNextImageClick = false;
     dragState = {
       cardId: card.id,
       startClientX: event.clientX,
@@ -430,8 +596,40 @@
     };
   }
 
+  function handleResizePointerDown(event: PointerEvent, card: Card) {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    selectedCardId = card.id;
+    resizeState = {
+      cardId: card.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origWidth: card.width,
+      origImageHeight: card.imageHeight,
+      moved: false,
+    };
+  }
+
+  async function toggleCardImageFit(card: Card) {
+    try {
+      const nextFit = card.imageFit === "fill" ? "fit" : "fill";
+      const updated = await adapter.updateCardImageFit({
+        id: card.id,
+        imageFit: nextFit,
+      });
+      cards = cards.map((c) => (c.id === updated.id ? updated : c));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   onMount(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && lightboxCardId) {
+        event.preventDefault();
+        lightboxCardId = null;
+        return;
+      }
       if (
         isEditableTarget(document.activeElement) ||
         isEditableTarget(event.target)
@@ -450,6 +648,26 @@
     };
 
     const handlePointerMove = (event: PointerEvent) => {
+      if (resizeState) {
+        const dx = (event.clientX - resizeState.startClientX) / zoom;
+        const dy = (event.clientY - resizeState.startClientY) / zoom;
+        if (!resizeState.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        resizeState.moved = true;
+        const nextWidth = Math.min(
+          MAX_CARD_WIDTH,
+          Math.max(MIN_CARD_WIDTH, Math.round(resizeState.origWidth + dx))
+        );
+        const nextImageHeight = Math.min(
+          MAX_CARD_IMAGE_HEIGHT,
+          Math.max(MIN_CARD_IMAGE_HEIGHT, Math.round(resizeState.origImageHeight + dy))
+        );
+        cards = cards.map((c) =>
+          c.id === resizeState!.cardId
+            ? { ...c, width: nextWidth, imageHeight: nextImageHeight }
+            : c
+        );
+        return;
+      }
       if (panDragState) {
         const dx = event.clientX - panDragState.startClientX;
         const dy = event.clientY - panDragState.startClientY;
@@ -473,6 +691,25 @@
     };
 
     const handlePointerUp = () => {
+      if (resizeState) {
+        const finishedResize = resizeState;
+        resizeState = null;
+        if (finishedResize.moved) {
+          const resizedCard = cards.find((c) => c.id === finishedResize.cardId);
+          if (resizedCard) {
+            void adapter
+              .updateCardSize({
+                id: resizedCard.id,
+                width: resizedCard.width,
+                imageHeight: resizedCard.imageHeight,
+              })
+              .catch((err) => {
+                onError(err instanceof Error ? err.message : String(err));
+              });
+          }
+        }
+        return;
+      }
       if (panDragState) {
         const finishedPan = panDragState;
         panDragState = null;
@@ -485,6 +722,7 @@
       const finished = dragState;
       dragState = null;
       if (finished.moved) {
+        suppressNextImageClick = true;
         const movedCard = cards.find((c) => c.id === finished.cardId);
         if (movedCard) {
           void adapter
@@ -503,10 +741,15 @@
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
+    const unlistenDrop = adapter.onNativeFileDrop?.((paths, position) => {
+      const world = clientToWorld(position.x, position.y);
+      void importImageFilesAt(paths, world);
+    });
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
+      unlistenDrop?.();
     };
   });
 </script>
@@ -524,6 +767,13 @@
         class="px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition"
       >
         + Add Card
+      </button>
+      <button
+        type="button"
+        onclick={handleImportImagesFromToolbar}
+        class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 transition"
+      >
+        Import Images
       </button>
     </div>
 
@@ -581,6 +831,8 @@
     aria-label="Canvas"
     onwheel={handleViewportWheel}
     onpointerdown={handleViewportPointerDown}
+    ondragover={(e) => e.preventDefault()}
+    ondrop={handleViewportDrop}
     class="flex-1 relative overflow-hidden bg-slate-50 select-none"
     style="background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: {20 * zoom}px {20 * zoom}px; background-position: {panX}px {panY}px;"
   >
@@ -637,23 +889,70 @@
                   class="w-full px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
-              <div class="flex justify-end gap-1.5 pt-1">
+              <div class="flex items-center justify-between gap-1.5 pt-1">
                 <button
                   type="button"
-                  onclick={cancelEditingCard}
-                  class="px-2 py-1 text-[11px] rounded border border-slate-300 text-slate-600 hover:bg-slate-50"
+                  onclick={() => handlePickImageForCard(card.id)}
+                  class="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
                 >
-                  Cancel
+                  {card.imagePath ? "Replace Image" : "Attach Image"}
                 </button>
-                <button
-                  type="submit"
-                  class="px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600 text-white hover:bg-blue-700"
-                >
-                  Save
-                </button>
+                <div class="flex gap-1.5">
+                  <button
+                    type="button"
+                    onclick={cancelEditingCard}
+                    class="px-2 py-1 text-[11px] rounded border border-slate-300 text-slate-600 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    class="px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600 text-white hover:bg-blue-700"
+                  >
+                    Save
+                  </button>
+                </div>
               </div>
             </form>
           {:else}
+            {#if card.imagePath}
+              <div
+                class="relative mb-2 rounded-lg overflow-hidden bg-slate-100 group"
+                style="height: {card.imageHeight}px;"
+              >
+                <button
+                  type="button"
+                  aria-label="Open image lightbox"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    if (suppressNextImageClick) {
+                      suppressNextImageClick = false;
+                      return;
+                    }
+                    lightboxCardId = card.id;
+                  }}
+                  class="block w-full h-full p-0 border-0 bg-transparent cursor-zoom-in"
+                >
+                  <img
+                    src={adapter.resolveImageSrc(card.imagePath)}
+                    alt={card.title ?? "Trip inspiration"}
+                    class="w-full h-full {card.imageFit === 'fit' ? 'object-contain' : 'object-cover'}"
+                    draggable="false"
+                  />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Toggle image fit"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    void toggleCardImageFit(card);
+                  }}
+                  class="absolute top-1.5 right-1.5 px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-900/70 text-white hover:bg-slate-900 transition"
+                >
+                  {card.imageFit === "fit" ? "Fit" : "Fill"}
+                </button>
+              </div>
+            {/if}
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
                 {#if card.title}
@@ -706,7 +1005,7 @@
                 {formatDisplayUrl(card.sourceUrl)}
               </button>
             {/if}
-            {#if !card.title && !card.notes && !card.sourceUrl}
+            {#if !card.imagePath && !card.title && !card.notes && !card.sourceUrl}
               <p class="text-xs italic text-slate-400 mt-1">Empty Card — double-click to edit</p>
             {/if}
 
@@ -797,10 +1096,55 @@
               </form>
             {/if}
           {/if}
+          <div
+            data-testid="card-resize-handle"
+            role="separator"
+            aria-label="Resize card"
+            onpointerdown={(e) => handleResizePointerDown(e, card)}
+            class="absolute bottom-1 right-1 w-3.5 h-3.5 cursor-nwse-resize rounded-sm flex items-end justify-end p-0.5 text-slate-300 hover:text-blue-500 transition"
+            title="Drag to resize"
+          >
+            <svg viewBox="0 0 10 10" class="w-2.5 h-2.5 fill-current">
+              <path d="M9 1v8H1L9 1z" />
+            </svg>
+          </div>
         </article>
       {/each}
     </div>
   </section>
+
+  {#if lightboxCard && lightboxCard.imagePath}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Image Lightbox"
+      tabindex="-1"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) lightboxCardId = null;
+      }}
+      class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-6"
+    >
+      <div class="relative max-w-[90vw] max-h-[90vh] flex flex-col items-center">
+        <button
+          type="button"
+          aria-label="Close lightbox"
+          onclick={() => (lightboxCardId = null)}
+          class="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white text-slate-800 shadow-lg flex items-center justify-center text-sm font-bold hover:bg-slate-100 transition"
+        >
+          ✕
+        </button>
+        <img
+          src={adapter.resolveImageSrc(lightboxCard.imagePath)}
+          alt={lightboxCard.title ?? "Trip inspiration"}
+          class="max-w-[90vw] max-h-[85vh] object-contain rounded-lg shadow-2xl"
+        />
+        {#if lightboxCard.title}
+          <p class="mt-3 text-sm font-medium text-white/90">{lightboxCard.title}</p>
+        {/if}
+      </div>
+    </div>
+  {/if}
 </div>
 
 {#if pendingDeleteCard}

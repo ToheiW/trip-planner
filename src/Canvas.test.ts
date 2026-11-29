@@ -111,7 +111,7 @@ describe("Canvas and Text/Link Cards", () => {
 
   it("opens inline editing on double-click or Edit button, saves Card fields, and opens source URL", async () => {
     const adapter = new InMemoryPlatformAdapter({
-      initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", cameraInitialized: true })],
       initialCards: [
         makeCard({
           id: "c1",
@@ -284,7 +284,158 @@ describe("Canvas and Text/Link Cards", () => {
     await waitFor(() => {
       expect(screen.getByText("Alpha")).toBeInTheDocument();
     });
+    expect(screen.getByTestId("zoom-indicator")).toBeInTheDocument();
     expect(screen.getByTestId("zoom-indicator").textContent).toBe(savedT1Zoom);
     expect(screen.getByTestId("canvas-world").style.transform).toBe(savedT1Transform);
+  });
+
+  it("pastes clipboard image onto empty Canvas vs. attaches image or URL onto selected Card", async () => {
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
+      clipboardImage: { bytes: [137, 80, 78, 71], extension: "png" },
+    });
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByTestId("canvas-viewport")).toBeInTheDocument();
+    });
+
+    // Cmd+V on empty Canvas with clipboard image spawns normalized image Card
+    await fireEvent.keyDown(window, { key: "v", metaKey: true });
+
+    await waitFor(async () => {
+      const cards = await adapter.listCards("t1");
+      expect(cards).toHaveLength(1);
+      expect(cards[0].imagePath).toMatch(/^assets\/t1\/.+\.png$/);
+      expect(cards[0].width).toBe(240);
+      expect(cards[0].imageHeight).toBe(160);
+      expect(cards[0].imageFit).toBe("fill");
+    });
+
+    const firstImgPath = (await adapter.listCards("t1"))[0].imagePath!;
+    expect(adapter.storedAssets.has(firstImgPath)).toBe(true);
+
+    // Newly spawned Card is selected -> Cmd+V with URL attaches sourceUrl to selected Card
+    adapter.setClipboardImage(null);
+    adapter.setClipboardText("https://www.instagram.com/p/siquijor123");
+    await fireEvent.keyDown(window, { key: "v", metaKey: true });
+
+    await waitFor(async () => {
+      const cards = await adapter.listCards("t1");
+      expect(cards).toHaveLength(1);
+      expect(cards[0].sourceUrl).toBe("https://www.instagram.com/p/siquijor123");
+    });
+
+    // Cmd+V with new clipboard image while Card is selected replaces image and cleans up old asset
+    adapter.setClipboardImage({ bytes: [1, 2, 3], extension: "jpg" });
+    await fireEvent.keyDown(window, { key: "v", metaKey: true });
+
+    await waitFor(async () => {
+      const cards = await adapter.listCards("t1");
+      expect(cards).toHaveLength(1);
+      expect(cards[0].imagePath).not.toBe(firstImgPath);
+      expect(cards[0].imagePath).toMatch(/\.jpg$/);
+      expect(adapter.storedAssets.has(firstImgPath)).toBe(false);
+    });
+  });
+
+  it("imports images via toolbar file picker and Card editor file picker", async () => {
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor" })],
+      pickedImageFiles: ["/Users/traveler/Downloads/lagoon.png", "/Users/traveler/Downloads/cafe.jpg"],
+    });
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Import Images/i })).toBeInTheDocument();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Import Images/i }));
+
+    await waitFor(async () => {
+      const cards = await adapter.listCards("t1");
+      expect(cards).toHaveLength(2);
+      expect(cards[0].imagePath).toMatch(/\.png$/);
+      expect(cards[1].imagePath).toMatch(/\.jpg$/);
+    });
+
+    // Open editor on first Card and replace its image via editor file picker
+    adapter.setPickedImageFiles(["/Users/traveler/Downloads/updated.webp"]);
+    const editButtons = screen.getAllByRole("button", { name: /Edit card/i });
+    await fireEvent.click(editButtons[0]);
+
+    const replaceBtn = screen.getByRole("button", { name: /Replace Image/i });
+    await fireEvent.click(replaceBtn);
+
+    await waitFor(async () => {
+      const cards = await adapter.listCards("t1");
+      expect(cards[0].imagePath).toMatch(/\.webp$/);
+    });
+  });
+
+  it("toggles Fill/Fit on image Cards, opens/closes Lightbox, and persists manual corner resize", async () => {
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", cameraInitialized: true })],
+      initialCards: [
+        makeCard({
+          id: "img-1",
+          tripId: "t1",
+          title: "Cambugahay Falls",
+          imagePath: "assets/t1/falls.png",
+          imageFit: "fill",
+          width: 240,
+          imageHeight: 160,
+        }),
+      ],
+    });
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByAltText("Cambugahay Falls")).toBeInTheDocument();
+    });
+
+    const img = screen.getByAltText("Cambugahay Falls");
+    expect(img.className).toContain("object-cover");
+
+    // Toggle Fill -> Fit
+    const fitToggle = screen.getByRole("button", { name: /Toggle image fit/i });
+    expect(fitToggle).toHaveTextContent("Fill");
+    await fireEvent.click(fitToggle);
+
+    await waitFor(async () => {
+      expect(fitToggle).toHaveTextContent("Fit");
+      expect(img.className).toContain("object-contain");
+      const cards = await adapter.listCards("t1");
+      expect(cards[0].imageFit).toBe("fit");
+    });
+
+    // Click image to open Lightbox, dismiss with Escape
+    await fireEvent.click(img);
+    expect(screen.getByRole("dialog", { name: /Image Lightbox/i })).toBeInTheDocument();
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Image Lightbox/i })).not.toBeInTheDocument();
+    });
+
+    // Re-open Lightbox and dismiss by clicking outside (backdrop)
+    await fireEvent.click(img);
+    const lightbox = screen.getByRole("dialog", { name: /Image Lightbox/i });
+    await fireEvent.click(lightbox);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Image Lightbox/i })).not.toBeInTheDocument();
+    });
+
+    // Manual corner resize handle
+    const handle = screen.getByTestId("card-resize-handle");
+    await fireEvent.pointerDown(handle, { button: 0, clientX: 240, clientY: 160 });
+    await fireEvent.pointerMove(window, { clientX: 340, clientY: 220 });
+    await fireEvent.pointerUp(window);
+
+    await waitFor(async () => {
+      const cards = await adapter.listCards("t1");
+      expect(cards[0].width).toBe(340);
+      expect(cards[0].imageHeight).toBe(220);
+    });
   });
 });

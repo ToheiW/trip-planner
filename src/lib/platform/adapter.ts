@@ -1,5 +1,10 @@
 import type {
+  AttachImageBytesInput,
+  AttachImageFileInput,
   Card,
+  ClipboardImage,
+  CreateCardFromImageBytesInput,
+  CreateCardFromImageFileInput,
   CreateCardInput,
   CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
@@ -10,8 +15,10 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
+  UpdateCardSizeInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
@@ -24,6 +31,7 @@ export interface PlatformAdapter {
   updateTrip(input: UpdateTripInput): Promise<Trip>;
   deleteTrip(tripId: string): Promise<void>;
   getTripScheduleDays(tripId: string): Promise<ScheduleDay[]>;
+  reorderDays(tripId: string, dayIds: string[]): Promise<void>;
   createSection(dayId: string, name: string): Promise<Section>;
   renameSection(sectionId: string, name: string): Promise<Section>;
   reorderSections(dayId: string, sectionIds: string[]): Promise<void>;
@@ -39,6 +47,18 @@ export interface PlatformAdapter {
   updateCard(input: UpdateCardInput): Promise<Card>;
   updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
   deleteCard(cardId: string, mode?: DeleteCardMode): Promise<void>;
+  createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card>;
+  createCardFromImageFile(input: CreateCardFromImageFileInput): Promise<Card>;
+  attachImageBytesToCard(input: AttachImageBytesInput): Promise<Card>;
+  attachImageFileToCard(input: AttachImageFileInput): Promise<Card>;
+  updateCardImageFit(input: UpdateCardImageFitInput): Promise<Card>;
+  updateCardSize(input: UpdateCardSizeInput): Promise<Card>;
   openExternalUrl(url: string): Promise<void>;
   readClipboardText(): Promise<string | null>;
+  readClipboardImage(): Promise<ClipboardImage | null>;
+  pickImageFiles(options?: { multiple?: boolean }): Promise<string[]>;
+  resolveImageSrc(imagePath: string): string;
+  onNativeFileDrop?(
+    handler: (paths: string[], position: { x: number; y: number }) => void
+  ): () => void;
 }

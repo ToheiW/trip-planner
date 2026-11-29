@@ -24,6 +24,7 @@
     onScheduleDragDropSection,
     onSelectDay,
     onClose,
+    onReorderDays,
     onCreateSection,
     onRenameSection,
     onReorderSections,
@@ -44,6 +45,7 @@
     onScheduleDragDropSection?: (sectionId: string) => Promise<void>;
     onSelectDay: (dayId: string) => void;
     onClose: () => void;
+    onReorderDays: (tripId: string, dayIds: string[]) => Promise<void>;
     onCreateSection: (dayId: string, name: string) => Promise<void>;
     onRenameSection: (sectionId: string, name: string) => Promise<void>;
     onReorderSections: (dayId: string, sectionIds: string[]) => Promise<void>;
@@ -75,6 +77,7 @@
   let editEntryNotes = $state("");
 
   let draggedEntryId = $state<string | null>(null);
+  let draggedDayId = $state<string | null>(null);
   let dropTargetId = $state<string | null>(null);
 
   let availableQuickPicks = $derived.by(() => {
@@ -184,14 +187,25 @@
 
   function handleEntryDragStart(event: DragEvent, entryId: string) {
     draggedEntryId = entryId;
+    draggedDayId = null;
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", entryId);
     }
   }
 
+  function handleDayDragStart(event: DragEvent, dayId: string) {
+    draggedDayId = dayId;
+    draggedEntryId = null;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("application/x-trip-day", dayId);
+    }
+  }
+
   function handleDragEnd() {
     draggedEntryId = null;
+    draggedDayId = null;
     dropTargetId = null;
   }
 
@@ -232,9 +246,26 @@
   async function handleDropOnDayTab(event: DragEvent, day: ScheduleDay) {
     event.preventDefault();
     event.stopPropagation();
+    const sourceDayId =
+      draggedDayId ?? event.dataTransfer?.getData("application/x-trip-day") ?? null;
+    if (sourceDayId) {
+      draggedDayId = null;
+      draggedEntryId = null;
+      dropTargetId = null;
+      const fromIdx = days.findIndex((d) => d.id === sourceDayId);
+      const toIdx = days.findIndex((d) => d.id === day.id);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+      const reorderedIds = days.map((d) => d.id);
+      const [moved] = reorderedIds.splice(fromIdx, 1);
+      reorderedIds.splice(toIdx, 0, moved);
+      await onReorderDays(trip.id, reorderedIds);
+      return;
+    }
+
     const entryId =
       draggedEntryId ?? event.dataTransfer?.getData("text/plain") ?? null;
     draggedEntryId = null;
+    draggedDayId = null;
     dropTargetId = null;
     if (!entryId) return;
     const allDay = day.sections.find((s) => s.isDefaultAllDay) ?? day.sections[0];
@@ -300,6 +331,9 @@
         onpointerenter={() => {
           if (isScheduleDragging) onScheduleDragHoverDay?.(day.id);
         }}
+        draggable="true"
+        ondragstart={(e) => handleDayDragStart(e, day.id)}
+        ondragend={handleDragEnd}
         onclick={() => {
           onSelectDay(day.id);
           showAddSection = false;

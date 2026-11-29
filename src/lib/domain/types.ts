@@ -43,11 +43,14 @@ export interface CreateTripInput {
   dayCount?: number;
 }
 
+export type TrimDaysMode = "move_to_last_day_all_day" | "delete_entries";
+
 export interface UpdateTripInput {
   id: string;
   title: string;
   startDate: string | null;
   dayCount?: number;
+  trimMode?: TrimDaysMode;
 }
 
 export interface CreateStandaloneEntryInput {
@@ -121,4 +124,47 @@ export interface UpdateCardPositionInput {
   id: string;
   posX: number;
   posY: number;
+}
+
+export interface CreateCardFromImageBytesInput {
+  tripId: string;
+  bytes: number[];
+  extension: string;
+  posX: number;
+  posY: number;
+  title?: string | null;
+}
+
+export interface CreateCardFromImageFileInput {
+  tripId: string;
+  filePath: string;
+  posX: number;
+  posY: number;
+}
+
+export interface AttachImageBytesInput {
+  cardId: string;
+  bytes: number[];
+  extension: string;
+}
+
+export interface AttachImageFileInput {
+  cardId: string;
+  filePath: string;
+}
+
+export interface UpdateCardImageFitInput {
+  id: string;
+  imageFit: "fill" | "fit";
+}
+
+export interface UpdateCardSizeInput {
+  id: string;
+  width: number;
+  imageHeight: number;
+}
+
+export interface ClipboardImage {
+  bytes: number[];
+  extension: string;
 }

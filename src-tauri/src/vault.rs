@@ -82,6 +82,13 @@ pub struct CreateTripInput {
     pub day_count: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimDaysMode {
+    MoveToLastDayAllDay,
+    DeleteEntries,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTripInput {
@@ -89,6 +96,8 @@ pub struct UpdateTripInput {
     pub title: String,
     pub start_date: Option<String>,
     pub day_count: Option<usize>,
+    #[serde(default)]
+    pub trim_mode: Option<TrimDaysMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,6 +194,56 @@ pub struct UpdateCardPositionInput {
 pub enum DeleteCardMode {
     DeleteEntries,
     DetachEntries,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCardFromImageBytesInput {
+    pub trip_id: String,
+    pub bytes: Vec<u8>,
+    pub extension: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCardFromImageFileInput {
+    pub trip_id: String,
+    pub file_path: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachImageBytesInput {
+    pub card_id: String,
+    pub bytes: Vec<u8>,
+    pub extension: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachImageFileInput {
+    pub card_id: String,
+    pub file_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardImageFitInput {
+    pub id: String,
+    pub image_fit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardSizeInput {
+    pub id: String,
+    pub width: f64,
+    pub image_height: f64,
 }
 
 pub struct VaultService {
@@ -431,6 +490,72 @@ impl VaultService {
                 }
             } else if target_days < current_days {
                 let to_remove = current_days - target_days;
+
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM schedule_days
+                     WHERE trip_id = ?1
+                     ORDER BY sort_order ASC",
+                )?;
+                let all_day_ids: Vec<String> = stmt
+                    .query_map(params![input.id], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+
+                let (remaining_day_ids, trimmed_day_ids) = all_day_ids.split_at(target_days);
+                let last_remaining_day_id = remaining_day_ids.last().ok_or_else(|| {
+                    VaultError::Validation("Trip must have at least 1 day".into())
+                })?;
+
+                let mut entry_ids_to_rescue: Vec<String> = Vec::new();
+                for trimmed_day_id in trimmed_day_ids {
+                    let mut entry_stmt = tx.prepare(
+                        "SELECT e.id
+                         FROM schedule_entries e
+                         JOIN sections s ON s.id = e.section_id
+                         WHERE s.day_id = ?1
+                         ORDER BY s.sort_order ASC, e.sort_order ASC",
+                    )?;
+                    let ids: Vec<String> = entry_stmt
+                        .query_map(params![trimmed_day_id], |row| row.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(entry_stmt);
+                    entry_ids_to_rescue.extend(ids);
+                }
+
+                if !entry_ids_to_rescue.is_empty() {
+                    match input.trim_mode {
+                        None => {
+                            return Err(VaultError::Validation(
+                                "Trimmed days contain Schedule Entries; choose move_to_last_day_all_day or delete_entries".into(),
+                            ));
+                        }
+                        Some(TrimDaysMode::MoveToLastDayAllDay) => {
+                            let target_all_day_id: String = tx.query_row(
+                                "SELECT id FROM sections
+                                 WHERE day_id = ?1 AND is_default_all_day = 1",
+                                params![last_remaining_day_id],
+                                |row| row.get(0),
+                            )?;
+                            let next_sort: i64 = tx.query_row(
+                                "SELECT COALESCE(MAX(sort_order), -1) + 1
+                                 FROM schedule_entries
+                                 WHERE section_id = ?1",
+                                params![target_all_day_id],
+                                |row| row.get(0),
+                            )?;
+                            for (idx, entry_id) in entry_ids_to_rescue.iter().enumerate() {
+                                tx.execute(
+                                    "UPDATE schedule_entries
+                                     SET section_id = ?1, sort_order = ?2
+                                     WHERE id = ?3",
+                                    params![target_all_day_id, next_sort + idx as i64, entry_id],
+                                )?;
+                            }
+                        }
+                        Some(TrimDaysMode::DeleteEntries) => {}
+                    }
+                }
+
                 tx.execute(
                     "DELETE FROM schedule_days
                      WHERE id IN (
@@ -491,6 +616,52 @@ impl VaultService {
             fs::remove_dir_all(assets_dir)?;
         }
 
+        Ok(())
+    }
+
+    pub fn reorder_days(&self, trip_id: &str, day_ids: &[String]) -> Result<(), VaultError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let tx = conn.transaction()?;
+
+        let mut stmt = tx.prepare(
+            "SELECT id FROM schedule_days WHERE trip_id = ?1 ORDER BY sort_order ASC",
+        )?;
+        let existing: Vec<String> = stmt
+            .query_map(params![trip_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if existing.is_empty() {
+            return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
+        }
+
+        if existing.len() != day_ids.len() {
+            return Err(VaultError::Validation(
+                "Reorder list must include every Day of the Trip".into(),
+            ));
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for id in day_ids {
+            if !existing.iter().any(|eid| eid == id) || !seen.insert(id) {
+                return Err(VaultError::Validation(
+                    "Invalid Day ID in reorder list".into(),
+                ));
+            }
+        }
+
+        for (idx, id) in day_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE schedule_days SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )?;
+        }
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -1181,6 +1352,78 @@ impl VaultService {
         Ok(card)
     }
 
+    pub fn update_card_image_fit(
+        &self,
+        input: UpdateCardImageFitInput,
+    ) -> Result<Card, VaultError> {
+        let fit = input.image_fit.trim().to_ascii_lowercase();
+        if fit != "fill" && fit != "fit" {
+            return Err(VaultError::Validation(
+                "image_fit must be 'fill' or 'fit'".into(),
+            ));
+        }
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let now = Utc::now().to_rfc3339();
+        let updated = conn.execute(
+            "UPDATE cards SET image_fit = ?1, updated_at = ?2 WHERE id = ?3",
+            params![fit, now, input.id],
+        )?;
+        if updated == 0 {
+            return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
+        }
+
+        let card = conn.query_row(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE id = ?1",
+            params![input.id],
+            row_to_card,
+        )?;
+        Ok(card)
+    }
+
+    pub fn update_card_size(&self, input: UpdateCardSizeInput) -> Result<Card, VaultError> {
+        if !input.width.is_finite() || !input.image_height.is_finite() {
+            return Err(VaultError::Validation(
+                "Card dimensions must be finite numbers".into(),
+            ));
+        }
+        let width = input.width.clamp(180.0, 640.0);
+        let image_height = input.image_height.clamp(100.0, 600.0);
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let now = Utc::now().to_rfc3339();
+        let updated = conn.execute(
+            "UPDATE cards SET width = ?1, image_height = ?2, updated_at = ?3 WHERE id = ?4",
+            params![width, image_height, now, input.id],
+        )?;
+        if updated == 0 {
+            return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
+        }
+
+        let card = conn.query_row(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE id = ?1",
+            params![input.id],
+            row_to_card,
+        )?;
+        Ok(card)
+    }
+
     pub fn delete_card(
         &self,
         card_id: &str,
@@ -1267,8 +1510,201 @@ impl VaultService {
         }
 
         tx.execute("DELETE FROM cards WHERE id = ?1", params![card_id])?;
+        self.cleanup_orphan_asset(&tx, card.image_path.as_deref())?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn attach_image_bytes_to_card(
+        &self,
+        input: AttachImageBytesInput,
+    ) -> Result<Card, VaultError> {
+        if input.bytes.is_empty() {
+            return Err(VaultError::Validation("Image data cannot be empty".into()));
+        }
+        let ext = normalize_image_extension(&input.extension)?;
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let (trip_id, old_image_path): (String, Option<String>) = conn
+            .query_row(
+                "SELECT trip_id, image_path FROM cards WHERE id = ?1",
+                params![input.card_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    VaultError::NotFound(format!("Card {} not found", input.card_id))
+                }
+                other => VaultError::Db(other),
+            })?;
+
+        let new_rel_path = self.write_trip_asset(&trip_id, &input.bytes, &ext)?;
+        let now = Utc::now().to_rfc3339();
+
+        if let Err(err) = conn.execute(
+            "UPDATE cards SET image_path = ?1, updated_at = ?2 WHERE id = ?3",
+            params![new_rel_path, now, input.card_id],
+        ) {
+            let _ = fs::remove_file(self.vault_root.join(&new_rel_path));
+            return Err(err.into());
+        }
+
+        self.cleanup_orphan_asset(&conn, old_image_path.as_deref())?;
+
+        let card = conn.query_row(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE id = ?1",
+            params![input.card_id],
+            row_to_card,
+        )?;
+        Ok(card)
+    }
+
+    pub fn attach_image_file_to_card(
+        &self,
+        input: AttachImageFileInput,
+    ) -> Result<Card, VaultError> {
+        let src = std::path::Path::new(&input.file_path);
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .ok_or_else(|| VaultError::Validation("Image file must have a valid extension".into()))?;
+        let ext = normalize_image_extension(ext)?;
+        let bytes = fs::read(src)?;
+
+        self.attach_image_bytes_to_card(AttachImageBytesInput {
+            card_id: input.card_id,
+            bytes,
+            extension: ext,
+        })
+    }
+
+    fn cleanup_orphan_asset(
+        &self,
+        conn: &Connection,
+        rel_path: Option<&str>,
+    ) -> Result<(), VaultError> {
+        let Some(path) = rel_path else {
+            return Ok(());
+        };
+        let still_referenced: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cards WHERE image_path = ?1)",
+            params![path],
+            |row| row.get(0),
+        )?;
+        if !still_referenced {
+            let full_path = self.vault_root.join(path);
+            if full_path.exists() {
+                fs::remove_file(full_path)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn create_card_from_image_bytes(
+        &self,
+        input: CreateCardFromImageBytesInput,
+    ) -> Result<Card, VaultError> {
+        if input.bytes.is_empty() {
+            return Err(VaultError::Validation("Image data cannot be empty".into()));
+        }
+        let ext = normalize_image_extension(&input.extension)?;
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trips WHERE id = ?1)",
+            params![input.trip_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(VaultError::NotFound(format!(
+                "Trip {} not found",
+                input.trip_id
+            )));
+        }
+
+        let rel_path = self.write_trip_asset(&input.trip_id, &input.bytes, &ext)?;
+        let card_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let title = normalize_optional_text(input.title);
+
+        if let Err(err) = conn.execute(
+            "INSERT INTO cards (
+                id, trip_id, group_id, sort_order, title, notes, source_url,
+                image_path, image_fit, pos_x, pos_y, width, image_height,
+                created_at, updated_at
+             ) VALUES (?1, ?2, NULL, 0, ?3, NULL, NULL, ?4, 'fill', ?5, ?6, 240.0, 160.0, ?7, ?7)",
+            params![
+                card_id,
+                input.trip_id,
+                title,
+                rel_path,
+                input.pos_x,
+                input.pos_y,
+                now
+            ],
+        ) {
+            let _ = fs::remove_file(self.vault_root.join(&rel_path));
+            return Err(err.into());
+        }
+
+        let card = conn.query_row(
+            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                    image_path, image_fit, pos_x, pos_y, width, image_height,
+                    created_at, updated_at
+             FROM cards
+             WHERE id = ?1",
+            params![card_id],
+            row_to_card,
+        )?;
+        Ok(card)
+    }
+
+    pub fn create_card_from_image_file(
+        &self,
+        input: CreateCardFromImageFileInput,
+    ) -> Result<Card, VaultError> {
+        let src = std::path::Path::new(&input.file_path);
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .ok_or_else(|| VaultError::Validation("Image file must have a valid extension".into()))?;
+        let ext = normalize_image_extension(ext)?;
+        let bytes = fs::read(src)?;
+
+        self.create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: input.trip_id,
+            bytes,
+            extension: ext,
+            pos_x: input.pos_x,
+            pos_y: input.pos_y,
+            title: None,
+        })
+    }
+
+    fn write_trip_asset(
+        &self,
+        trip_id: &str,
+        bytes: &[u8],
+        ext: &str,
+    ) -> Result<String, VaultError> {
+        let assets_dir = self.trip_assets_dir(trip_id);
+        fs::create_dir_all(&assets_dir)?;
+        let filename = format!("{}.{ext}", Uuid::new_v4());
+        let full_path = assets_dir.join(&filename);
+        fs::write(&full_path, bytes)?;
+        Ok(format!("assets/{trip_id}/{filename}"))
     }
 
     pub fn update_trip_camera(&self, input: UpdateTripCameraInput) -> Result<Trip, VaultError> {
@@ -1335,6 +1771,17 @@ fn normalize_optional_text(value: Option<String>) -> Option<String> {
     value
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+fn normalize_image_extension(ext: &str) -> Result<String, VaultError> {
+    let cleaned = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match cleaned.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "heif" | "bmp" | "tiff" | "tif"
+        | "avif" | "svg" => Ok(cleaned),
+        _ => Err(VaultError::Validation(format!(
+            "Unsupported image format: {ext}"
+        ))),
+    }
 }
 
 fn reindex_section_entries(conn: &Connection, section_id: &str) -> Result<(), VaultError> {
@@ -1600,6 +2047,7 @@ mod tests {
                 title: "Confirmed Bohol Trip".into(),
                 start_date: Some("2026-07-01".into()),
                 day_count: Some(4),
+                trim_mode: None,
             })
             .expect("update_trip should succeed");
 
@@ -1621,6 +2069,7 @@ mod tests {
                 title: "Confirmed Bohol Trip".into(),
                 start_date: None,
                 day_count: Some(2),
+                trim_mode: None,
             })
             .unwrap();
         assert_eq!(trimmed.day_count, 2);
@@ -1633,6 +2082,7 @@ mod tests {
             title: "X".into(),
             start_date: None,
             day_count: None,
+            trim_mode: None,
         });
         assert!(matches!(missing, Err(VaultError::NotFound(_))));
     }
@@ -2027,6 +2477,208 @@ mod tests {
     }
 
     #[test]
+    fn reorder_days_moves_sections_and_entries_atomically_and_validates() {
+        let dir = TempDir::new().unwrap();
+        let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: Some("2026-06-12".into()),
+                day_count: Some(3),
+            })
+            .unwrap();
+
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let d1_id = days[0].id.clone();
+        let d2_id = days[1].id.clone();
+        let d3_id = days[2].id.clone();
+
+        // Populate Day 1, Day 2, Day 3 with custom sections and entries
+        let d1_morning = service.create_section(&d1_id, "Morning").unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d1_morning.id.clone(),
+                title: "D1 Ferry".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        let d2_evening = service.create_section(&d2_id, "Evening").unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: days[1].sections[0].id.clone(),
+                title: "D2 Resort".into(),
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d2_evening.id.clone(),
+                title: "D2 Sunset".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Validation: missing day, duplicate day, unknown trip
+        assert!(matches!(
+            service.reorder_days(&trip.id, &[d1_id.clone(), d2_id.clone()]),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.reorder_days(&trip.id, &[d1_id.clone(), d1_id.clone(), d3_id.clone()]),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.reorder_days("nonexistent-trip", &[d1_id.clone(), d2_id.clone(), d3_id.clone()]),
+            Err(VaultError::NotFound(_))
+        ));
+
+        // Reorder: [Day 3, Day 1, Day 2]
+        service
+            .reorder_days(&trip.id, &[d3_id.clone(), d1_id.clone(), d2_id.clone()])
+            .expect("reorder_days should succeed");
+
+        let reordered = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(reordered.len(), 3);
+        assert_eq!(reordered[0].id, d3_id);
+        assert_eq!(reordered[0].sort_order, 0);
+        assert_eq!(reordered[1].id, d1_id);
+        assert_eq!(reordered[1].sort_order, 1);
+        assert_eq!(reordered[1].sections[1].name, "Morning");
+        assert_eq!(reordered[1].sections[1].entries[0].title.as_deref(), Some("D1 Ferry"));
+        assert_eq!(reordered[2].id, d2_id);
+        assert_eq!(reordered[2].sort_order, 2);
+        assert_eq!(reordered[2].sections[0].entries[0].title.as_deref(), Some("D2 Resort"));
+        assert_eq!(reordered[2].sections[1].name, "Evening");
+        assert_eq!(reordered[2].sections[1].entries[0].title.as_deref(), Some("D2 Sunset"));
+    }
+
+    #[test]
+    fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
+        let dir = TempDir::new().unwrap();
+        let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(4),
+            })
+            .unwrap();
+
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let d2_all_day = days[1].sections[0].id.clone();
+        let d3_all_day = days[2].sections[0].id.clone();
+        let d4_all_day = days[3].sections[0].id.clone();
+
+        // Day 2 already has an entry in All-Day
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d2_all_day.clone(),
+                title: "D2 Existing".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Day 3 has an entry in All-Day and a custom section entry
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d3_all_day,
+                title: "D3 All-Day".into(),
+                notes: None,
+            })
+            .unwrap();
+        let d3_evening = service.create_section(&days[2].id, "Evening").unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d3_evening.id,
+                title: "D3 Evening".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Day 4 has an entry
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: d4_all_day,
+                title: "D4 Morning Ferry".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Trimming to 2 days without trim_mode must fail when trimmed days have entries
+        let missing_mode = service.update_trip(UpdateTripInput {
+            id: trip.id.clone(),
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+            trim_mode: None,
+        });
+        assert!(matches!(missing_mode, Err(VaultError::Validation(_))));
+        assert_eq!(service.get_trip_schedule_days(&trip.id).unwrap().len(), 4);
+
+        // Mode 1: move_to_last_day_all_day rescues Day 3 & Day 4 entries into Day 2 All-Day in order
+        let rescued = service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(2),
+                trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+            })
+            .expect("move_to_last_day_all_day trim should succeed");
+        assert_eq!(rescued.day_count, 2);
+
+        let after_rescue = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(after_rescue.len(), 2);
+        let d2_titles: Vec<&str> = after_rescue[1].sections[0]
+            .entries
+            .iter()
+            .filter_map(|e| e.title.as_deref())
+            .collect();
+        assert_eq!(
+            d2_titles,
+            vec!["D2 Existing", "D3 All-Day", "D3 Evening", "D4 Morning Ferry"]
+        );
+
+        // Mode 2: delete_entries removes Day 2 and its entries when trimming from 2 -> 1
+        let deleted = service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(1),
+                trim_mode: Some(TrimDaysMode::DeleteEntries),
+            })
+            .expect("delete_entries trim should succeed");
+        assert_eq!(deleted.day_count, 1);
+
+        let after_delete = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(after_delete.len(), 1);
+        assert!(after_delete[0].sections[0].entries.is_empty());
+
+        // Growing back to 3 and trimming empty Day 3 -> 2 succeeds with trim_mode: None
+        service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(3),
+                trim_mode: None,
+            })
+            .unwrap();
+        let trimmed_empty = service
+            .update_trip(UpdateTripInput {
+                id: trip.id.clone(),
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(2),
+                trim_mode: None,
+            })
+            .expect("trimming empty trailing days should succeed without trim_mode");
+        assert_eq!(trimmed_empty.day_count, 2);
+    }
+
+    #[test]
     fn create_card_and_list_cards_persist_blank_text_and_link_cards() {
         let tmp = TempDir::new().unwrap();
         let vault_root = tmp.path().join("TripVault");
@@ -2203,6 +2855,215 @@ mod tests {
     }
 
     #[test]
+    fn create_card_from_image_bytes_and_file_save_verbatim_and_normalize_size() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let service = VaultService::open(vault_root.clone()).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: None,
+            })
+            .unwrap();
+
+        let raw_png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload-123".to_vec();
+        let bytes_card = service
+            .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+                trip_id: trip.id.clone(),
+                bytes: raw_png_bytes.clone(),
+                extension: "png".into(),
+                pos_x: 120.0,
+                pos_y: 80.0,
+                title: None,
+            })
+            .expect("create_card_from_image_bytes should succeed");
+
+        let rel_path = bytes_card
+            .image_path
+            .as_deref()
+            .expect("image_path should be set");
+        assert!(rel_path.starts_with(&format!("assets/{}/", trip.id)));
+        assert!(rel_path.ends_with(".png"));
+        assert_eq!(bytes_card.image_fit, "fill");
+        assert_eq!(bytes_card.width, 240.0);
+        assert_eq!(bytes_card.image_height, 160.0);
+        assert_eq!(fs::read(vault_root.join(rel_path)).unwrap(), raw_png_bytes);
+
+        let external_file = tmp.path().join("beach-sunset.JPEG");
+        let raw_jpg_bytes = b"\xff\xd8\xff\xe0fake-jpeg-payload".to_vec();
+        fs::write(&external_file, &raw_jpg_bytes).unwrap();
+
+        let file_card = service
+            .create_card_from_image_file(CreateCardFromImageFileInput {
+                trip_id: trip.id.clone(),
+                file_path: external_file.to_string_lossy().into_owned(),
+                pos_x: 300.0,
+                pos_y: 200.0,
+            })
+            .expect("create_card_from_image_file should succeed");
+
+        let file_rel = file_card
+            .image_path
+            .as_deref()
+            .expect("image_path should be set");
+        assert!(file_rel.starts_with(&format!("assets/{}/", trip.id)));
+        assert!(file_rel.ends_with(".jpeg"));
+        assert_eq!(file_card.image_fit, "fill");
+        assert_eq!(file_card.width, 240.0);
+        assert_eq!(file_card.image_height, 160.0);
+        assert_eq!(fs::read(vault_root.join(file_rel)).unwrap(), raw_jpg_bytes);
+
+        let empty_err = service.create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id,
+            bytes: vec![],
+            extension: "png".into(),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            title: None,
+        });
+        assert!(matches!(empty_err, Err(VaultError::Validation(_))));
+    }
+
+    #[test]
+    fn attach_and_replace_card_image_and_delete_card_cleans_up_orphans() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let service = VaultService::open(vault_root.clone()).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Palawan".into(),
+                start_date: None,
+                day_count: None,
+            })
+            .unwrap();
+
+        let card = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Lagoon".into()),
+                notes: None,
+                source_url: None,
+                pos_x: 10.0,
+                pos_y: 20.0,
+            })
+            .unwrap();
+        let img1_bytes = b"\x89PNG\r\n\x1a\nfirst-image".to_vec();
+        let attached1 = service
+            .attach_image_bytes_to_card(AttachImageBytesInput {
+                card_id: card.id.clone(),
+                bytes: img1_bytes.clone(),
+                extension: "png".into(),
+            })
+            .expect("attach_image_bytes_to_card should succeed");
+
+        let rel1 = attached1.image_path.clone().unwrap();
+        assert!(vault_root.join(&rel1).exists());
+        assert_eq!(fs::read(vault_root.join(&rel1)).unwrap(), img1_bytes);
+
+        let external_img2 = tmp.path().join("second.webp");
+        let img2_bytes = b"RIFFxxxxWEBPsecond-image".to_vec();
+        fs::write(&external_img2, &img2_bytes).unwrap();
+
+        let attached2 = service
+            .attach_image_file_to_card(AttachImageFileInput {
+                card_id: card.id.clone(),
+                file_path: external_img2.to_string_lossy().into_owned(),
+            })
+            .expect("attach_image_file_to_card should succeed");
+
+        let rel2 = attached2.image_path.clone().unwrap();
+        assert_ne!(rel1, rel2);
+        assert!(!vault_root.join(&rel1).exists(), "replaced image should be deleted");
+        assert!(vault_root.join(&rel2).exists());
+
+        service
+            .delete_card(&card.id, None)
+            .expect("delete_card should succeed");
+        assert!(!vault_root.join(&rel2).exists(), "deleted card image should be cleaned up");
+    }
+
+    #[test]
+    fn update_card_image_fit_and_size_persist_and_clamp_bounds() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let service = VaultService::open(vault_root.clone()).unwrap();
+
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siargao".into(),
+                start_date: None,
+                day_count: None,
+            })
+            .unwrap();
+
+        let card = service
+            .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+                trip_id: trip.id.clone(),
+                bytes: b"\x89PNG\r\n\x1a\npayload".to_vec(),
+                extension: "png".into(),
+                pos_x: 0.0,
+                pos_y: 0.0,
+                title: None,
+            })
+            .unwrap();
+
+        let fitted = service
+            .update_card_image_fit(UpdateCardImageFitInput {
+                id: card.id.clone(),
+                image_fit: "fit".into(),
+            })
+            .expect("update_card_image_fit should succeed");
+        assert_eq!(fitted.image_fit, "fit");
+
+        let invalid_fit = service.update_card_image_fit(UpdateCardImageFitInput {
+            id: card.id.clone(),
+            image_fit: "stretch".into(),
+        });
+        assert!(matches!(invalid_fit, Err(VaultError::Validation(_))));
+
+        let resized = service
+            .update_card_size(UpdateCardSizeInput {
+                id: card.id.clone(),
+                width: 420.0,
+                image_height: 280.0,
+            })
+            .expect("update_card_size should succeed");
+        assert_eq!(resized.width, 420.0);
+        assert_eq!(resized.image_height, 280.0);
+
+        // Clamping to min/max bounds
+        let clamped_min = service
+            .update_card_size(UpdateCardSizeInput {
+                id: card.id.clone(),
+                width: 40.0,
+                image_height: 10.0,
+            })
+            .unwrap();
+        assert_eq!(clamped_min.width, 180.0);
+        assert_eq!(clamped_min.image_height, 100.0);
+
+        let clamped_max = service
+            .update_card_size(UpdateCardSizeInput {
+                id: card.id.clone(),
+                width: 1200.0,
+                image_height: 999.0,
+            })
+            .unwrap();
+        assert_eq!(clamped_max.width, 640.0);
+        assert_eq!(clamped_max.image_height, 600.0);
+
+        drop(service);
+        let reopened = VaultService::open(vault_root).unwrap();
+        let cards = reopened.list_cards(&trip.id).unwrap();
+        assert_eq!(cards[0].image_fit, "fit");
+        assert_eq!(cards[0].width, 640.0);
+        assert_eq!(cards[0].image_height, 600.0);
+    }
+
+    #[test]
     fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes() {
         let tmp = TempDir::new().unwrap();
         let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
@@ -2267,7 +3128,6 @@ mod tests {
             Some("Coco Grove Resort")
         );
 
-        // Cross-trip linking should be rejected
         let other_days = service.get_trip_schedule_days(&other_trip.id).unwrap();
         let cross_trip = service.create_linked_entry(CreateLinkedEntryInput {
             section_id: other_days[0].sections[0].id.clone(),
@@ -2276,7 +3136,6 @@ mod tests {
         });
         assert!(matches!(cross_trip, Err(VaultError::Validation(_))));
 
-        // Live card update reflects across all linked schedule entries
         service
             .update_card(UpdateCardInput {
                 id: card.id.clone(),
@@ -2286,7 +3145,6 @@ mod tests {
             })
             .unwrap();
 
-        // Update per-entry note independently without touching Card's notes
         service
             .update_schedule_entry(UpdateScheduleEntryInput {
                 id: e2.id.clone(),
@@ -2372,11 +3230,9 @@ mod tests {
             })
             .unwrap();
 
-        // Deleting a scheduled Card without explicit mode fails
         let missing_mode = service.delete_card(&card_a.id, None);
         assert!(matches!(missing_mode, Err(VaultError::Validation(_))));
 
-        // delete_entries removes the Card and all linked Schedule Entries
         service
             .delete_card(&card_a.id, Some(DeleteCardMode::DeleteEntries))
             .expect("delete_entries should succeed");
@@ -2385,7 +3241,6 @@ mod tests {
         assert_eq!(days_after_delete[0].sections[0].entries.len(), 1);
         assert!(days_after_delete[1].sections[0].entries.is_empty());
 
-        // detach_entries converts linked entries into standalone entries with resolved title & combined notes
         service
             .delete_card(&card_b.id, Some(DeleteCardMode::DetachEntries))
             .expect("detach_entries should succeed");

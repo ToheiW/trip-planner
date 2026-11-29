@@ -1,7 +1,13 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { PlatformAdapter } from "./adapter";
 import type {
+  AttachImageBytesInput,
+  AttachImageFileInput,
   Card,
+  ClipboardImage,
+  CreateCardFromImageBytesInput,
+  CreateCardFromImageFileInput,
   CreateCardInput,
   CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
@@ -12,22 +18,32 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
+  UpdateCardSizeInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
 } from "../domain/types";
 
 export function createTauriAdapter(): PlatformAdapter {
+  let cachedVaultPath = "";
+
   return {
-    getVaultPath: () => invoke<string>("get_vault_path"),
+    getVaultPath: async () => {
+      const path = await invoke<string>("get_vault_path");
+      cachedVaultPath = path;
+      return path;
+    },
     listTrips: () => invoke<Trip[]>("list_trips"),
     createTrip: (input: CreateTripInput) => invoke<Trip>("create_trip", { input }),
     updateTrip: (input: UpdateTripInput) => invoke<Trip>("update_trip", { input }),
     deleteTrip: (tripId: string) => invoke<void>("delete_trip", { tripId }),
     getTripScheduleDays: (tripId: string) =>
       invoke<ScheduleDay[]>("get_trip_schedule_days", { tripId }),
+    reorderDays: (tripId: string, dayIds: string[]) =>
+      invoke<void>("reorder_days", { tripId, dayIds }),
     createSection: (dayId: string, name: string) =>
       invoke<Section>("create_section", { dayId, name }),
     renameSection: (sectionId: string, name: string) =>
@@ -55,7 +71,48 @@ export function createTauriAdapter(): PlatformAdapter {
       invoke<Card>("update_card_position", { input }),
     deleteCard: (cardId: string, mode?: DeleteCardMode) =>
       invoke<void>("delete_card", { cardId, mode: mode ?? null }),
+    createCardFromImageBytes: (input: CreateCardFromImageBytesInput) =>
+      invoke<Card>("create_card_from_image_bytes", { input }),
+    createCardFromImageFile: (input: CreateCardFromImageFileInput) =>
+      invoke<Card>("create_card_from_image_file", { input }),
+    attachImageBytesToCard: (input: AttachImageBytesInput) =>
+      invoke<Card>("attach_image_bytes_to_card", { input }),
+    attachImageFileToCard: (input: AttachImageFileInput) =>
+      invoke<Card>("attach_image_file_to_card", { input }),
+    updateCardImageFit: (input: UpdateCardImageFitInput) =>
+      invoke<Card>("update_card_image_fit", { input }),
+    updateCardSize: (input: UpdateCardSizeInput) =>
+      invoke<Card>("update_card_size", { input }),
     openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
     readClipboardText: () => invoke<string | null>("read_clipboard_text"),
+    readClipboardImage: () => invoke<ClipboardImage | null>("read_clipboard_image"),
+    pickImageFiles: (options?: { multiple?: boolean }) =>
+      invoke<string[]>("pick_image_files", { multiple: options?.multiple ?? true }),
+    resolveImageSrc: (imagePath: string) => {
+      if (!cachedVaultPath) return imagePath;
+      const sep = cachedVaultPath.endsWith("/") ? "" : "/";
+      return convertFileSrc(`${cachedVaultPath}${sep}${imagePath}`);
+    },
+    onNativeFileDrop: (handler) => {
+      let unlisten: (() => void) | null = null;
+      let disposed = false;
+      void getCurrentWebviewWindow()
+        .onDragDropEvent((event) => {
+          if (event.payload.type === "drop") {
+            handler(event.payload.paths, event.payload.position);
+          }
+        })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlisten = fn;
+          }
+        });
+      return () => {
+        disposed = true;
+        if (unlisten) unlisten();
+      };
+    },
   };
 }

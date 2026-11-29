@@ -1,6 +1,11 @@
 import type { PlatformAdapter } from "./adapter";
 import type {
+  AttachImageBytesInput,
+  AttachImageFileInput,
   Card,
+  ClipboardImage,
+  CreateCardFromImageBytesInput,
+  CreateCardFromImageFileInput,
   CreateCardInput,
   CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
@@ -11,8 +16,10 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
+  UpdateCardSizeInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
@@ -24,6 +31,9 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
   private daysByTrip = new Map<string, ScheduleDay[]>();
   private cards: Card[] = [];
   private clipboardText: string | null = null;
+  private clipboardImage: ClipboardImage | null = null;
+  private pickedImageFiles: string[] = [];
+  public storedAssets = new Map<string, number[]>();
   public openedUrls: string[] = [];
   private nextId = 1;
 
@@ -32,9 +42,13 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     initialTrips?: Trip[];
     initialCards?: Card[];
     clipboardText?: string | null;
+    clipboardImage?: ClipboardImage | null;
+    pickedImageFiles?: string[];
   }) {
     this.vaultPath = options?.vaultPath ?? "/Users/traveler/TripVault";
     this.clipboardText = options?.clipboardText ?? null;
+    this.clipboardImage = options?.clipboardImage ?? null;
+    this.pickedImageFiles = options?.pickedImageFiles ?? [];
     if (options?.initialTrips) {
       for (const trip of options.initialTrips) {
         this.trips.push({ ...trip });
@@ -49,12 +63,23 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     if (options?.initialCards) {
       for (const card of options.initialCards) {
         this.cards.push({ ...card });
+        if (card.imagePath) {
+          this.storedAssets.set(card.imagePath, [1, 2, 3]);
+        }
       }
     }
   }
 
   setClipboardText(text: string | null): void {
     this.clipboardText = text;
+  }
+
+  setClipboardImage(image: ClipboardImage | null): void {
+    this.clipboardImage = image;
+  }
+
+  setPickedImageFiles(paths: string[]): void {
+    this.pickedImageFiles = [...paths];
   }
 
   private genId(prefix: string): string {
@@ -176,6 +201,38 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
         days.push(this.makeDay(existing.id, i));
       }
     } else if (targetDays < days.length) {
+      const trimmedDays = days.slice(targetDays);
+      const rescuedEntries: ScheduleEntry[] = [];
+      for (const day of trimmedDays) {
+        const sortedSections = [...day.sections].sort((a, b) => a.sortOrder - b.sortOrder);
+        for (const section of sortedSections) {
+          const sortedEntries = [...section.entries].sort((a, b) => a.sortOrder - b.sortOrder);
+          rescuedEntries.push(...sortedEntries);
+        }
+      }
+
+      if (rescuedEntries.length > 0) {
+        if (!input.trimMode) {
+          throw new Error(
+            "Trimmed days contain Schedule Entries; choose move_to_last_day_all_day or delete_entries"
+          );
+        }
+        if (input.trimMode === "move_to_last_day_all_day") {
+          const lastRemainingDay = days[targetDays - 1];
+          const allDay =
+            lastRemainingDay.sections.find((s) => s.isDefaultAllDay) ??
+            lastRemainingDay.sections[0];
+          const baseSort = allDay.entries.length;
+          rescuedEntries.forEach((entry, idx) => {
+            allDay.entries.push({
+              ...entry,
+              sectionId: allDay.id,
+              sortOrder: baseSort + idx,
+            });
+          });
+        }
+      }
+
       days.splice(targetDays);
     }
     this.daysByTrip.set(existing.id, days);
@@ -217,6 +274,30 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
         })),
       })),
     }));
+  }
+
+  async reorderDays(tripId: string, dayIds: string[]): Promise<void> {
+    const days = this.daysByTrip.get(tripId);
+    if (!days) {
+      throw new Error(`Trip ${tripId} not found`);
+    }
+    if (days.length !== dayIds.length) {
+      throw new Error("Reorder list must include every Day of the Trip");
+    }
+    const byId = new Map(days.map((d) => [d.id, d]));
+    const seen = new Set<string>();
+    const reordered: ScheduleDay[] = [];
+    for (let i = 0; i < dayIds.length; i++) {
+      const id = dayIds[i];
+      const day = byId.get(id);
+      if (!day || seen.has(id)) {
+        throw new Error("Invalid Day ID in reorder list");
+      }
+      seen.add(id);
+      day.sortOrder = i;
+      reordered.push(day);
+    }
+    this.daysByTrip.set(tripId, reordered);
   }
 
   async createSection(dayId: string, name: string): Promise<Section> {
@@ -509,6 +590,14 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     return { ...updated };
   }
 
+  private cleanupOrphanAsset(imagePath: string | null): void {
+    if (!imagePath) return;
+    const stillReferenced = this.cards.some((c) => c.imagePath === imagePath);
+    if (!stillReferenced) {
+      this.storedAssets.delete(imagePath);
+    }
+  }
+
   async deleteCard(cardId: string, mode?: DeleteCardMode): Promise<void> {
     const idx = this.cards.findIndex((c) => c.id === cardId);
     if (idx === -1) {
@@ -561,7 +650,109 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
       }
     }
 
-    this.cards.splice(idx, 1);
+    const [removed] = this.cards.splice(idx, 1);
+    this.cleanupOrphanAsset(removed.imagePath);
+  }
+
+  async createCardFromImageBytes(
+    input: CreateCardFromImageBytesInput
+  ): Promise<Card> {
+    const ext = input.extension.replace(/^\./, "").toLowerCase() || "png";
+    const relPath = `assets/${input.tripId}/${this.genId("img")}.${ext}`;
+    this.storedAssets.set(relPath, [...input.bytes]);
+    const now = new Date().toISOString();
+    const card: Card = {
+      id: this.genId("card"),
+      tripId: input.tripId,
+      groupId: null,
+      sortOrder: 0,
+      title: input.title?.trim() || null,
+      notes: null,
+      sourceUrl: null,
+      imagePath: relPath,
+      imageFit: "fill",
+      posX: input.posX,
+      posY: input.posY,
+      width: 240,
+      imageHeight: 160,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.cards.push(card);
+    return { ...card };
+  }
+
+  async createCardFromImageFile(
+    input: CreateCardFromImageFileInput
+  ): Promise<Card> {
+    const ext = input.filePath.split(".").pop()?.toLowerCase() || "png";
+    return this.createCardFromImageBytes({
+      tripId: input.tripId,
+      bytes: [1, 2, 3, 4],
+      extension: ext,
+      posX: input.posX,
+      posY: input.posY,
+    });
+  }
+
+  async attachImageBytesToCard(input: AttachImageBytesInput): Promise<Card> {
+    const idx = this.cards.findIndex((c) => c.id === input.cardId);
+    if (idx === -1) {
+      throw new Error(`Card ${input.cardId} not found`);
+    }
+    const current = this.cards[idx];
+    const oldPath = current.imagePath;
+    const ext = input.extension.replace(/^\./, "").toLowerCase() || "png";
+    const relPath = `assets/${current.tripId}/${this.genId("img")}.${ext}`;
+    this.storedAssets.set(relPath, [...input.bytes]);
+    const updated: Card = {
+      ...current,
+      imagePath: relPath,
+      updatedAt: new Date().toISOString(),
+    };
+    this.cards[idx] = updated;
+    this.cleanupOrphanAsset(oldPath);
+    return { ...updated };
+  }
+
+  async attachImageFileToCard(input: AttachImageFileInput): Promise<Card> {
+    const ext = input.filePath.split(".").pop()?.toLowerCase() || "png";
+    return this.attachImageBytesToCard({
+      cardId: input.cardId,
+      bytes: [5, 6, 7, 8],
+      extension: ext,
+    });
+  }
+
+  async updateCardImageFit(input: UpdateCardImageFitInput): Promise<Card> {
+    const idx = this.cards.findIndex((c) => c.id === input.id);
+    if (idx === -1) {
+      throw new Error(`Card ${input.id} not found`);
+    }
+    const updated: Card = {
+      ...this.cards[idx],
+      imageFit: input.imageFit,
+      updatedAt: new Date().toISOString(),
+    };
+    this.cards[idx] = updated;
+    return { ...updated };
+  }
+
+  async updateCardSize(input: UpdateCardSizeInput): Promise<Card> {
+    const idx = this.cards.findIndex((c) => c.id === input.id);
+    if (idx === -1) {
+      throw new Error(`Card ${input.id} not found`);
+    }
+    const width = Math.min(640, Math.max(180, input.width));
+    const imageHeight = Math.min(600, Math.max(100, input.imageHeight));
+    const updated: Card = {
+      ...this.cards[idx],
+      width,
+      imageHeight,
+      updatedAt: new Date().toISOString(),
+    };
+    this.cards[idx] = updated;
+    return { ...updated };
   }
 
   async openExternalUrl(url: string): Promise<void> {
@@ -570,5 +761,20 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
 
   async readClipboardText(): Promise<string | null> {
     return this.clipboardText;
+  }
+
+  async readClipboardImage(): Promise<ClipboardImage | null> {
+    return this.clipboardImage;
+  }
+
+  async pickImageFiles(options?: { multiple?: boolean }): Promise<string[]> {
+    if (options?.multiple === false) {
+      return this.pickedImageFiles.slice(0, 1);
+    }
+    return [...this.pickedImageFiles];
+  }
+
+  resolveImageSrc(imagePath: string): string {
+    return `mock-asset://${imagePath}`;
   }
 }
