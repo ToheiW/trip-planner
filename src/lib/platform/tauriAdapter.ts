@@ -1,9 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { PlatformAdapter } from "./adapter";
 import type {
+  CreateStandaloneEntryInput,
   CreateTripInput,
+  MoveScheduleEntryInput,
   ScheduleDay,
+  ScheduleEntry,
+  Section,
   Trip,
+  UpdateScheduleEntryInput,
   UpdateTripInput,
 } from "../domain/types";
 
@@ -16,5 +21,21 @@ export function createTauriAdapter(): PlatformAdapter {
     deleteTrip: (tripId: string) => invoke<void>("delete_trip", { tripId }),
     getTripScheduleDays: (tripId: string) =>
       invoke<ScheduleDay[]>("get_trip_schedule_days", { tripId }),
+    createSection: (dayId: string, name: string) =>
+      invoke<Section>("create_section", { dayId, name }),
+    renameSection: (sectionId: string, name: string) =>
+      invoke<Section>("rename_section", { sectionId, name }),
+    reorderSections: (dayId: string, sectionIds: string[]) =>
+      invoke<void>("reorder_sections", { dayId, sectionIds }),
+    deleteSection: (sectionId: string) =>
+      invoke<void>("delete_section", { sectionId }),
+    createStandaloneEntry: (input: CreateStandaloneEntryInput) =>
+      invoke<ScheduleEntry>("create_standalone_entry", { input }),
+    updateScheduleEntry: (input: UpdateScheduleEntryInput) =>
+      invoke<ScheduleEntry>("update_schedule_entry", { input }),
+    deleteScheduleEntry: (entryId: string) =>
+      invoke<void>("delete_schedule_entry", { entryId }),
+    moveScheduleEntry: (input: MoveScheduleEntryInput) =>
+      invoke<void>("move_schedule_entry", { input }),
   };
 }

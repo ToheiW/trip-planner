@@ -9,6 +9,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
+const MIGRATION_0002: &str = include_str!("../migrations/0002_schedule_entries.sql");
 
 #[derive(Debug, Error)]
 pub enum VaultError {
@@ -40,12 +41,24 @@ pub struct Trip {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ScheduleEntry {
+    pub id: String,
+    pub section_id: String,
+    pub card_id: Option<String>,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Section {
     pub id: String,
     pub day_id: String,
     pub name: String,
     pub is_default_all_day: bool,
     pub sort_order: i64,
+    pub entries: Vec<ScheduleEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -72,6 +85,30 @@ pub struct UpdateTripInput {
     pub title: String,
     pub start_date: Option<String>,
     pub day_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateStandaloneEntryInput {
+    pub section_id: String,
+    pub title: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateScheduleEntryInput {
+    pub id: String,
+    pub title: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveScheduleEntryInput {
+    pub entry_id: String,
+    pub target_section_id: String,
+    pub target_index: usize,
 }
 
 pub struct VaultService {
@@ -236,22 +273,51 @@ impl VaultService {
              ORDER BY sort_order ASC",
         )?;
 
+        let mut entry_stmt = conn.prepare(
+            "SELECT id, section_id, card_id, title, notes, sort_order
+             FROM schedule_entries
+             WHERE section_id = ?1
+             ORDER BY sort_order ASC",
+        )?;
+
         let mut days = Vec::new();
         for day_res in day_rows {
             let (id, t_id, sort_order) = day_res?;
             let sec_rows = sec_stmt.query_map(params![id], |row| {
                 let is_default: i64 = row.get(3)?;
-                Ok(Section {
-                    id: row.get(0)?,
-                    day_id: row.get(1)?,
-                    name: row.get(2)?,
-                    is_default_all_day: is_default != 0,
-                    sort_order: row.get(4)?,
-                })
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    is_default != 0,
+                    row.get::<_, i64>(4)?,
+                ))
             })?;
             let mut sections = Vec::new();
             for sec in sec_rows {
-                sections.push(sec?);
+                let (sec_id, day_id, name, is_default_all_day, sec_sort_order) = sec?;
+                let entry_rows = entry_stmt.query_map(params![sec_id], |row| {
+                    Ok(ScheduleEntry {
+                        id: row.get(0)?,
+                        section_id: row.get(1)?,
+                        card_id: row.get(2)?,
+                        title: row.get(3)?,
+                        notes: row.get(4)?,
+                        sort_order: row.get(5)?,
+                    })
+                })?;
+                let mut entries = Vec::new();
+                for entry in entry_rows {
+                    entries.push(entry?);
+                }
+                sections.push(Section {
+                    id: sec_id,
+                    day_id,
+                    name,
+                    is_default_all_day,
+                    sort_order: sec_sort_order,
+                    entries,
+                });
             }
             days.push(ScheduleDay {
                 id,
@@ -366,6 +432,520 @@ impl VaultService {
 
         Ok(())
     }
+
+    pub fn create_section(&self, day_id: &str, name: &str) -> Result<Section, VaultError> {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(VaultError::Validation("Section name cannot be empty".into()));
+        }
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let day_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schedule_days WHERE id = ?1)",
+            params![day_id],
+            |row| row.get(0),
+        )?;
+        if !day_exists {
+            return Err(VaultError::NotFound(format!("Schedule day {day_id} not found")));
+        }
+
+        let duplicate: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sections WHERE day_id = ?1 AND LOWER(name) = LOWER(?2))",
+            params![day_id, trimmed],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Err(VaultError::Validation(format!(
+                "Section \"{trimmed}\" already exists on this day"
+            )));
+        }
+
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM sections WHERE day_id = ?1",
+            params![day_id],
+            |row| row.get(0),
+        )?;
+
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO sections (id, day_id, name, is_default_all_day, sort_order)
+             VALUES (?1, ?2, ?3, 0, ?4)",
+            params![id, day_id, trimmed, next_order],
+        )?;
+
+        Ok(Section {
+            id,
+            day_id: day_id.to_string(),
+            name: trimmed,
+            is_default_all_day: false,
+            sort_order: next_order,
+            entries: Vec::new(),
+        })
+    }
+
+    pub fn rename_section(&self, section_id: &str, name: &str) -> Result<Section, VaultError> {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(VaultError::Validation("Section name cannot be empty".into()));
+        }
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let existing: Option<(String, bool, i64)> = conn
+            .query_row(
+                "SELECT day_id, is_default_all_day, sort_order FROM sections WHERE id = ?1",
+                params![section_id],
+                |row| {
+                    let is_default: i64 = row.get(1)?;
+                    Ok((row.get(0)?, is_default != 0, row.get(2)?))
+                },
+            )
+            .ok();
+
+        let (day_id, is_default_all_day, sort_order) = existing
+            .ok_or_else(|| VaultError::NotFound(format!("Section {section_id} not found")))?;
+
+        if is_default_all_day {
+            return Err(VaultError::Validation(
+                "The default All-Day Section cannot be renamed".into(),
+            ));
+        }
+
+        let duplicate: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sections
+                WHERE day_id = ?1 AND id != ?2 AND LOWER(name) = LOWER(?3)
+            )",
+            params![day_id, section_id, trimmed],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Err(VaultError::Validation(format!(
+                "Section \"{trimmed}\" already exists on this day"
+            )));
+        }
+
+        conn.execute(
+            "UPDATE sections SET name = ?1 WHERE id = ?2",
+            params![trimmed, section_id],
+        )?;
+
+        let entries = load_section_entries(&conn, section_id)?;
+
+        Ok(Section {
+            id: section_id.to_string(),
+            day_id,
+            name: trimmed,
+            is_default_all_day: false,
+            sort_order,
+            entries,
+        })
+    }
+
+    pub fn reorder_sections(&self, day_id: &str, section_ids: &[String]) -> Result<(), VaultError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let tx = conn.transaction()?;
+
+        let mut stmt = tx.prepare(
+            "SELECT id, is_default_all_day FROM sections WHERE day_id = ?1 ORDER BY sort_order ASC",
+        )?;
+        let rows = stmt.query_map(params![day_id], |row| {
+            let is_default: i64 = row.get(1)?;
+            Ok((row.get::<_, String>(0)?, is_default != 0))
+        })?;
+        let mut existing: Vec<(String, bool)> = Vec::new();
+        for row in rows {
+            existing.push(row?);
+        }
+        drop(stmt);
+
+        if existing.is_empty() {
+            return Err(VaultError::NotFound(format!("Schedule day {day_id} not found")));
+        }
+
+        if existing.len() != section_ids.len() {
+            return Err(VaultError::Validation(
+                "Reorder list must include every Section on the day".into(),
+            ));
+        }
+
+        let all_day_id = existing
+            .iter()
+            .find(|(_, is_default)| *is_default)
+            .map(|(id, _)| id.as_str());
+
+        if section_ids.first().map(String::as_str) != all_day_id {
+            return Err(VaultError::Validation(
+                "All-Day Section must remain first".into(),
+            ));
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for id in section_ids {
+            if !existing.iter().any(|(eid, _)| eid == id) || !seen.insert(id) {
+                return Err(VaultError::Validation(
+                    "Invalid Section ID in reorder list".into(),
+                ));
+            }
+        }
+
+        for (idx, id) in section_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE sections SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_section(&self, section_id: &str) -> Result<(), VaultError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let tx = conn.transaction()?;
+
+        let existing: Option<(String, bool)> = tx
+            .query_row(
+                "SELECT day_id, is_default_all_day FROM sections WHERE id = ?1",
+                params![section_id],
+                |row| {
+                    let is_default: i64 = row.get(1)?;
+                    Ok((row.get(0)?, is_default != 0))
+                },
+            )
+            .ok();
+
+        let (day_id, is_default_all_day) = existing
+            .ok_or_else(|| VaultError::NotFound(format!("Section {section_id} not found")))?;
+
+        if is_default_all_day {
+            return Err(VaultError::Validation(
+                "The default All-Day Section cannot be deleted".into(),
+            ));
+        }
+
+        let all_day_id: String = tx.query_row(
+            "SELECT id FROM sections WHERE day_id = ?1 AND is_default_all_day = 1",
+            params![day_id],
+            |row| row.get(0),
+        )?;
+
+        let mut next_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM schedule_entries WHERE section_id = ?1",
+            params![all_day_id],
+            |row| row.get(0),
+        )?;
+
+        let mut stmt = tx.prepare(
+            "SELECT id FROM schedule_entries WHERE section_id = ?1 ORDER BY sort_order ASC",
+        )?;
+        let entry_ids: Vec<String> = stmt
+            .query_map(params![section_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        for entry_id in entry_ids {
+            tx.execute(
+                "UPDATE schedule_entries SET section_id = ?1, sort_order = ?2 WHERE id = ?3",
+                params![all_day_id, next_order, entry_id],
+            )?;
+            next_order += 1;
+        }
+
+        tx.execute("DELETE FROM sections WHERE id = ?1", params![section_id])?;
+
+        // Re-index remaining sections on the day
+        let mut sec_stmt = tx.prepare(
+            "SELECT id FROM sections WHERE day_id = ?1 ORDER BY sort_order ASC",
+        )?;
+        let remaining_ids: Vec<String> = sec_stmt
+            .query_map(params![day_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(sec_stmt);
+
+        for (idx, id) in remaining_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE sections SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn create_standalone_entry(
+        &self,
+        input: CreateStandaloneEntryInput,
+    ) -> Result<ScheduleEntry, VaultError> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(VaultError::Validation(
+                "Schedule Entry title cannot be empty".into(),
+            ));
+        }
+        let notes = normalize_optional_text(input.notes);
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let section_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sections WHERE id = ?1)",
+            params![input.section_id],
+            |row| row.get(0),
+        )?;
+        if !section_exists {
+            return Err(VaultError::NotFound(format!(
+                "Section {} not found",
+                input.section_id
+            )));
+        }
+
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM schedule_entries WHERE section_id = ?1",
+            params![input.section_id],
+            |row| row.get(0),
+        )?;
+
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO schedule_entries (id, section_id, card_id, title, notes, sort_order)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
+            params![id, input.section_id, title, notes, next_order],
+        )?;
+
+        Ok(ScheduleEntry {
+            id,
+            section_id: input.section_id,
+            card_id: None,
+            title: Some(title),
+            notes,
+            sort_order: next_order,
+        })
+    }
+
+    pub fn update_schedule_entry(
+        &self,
+        input: UpdateScheduleEntryInput,
+    ) -> Result<ScheduleEntry, VaultError> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(VaultError::Validation(
+                "Schedule Entry title cannot be empty".into(),
+            ));
+        }
+        let notes = normalize_optional_text(input.notes);
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let updated = conn.execute(
+            "UPDATE schedule_entries SET title = ?1, notes = ?2 WHERE id = ?3",
+            params![title, notes, input.id],
+        )?;
+        if updated == 0 {
+            return Err(VaultError::NotFound(format!(
+                "Schedule Entry {} not found",
+                input.id
+            )));
+        }
+
+        let entry = conn.query_row(
+            "SELECT id, section_id, card_id, title, notes, sort_order
+             FROM schedule_entries WHERE id = ?1",
+            params![input.id],
+            |row| {
+                Ok(ScheduleEntry {
+                    id: row.get(0)?,
+                    section_id: row.get(1)?,
+                    card_id: row.get(2)?,
+                    title: row.get(3)?,
+                    notes: row.get(4)?,
+                    sort_order: row.get(5)?,
+                })
+            },
+        )?;
+        Ok(entry)
+    }
+
+    pub fn delete_schedule_entry(&self, entry_id: &str) -> Result<(), VaultError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let tx = conn.transaction()?;
+        let section_id: Option<String> = tx
+            .query_row(
+                "SELECT section_id FROM schedule_entries WHERE id = ?1",
+                params![entry_id],
+                |row| row.get(0),
+            )
+            .ok();
+
+        let section_id = section_id
+            .ok_or_else(|| VaultError::NotFound(format!("Schedule Entry {entry_id} not found")))?;
+
+        tx.execute(
+            "DELETE FROM schedule_entries WHERE id = ?1",
+            params![entry_id],
+        )?;
+        reindex_section_entries(&tx, &section_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn move_schedule_entry(&self, input: MoveScheduleEntryInput) -> Result<(), VaultError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+
+        let tx = conn.transaction()?;
+
+        let source_section_id: Option<String> = tx
+            .query_row(
+                "SELECT section_id FROM schedule_entries WHERE id = ?1",
+                params![input.entry_id],
+                |row| row.get(0),
+            )
+            .ok();
+        let source_section_id = source_section_id.ok_or_else(|| {
+            VaultError::NotFound(format!("Schedule Entry {} not found", input.entry_id))
+        })?;
+
+        let target_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sections WHERE id = ?1)",
+            params![input.target_section_id],
+            |row| row.get(0),
+        )?;
+        if !target_exists {
+            return Err(VaultError::NotFound(format!(
+                "Section {} not found",
+                input.target_section_id
+            )));
+        }
+
+        if source_section_id == input.target_section_id {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM schedule_entries WHERE section_id = ?1 ORDER BY sort_order ASC",
+            )?;
+            let mut ids: Vec<String> = stmt
+                .query_map(params![source_section_id], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            ids.retain(|id| id != &input.entry_id);
+            let insert_at = input.target_index.min(ids.len());
+            ids.insert(insert_at, input.entry_id);
+
+            for (idx, id) in ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
+                    params![idx as i64, id],
+                )?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE schedule_entries SET section_id = ?1 WHERE id = ?2",
+                params![input.target_section_id, input.entry_id],
+            )?;
+            reindex_section_entries(&tx, &source_section_id)?;
+
+            let mut stmt = tx.prepare(
+                "SELECT id FROM schedule_entries
+                 WHERE section_id = ?1 AND id != ?2
+                 ORDER BY sort_order ASC",
+            )?;
+            let mut target_ids: Vec<String> = stmt
+                .query_map(
+                    params![input.target_section_id, input.entry_id],
+                    |row| row.get(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            let insert_at = input.target_index.min(target_ids.len());
+            target_ids.insert(insert_at, input.entry_id);
+
+            for (idx, id) in target_ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
+                    params![idx as i64, id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn reindex_section_entries(conn: &Connection, section_id: &str) -> Result<(), VaultError> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM schedule_entries WHERE section_id = ?1 ORDER BY sort_order ASC",
+    )?;
+    let ids: Vec<String> = stmt
+        .query_map(params![section_id], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    for (idx, id) in ids.iter().enumerate() {
+        conn.execute(
+            "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
+            params![idx as i64, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn load_section_entries(conn: &Connection, section_id: &str) -> Result<Vec<ScheduleEntry>, VaultError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, section_id, card_id, title, notes, sort_order
+         FROM schedule_entries
+         WHERE section_id = ?1
+         ORDER BY sort_order ASC",
+    )?;
+    let rows = stmt.query_map(params![section_id], |row| {
+        Ok(ScheduleEntry {
+            id: row.get(0)?,
+            section_id: row.get(1)?,
+            card_id: row.get(2)?,
+            title: row.get(3)?,
+            notes: row.get(4)?,
+            sort_order: row.get(5)?,
+        })
+    })?;
+    let mut entries = Vec::new();
+    for entry in rows {
+        entries.push(entry?);
+    }
+    Ok(entries)
 }
 
 fn insert_schedule_day_with_all_day_section(
@@ -395,7 +975,7 @@ fn run_migrations(conn: &Connection) -> Result<(), VaultError> {
         );",
     )?;
 
-    let migrations: &[(i64, &str)] = &[(1, MIGRATION_0001)];
+    let migrations: &[(i64, &str)] = &[(1, MIGRATION_0001), (2, MIGRATION_0002)];
     for (version, sql) in migrations {
         let already_applied: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM _migrations WHERE version = ?1)",
@@ -591,5 +1171,362 @@ mod tests {
 
         let missing = service.delete_trip(&created.id);
         assert!(matches!(missing, Err(VaultError::NotFound(_))));
+    }
+
+    #[test]
+    fn create_section_adds_custom_sections_and_rejects_empty_or_duplicate_names() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(2),
+            })
+            .unwrap();
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let day1_id = &days[0].id;
+
+        let morning = service
+            .create_section(day1_id, "Morning")
+            .expect("create_section should succeed");
+        assert_eq!(morning.name, "Morning");
+        assert!(!morning.is_default_all_day);
+        assert_eq!(morning.sort_order, 1);
+        assert!(morning.entries.is_empty());
+
+        let evening = service
+            .create_section(day1_id, "  Sunset Drinks  ")
+            .expect("create_section should trim");
+        assert_eq!(evening.name, "Sunset Drinks");
+        assert_eq!(evening.sort_order, 2);
+
+        let updated_days = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(updated_days[0].sections.len(), 3);
+        assert_eq!(updated_days[0].sections[0].name, "All-Day");
+        assert_eq!(updated_days[0].sections[1].name, "Morning");
+        assert_eq!(updated_days[0].sections[2].name, "Sunset Drinks");
+
+        // Empty or duplicate (case-insensitive) should fail validation
+        assert!(matches!(
+            service.create_section(day1_id, "   "),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.create_section(day1_id, "morning"),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.create_section(day1_id, "All-Day"),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.create_section("nonexistent-day", "Afternoon"),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn rename_and_reorder_custom_sections_protects_all_day_and_validates() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Bohol".into(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let day_id = &days[0].id;
+        let all_day_id = &days[0].sections[0].id;
+
+        let sec_a = service.create_section(day_id, "Morning").unwrap();
+        let sec_b = service.create_section(day_id, "Afternoon").unwrap();
+
+        // Cannot rename All-Day
+        assert!(matches!(
+            service.rename_section(all_day_id, "Anything"),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Cannot rename to empty or duplicate
+        assert!(matches!(
+            service.rename_section(&sec_a.id, "  "),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.rename_section(&sec_a.id, "afternoon"),
+            Err(VaultError::Validation(_))
+        ));
+
+        let renamed = service
+            .rename_section(&sec_a.id, "Early Morning")
+            .expect("rename_section should succeed");
+        assert_eq!(renamed.name, "Early Morning");
+
+        // Reorder custom sections: put Afternoon before Early Morning (All-Day stays first)
+        service
+            .reorder_sections(
+                day_id,
+                &[
+                    all_day_id.clone(),
+                    sec_b.id.clone(),
+                    sec_a.id.clone(),
+                ],
+            )
+            .expect("reorder_sections should succeed");
+
+        let updated = service.get_trip_schedule_days(&trip.id).unwrap();
+        let names: Vec<&str> = updated[0]
+            .sections
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["All-Day", "Afternoon", "Early Morning"]);
+
+        // Cannot move All-Day out of first position
+        assert!(matches!(
+            service.reorder_sections(
+                day_id,
+                &[sec_b.id.clone(), all_day_id.clone(), sec_a.id.clone()]
+            ),
+            Err(VaultError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn standalone_schedule_entry_crud_persists_and_validates() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Palawan".into(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let all_day_id = &days[0].sections[0].id;
+
+        // Create standalone entries
+        let flight = service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: all_day_id.clone(),
+                title: "  Flight arrives 10:30am  ".into(),
+                notes: Some("Terminal 3".into()),
+            })
+            .expect("create_standalone_entry should succeed");
+        assert_eq!(flight.title.as_deref(), Some("Flight arrives 10:30am"));
+        assert_eq!(flight.notes.as_deref(), Some("Terminal 3"));
+        assert_eq!(flight.card_id, None);
+        assert_eq!(flight.sort_order, 0);
+
+        let ferry = service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: all_day_id.clone(),
+                title: "Port Barton van".into(),
+                notes: Some("   ".into()),
+            })
+            .unwrap();
+        assert_eq!(ferry.notes, None);
+        assert_eq!(ferry.sort_order, 1);
+
+        // Reject empty title
+        assert!(matches!(
+            service.create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: all_day_id.clone(),
+                title: "   ".into(),
+                notes: None,
+            }),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Update entry
+        let updated = service
+            .update_schedule_entry(UpdateScheduleEntryInput {
+                id: flight.id.clone(),
+                title: "Flight arrives 11:00am".into(),
+                notes: Some("Delayed 30m".into()),
+            })
+            .expect("update_schedule_entry should succeed");
+        assert_eq!(updated.title.as_deref(), Some("Flight arrives 11:00am"));
+        assert_eq!(updated.notes.as_deref(), Some("Delayed 30m"));
+
+        // Delete entry
+        service
+            .delete_schedule_entry(&flight.id)
+            .expect("delete_schedule_entry should succeed");
+
+        let reloaded = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(reloaded[0].sections[0].entries.len(), 1);
+        assert_eq!(reloaded[0].sections[0].entries[0].id, ferry.id);
+        assert_eq!(reloaded[0].sections[0].entries[0].sort_order, 0);
+
+        assert!(matches!(
+            service.delete_schedule_entry(&flight.id),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn delete_section_protects_all_day_and_migrates_entries_into_all_day() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let day_id = &days[0].id;
+        let all_day_id = &days[0].sections[0].id;
+
+        let morning = service.create_section(day_id, "Morning").unwrap();
+        let evening = service.create_section(day_id, "Evening").unwrap();
+
+        // Existing entry in All-Day
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: all_day_id.clone(),
+                title: "Scooter rental".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Two entries in Morning
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: morning.id.clone(),
+                title: "Cambugahay Falls".into(),
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: morning.id.clone(),
+                title: "Salagdoong Beach".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Cannot delete All-Day
+        assert!(matches!(
+            service.delete_section(all_day_id),
+            Err(VaultError::Validation(_))
+        ));
+
+        // Deleting Morning moves its entries to All-Day in order after existing All-Day entries
+        service
+            .delete_section(&morning.id)
+            .expect("delete_section should succeed");
+
+        let updated = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(updated[0].sections.len(), 2);
+        assert_eq!(updated[0].sections[0].id, *all_day_id);
+        assert_eq!(updated[0].sections[1].id, evening.id);
+        assert_eq!(updated[0].sections[1].sort_order, 1);
+
+        let all_day_titles: Vec<&str> = updated[0].sections[0]
+            .entries
+            .iter()
+            .map(|e| e.title.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            all_day_titles,
+            vec!["Scooter rental", "Cambugahay Falls", "Salagdoong Beach"]
+        );
+
+        assert!(matches!(
+            service.delete_section(&morning.id),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn move_schedule_entry_reorders_within_section_and_moves_across_sections_and_days() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(2),
+            })
+            .unwrap();
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let day1_all_day = &days[0].sections[0].id;
+        let day2_all_day = &days[1].sections[0].id;
+        let day1_morning = service.create_section(&days[0].id, "Morning").unwrap();
+
+        let e1 = service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: day1_all_day.clone(),
+                title: "First".into(),
+                notes: None,
+            })
+            .unwrap();
+        let e2 = service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: day1_all_day.clone(),
+                title: "Second".into(),
+                notes: None,
+            })
+            .unwrap();
+        let e3 = service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: day1_all_day.clone(),
+                title: "Third".into(),
+                notes: None,
+            })
+            .unwrap();
+
+        // 1. Reorder within same section: move Third to index 0 -> [Third, First, Second]
+        service
+            .move_schedule_entry(MoveScheduleEntryInput {
+                entry_id: e3.id.clone(),
+                target_section_id: day1_all_day.clone(),
+                target_index: 0,
+            })
+            .expect("reorder within section should succeed");
+
+        let d = service.get_trip_schedule_days(&trip.id).unwrap();
+        let titles: Vec<&str> = d[0].sections[0]
+            .entries
+            .iter()
+            .map(|e| e.title.as_deref().unwrap())
+            .collect();
+        assert_eq!(titles, vec!["Third", "First", "Second"]);
+
+        // 2. Move across sections on same day: move First to Morning index 0
+        service
+            .move_schedule_entry(MoveScheduleEntryInput {
+                entry_id: e1.id.clone(),
+                target_section_id: day1_morning.id.clone(),
+                target_index: 0,
+            })
+            .expect("move across sections should succeed");
+
+        let d = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(d[0].sections[0].entries.len(), 2);
+        assert_eq!(d[0].sections[1].entries.len(), 1);
+        assert_eq!(d[0].sections[1].entries[0].id, e1.id);
+
+        // 3. Move across days: move Second to Day 2 All-Day
+        service
+            .move_schedule_entry(MoveScheduleEntryInput {
+                entry_id: e2.id.clone(),
+                target_section_id: day2_all_day.clone(),
+                target_index: 0,
+            })
+            .expect("move across days should succeed");
+
+        let d = service.get_trip_schedule_days(&trip.id).unwrap();
+        assert_eq!(d[0].sections[0].entries.len(), 1);
+        assert_eq!(d[0].sections[0].entries[0].id, e3.id);
+        assert_eq!(d[1].sections[0].entries.len(), 1);
+        assert_eq!(d[1].sections[0].entries[0].id, e2.id);
     }
 }
