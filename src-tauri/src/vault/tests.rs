@@ -1973,3 +1973,423 @@ fn open_applies_each_migration_in_a_transaction_and_rolls_back_on_failure() {
         .unwrap();
     assert_eq!(group.title, "Stay");
 }
+
+#[test]
+fn delete_card_rollback_preserves_card_and_image_file_on_disk() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Rollback Trip".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let image_bytes = vec![137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
+    let card = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: image_bytes.clone(),
+            extension: "png".into(),
+            pos_x: 10.0,
+            pos_y: 20.0,
+            title: Some("Saved Photo".into()),
+        })
+        .unwrap();
+    let rel_path = card.image_path.clone().expect("card should have image_path");
+    let full_path = vault_root.join(&rel_path);
+    assert!(full_path.exists());
+
+    // Force SQLite to fail at COMMIT (after `DELETE FROM cards` has executed)
+    // using a deferred foreign-key reference to the card.
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE test_card_commit_guard (
+                 card_id TEXT NOT NULL REFERENCES cards(id) DEFERRABLE INITIALLY DEFERRED
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO test_card_commit_guard (card_id) VALUES (?1)",
+            params![card.id],
+        )
+        .unwrap();
+    }
+
+    let err = service
+        .delete_card(&card.id, None)
+        .expect_err("delete_card should fail when deferred FK fails at commit");
+    assert!(matches!(err, VaultError::Db(_)));
+
+    let cards = service.list_cards(&trip.id).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, card.id);
+    assert_eq!(cards[0].image_path.as_deref(), Some(rel_path.as_str()));
+    assert!(
+        full_path.exists(),
+        "image file must remain on disk when delete_card rolls back at commit"
+    );
+    assert_eq!(fs::read(&full_path).unwrap(), image_bytes);
+}
+
+#[test]
+fn delete_card_preserves_shared_image_and_ignores_missing_or_obstructed_asset() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Shared And Best Effort".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+
+    // 1) Shared image protection: two cards referencing the same asset path.
+    let shared_card_a = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: vec![1, 2, 3, 4],
+            extension: "png".into(),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            title: Some("Shared A".into()),
+        })
+        .unwrap();
+    let shared_rel_path = shared_card_a.image_path.clone().unwrap();
+    let shared_full_path = vault_root.join(&shared_rel_path);
+
+    let shared_card_b = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Shared B".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 10.0,
+        })
+        .unwrap();
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute(
+            "UPDATE cards SET image_path = ?1 WHERE id = ?2",
+            params![shared_rel_path, shared_card_b.id],
+        )
+        .unwrap();
+    }
+
+    service.delete_card(&shared_card_a.id, None).unwrap();
+    assert!(
+        shared_full_path.exists(),
+        "shared image file must not be deleted while another card still references it"
+    );
+
+    service.delete_card(&shared_card_b.id, None).unwrap();
+    assert!(
+        !shared_full_path.exists(),
+        "image file should be deleted once the final referencing card is deleted"
+    );
+
+    // 2) Missing asset file on disk: delete_card still succeeds.
+    let missing_asset_card = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: vec![5, 6, 7],
+            extension: "jpg".into(),
+            pos_x: 20.0,
+            pos_y: 20.0,
+            title: Some("Missing File".into()),
+        })
+        .unwrap();
+    let missing_path = vault_root.join(missing_asset_card.image_path.as_deref().unwrap());
+    fs::remove_file(&missing_path).unwrap();
+    service
+        .delete_card(&missing_asset_card.id, None)
+        .expect("delete_card should succeed when asset file is already missing");
+
+    // 3) Obstructed asset path (replaced by a non-empty directory so remove_file fails):
+    //    delete_card still succeeds once SQLite commits.
+    let obstructed_card = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: vec![8, 9, 10],
+            extension: "png".into(),
+            pos_x: 30.0,
+            pos_y: 30.0,
+            title: Some("Obstructed File".into()),
+        })
+        .unwrap();
+    let obstructed_path = vault_root.join(obstructed_card.image_path.as_deref().unwrap());
+    fs::remove_file(&obstructed_path).unwrap();
+    fs::create_dir_all(obstructed_path.join("nested")).unwrap();
+    fs::write(obstructed_path.join("nested/keep.txt"), b"busy").unwrap();
+
+    service
+        .delete_card(&obstructed_card.id, None)
+        .expect("delete_card should succeed even if post-commit file removal fails");
+    assert!(service.list_cards(&trip.id).unwrap().is_empty());
+}
+
+#[test]
+fn attach_image_writes_before_tx_cleans_up_new_on_rollback_and_removes_old_post_commit_best_effort()
+{
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Replace Image Trip".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let old_bytes = vec![10, 20, 30, 40];
+    let card = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: old_bytes.clone(),
+            extension: "png".into(),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            title: Some("Hero".into()),
+        })
+        .unwrap();
+    let old_rel_path = card.image_path.clone().unwrap();
+    let old_full_path = vault_root.join(&old_rel_path);
+    assert!(old_full_path.exists());
+
+    // 1) Force SQLite commit failure after UPDATE cards SET image_path = ...
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE test_commit_fail_guard (
+                 bad_trip_id TEXT NOT NULL REFERENCES trips(id) DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER test_fail_card_image_commit
+             AFTER UPDATE OF image_path ON cards
+             BEGIN
+                 INSERT INTO test_commit_fail_guard (bad_trip_id) VALUES ('nonexistent-trip');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let err = service
+        .attach_image_bytes_to_card(AttachImageBytesInput {
+            card_id: card.id.clone(),
+            bytes: vec![99, 98, 97],
+            extension: "jpg".into(),
+        })
+        .expect_err("attach_image_bytes_to_card should fail when commit rolls back");
+    assert!(matches!(err, VaultError::Db(_)));
+
+    let cards_after_rollback = service.list_cards(&trip.id).unwrap();
+    assert_eq!(
+        cards_after_rollback[0].image_path.as_deref(),
+        Some(old_rel_path.as_str())
+    );
+    assert!(
+        old_full_path.exists(),
+        "previous image file must remain on disk when replacement rolls back at commit"
+    );
+    assert_eq!(fs::read(&old_full_path).unwrap(), old_bytes);
+
+    let asset_entries: Vec<_> = fs::read_dir(service.trip_assets_dir(&trip.id))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        asset_entries.len(),
+        1,
+        "newly written replacement file must be cleaned up when transaction rolls back"
+    );
+
+    // Remove failure trigger.
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER test_fail_card_image_commit;
+             DROP TABLE test_commit_fail_guard;",
+        )
+        .unwrap();
+    }
+
+    // 2) Shared old image protection via attach_image_file_to_card.
+    let second_card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Sharer".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 50.0,
+            pos_y: 50.0,
+        })
+        .unwrap();
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute(
+            "UPDATE cards SET image_path = ?1 WHERE id = ?2",
+            params![old_rel_path, second_card.id],
+        )
+        .unwrap();
+    }
+
+    let source_img = tmp.path().join("replacement.webp");
+    fs::write(&source_img, b"webp-replacement-bytes").unwrap();
+    let replaced_first = service
+        .attach_image_file_to_card(AttachImageFileInput {
+            card_id: card.id.clone(),
+            file_path: source_img.to_string_lossy().to_string(),
+        })
+        .unwrap();
+    assert_ne!(
+        replaced_first.image_path.as_deref(),
+        Some(old_rel_path.as_str())
+    );
+    assert!(
+        old_full_path.exists(),
+        "shared old image must remain on disk when another card still references it"
+    );
+
+    // 3) Best-effort post-commit cleanup when old image path is obstructed by a non-empty dir.
+    fs::remove_file(&old_full_path).unwrap();
+    fs::create_dir_all(old_full_path.join("blocker")).unwrap();
+    fs::write(old_full_path.join("blocker/lock.txt"), b"x").unwrap();
+
+    let replaced_second = service
+        .attach_image_bytes_to_card(AttachImageBytesInput {
+            card_id: second_card.id.clone(),
+            bytes: vec![1, 3, 5, 7],
+            extension: "png".into(),
+        })
+        .expect("attach_image_bytes_to_card should succeed even when old asset removal fails");
+    let new_second_path = replaced_second.image_path.as_deref().unwrap();
+    assert_ne!(new_second_path, old_rel_path.as_str());
+    assert!(vault_root.join(new_second_path).exists());
+}
+
+#[test]
+fn delete_trip_succeeds_when_asset_dir_is_missing_or_obstructed() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root).unwrap();
+
+    // 1) Missing trip asset directory.
+    let trip_missing = service
+        .create_trip(CreateTripInput {
+            title: "Missing Assets".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let missing_dir = service.trip_assets_dir(&trip_missing.id);
+    fs::remove_dir_all(&missing_dir).unwrap();
+    assert!(!missing_dir.exists());
+
+    service
+        .delete_trip(&trip_missing.id)
+        .expect("delete_trip should succeed when assets dir is already missing");
+    assert!(service.list_trips().unwrap().is_empty());
+
+    // 2) Obstructed trip asset directory (replaced by a regular file so remove_dir_all fails).
+    let trip_obstructed = service
+        .create_trip(CreateTripInput {
+            title: "Obstructed Assets".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let obstructed_dir = service.trip_assets_dir(&trip_obstructed.id);
+    fs::remove_dir_all(&obstructed_dir).unwrap();
+    fs::write(&obstructed_dir, b"not a directory").unwrap();
+
+    service
+        .delete_trip(&trip_obstructed.id)
+        .expect("delete_trip should succeed even when post-commit dir removal fails");
+    assert!(service.list_trips().unwrap().is_empty());
+}
+
+#[test]
+fn create_trip_prepares_asset_dir_before_commit_and_cleans_up_on_rollback() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+    let assets_root = vault_root.join("assets");
+
+    // 1) Filesystem failure when preparing the trip asset directory must fail
+    //    before SQLite commits any trip row.
+    fs::remove_dir_all(&assets_root).unwrap();
+    fs::write(&assets_root, b"obstructed assets root").unwrap();
+
+    let io_err = service
+        .create_trip(CreateTripInput {
+            title: "Blocked By FS".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .expect_err("create_trip should fail when asset directory cannot be created");
+    assert!(matches!(io_err, VaultError::Io(_)));
+    assert!(
+        service.list_trips().unwrap().is_empty(),
+        "failed asset dir creation must not leave a committed trip row in SQLite"
+    );
+
+    // Restore assets root.
+    fs::remove_file(&assets_root).unwrap();
+    fs::create_dir_all(&assets_root).unwrap();
+
+    // 2) SQLite rollback must clean up the newly created empty trip asset directory.
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER test_fail_trip_insert
+             BEFORE INSERT ON trips
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated trip insert failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let db_err = service
+        .create_trip(CreateTripInput {
+            title: "Rolled Back Trip".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .expect_err("create_trip should fail when SQLite rolls back");
+    assert!(matches!(db_err, VaultError::Db(_)));
+    assert!(service.list_trips().unwrap().is_empty());
+
+    let leftover_dirs: Vec<_> = fs::read_dir(&assets_root)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        leftover_dirs.is_empty(),
+        "rolled-back create_trip must clean up its empty per-trip asset directory"
+    );
+
+    // 3) Once DB succeeds, the per-trip asset directory exists on return.
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute_batch("DROP TRIGGER test_fail_trip_insert;")
+            .unwrap();
+    }
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Healthy Trip".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+    assert!(service.trip_assets_dir(&trip.id).is_dir());
+}

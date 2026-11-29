@@ -51,8 +51,10 @@ impl VaultService {
 
         let trip_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
+        let assets_dir = self.trip_assets_dir(&trip_id);
+        fs::create_dir_all(&assets_dir)?;
 
-        self.with_tx(|tx, _effects| {
+        let tx_result = self.with_tx(|tx, _effects| {
             tx.execute(
                 "INSERT INTO trips (id, title, start_date, camera_x, camera_y, camera_zoom, created_at, updated_at)
                  VALUES (?1, ?2, ?3, 0.0, 0.0, 1.0, ?4, ?4)",
@@ -63,9 +65,12 @@ impl VaultService {
                 insert_schedule_day_with_all_day_section(tx, &trip_id, sort_order as i64)?;
             }
             Ok(())
-        })?;
+        });
 
-        fs::create_dir_all(self.trip_assets_dir(&trip_id))?;
+        if let Err(err) = tx_result {
+            let _ = fs::remove_dir(&assets_dir);
+            return Err(err);
+        }
 
         Ok(Trip {
             id: trip_id,
@@ -240,20 +245,14 @@ impl VaultService {
     }
 
     pub fn delete_trip(&self, trip_id: &str) -> Result<(), VaultError> {
-        self.with_tx(|tx, _effects| {
+        self.with_tx(|tx, effects| {
             let deleted = tx.execute("DELETE FROM trips WHERE id = ?1", params![trip_id])?;
             if deleted == 0 {
                 return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
             }
+            effects.remove_trip_assets_dir(trip_id);
             Ok(())
-        })?;
-
-        let assets_dir = self.trip_assets_dir(trip_id);
-        if assets_dir.exists() {
-            fs::remove_dir_all(assets_dir)?;
-        }
-
-        Ok(())
+        })
     }
 
     pub fn update_trip_camera(&self, input: UpdateTripCameraInput) -> Result<Trip, VaultError> {

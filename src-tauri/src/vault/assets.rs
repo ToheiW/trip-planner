@@ -7,7 +7,6 @@ use uuid::Uuid;
 use super::types::VaultError;
 use super::VaultService;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PostCommitEffect {
     RemoveAssetFile(String),
@@ -24,13 +23,11 @@ impl PostCommitEffects {
         Self::default()
     }
 
-    #[allow(dead_code)]
     pub(super) fn remove_asset_file(&mut self, rel_path: impl Into<String>) {
         self.effects
             .push(PostCommitEffect::RemoveAssetFile(rel_path.into()));
     }
 
-    #[allow(dead_code)]
     pub(super) fn remove_trip_assets_dir(&mut self, trip_id: impl Into<String>) {
         self.effects
             .push(PostCommitEffect::RemoveTripAssetsDir(trip_id.into()));
@@ -56,29 +53,26 @@ pub(super) fn trip_assets_dir_for(vault_root: &Path, trip_id: &str) -> PathBuf {
     vault_root.join("assets").join(trip_id)
 }
 
-impl VaultService {
-    pub(super) fn cleanup_orphan_asset(
-        &self,
-        conn: &Connection,
-        rel_path: Option<&str>,
-    ) -> Result<(), VaultError> {
-        let Some(path) = rel_path else {
-            return Ok(());
-        };
-        let still_referenced: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM cards WHERE image_path = ?1)",
-            params![path],
-            |row| row.get(0),
-        )?;
-        if !still_referenced {
-            let full_path = self.vault_root.join(path);
-            if full_path.exists() {
-                fs::remove_file(full_path)?;
-            }
-        }
-        Ok(())
+pub(super) fn queue_orphan_asset_cleanup(
+    conn: &Connection,
+    effects: &mut PostCommitEffects,
+    rel_path: Option<&str>,
+) -> Result<(), VaultError> {
+    let Some(path) = rel_path else {
+        return Ok(());
+    };
+    let still_referenced: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cards WHERE image_path = ?1)",
+        params![path],
+        |row| row.get(0),
+    )?;
+    if !still_referenced {
+        effects.remove_asset_file(path);
     }
+    Ok(())
+}
 
+impl VaultService {
     pub(super) fn write_trip_asset(
         &self,
         trip_id: &str,
