@@ -1,0 +1,1975 @@
+use super::*;
+use rusqlite::{params, Connection};
+use std::fs;
+use tempfile::TempDir;
+
+#[test]
+fn opens_an_existing_vault_created_before_the_snapshot_boundary() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    fs::create_dir_all(vault_root.join("assets/existing-trip")).unwrap();
+    let fixture = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+    fixture
+        .execute_batch(include_str!("../../tests/fixtures/existing_vault.sql"))
+        .unwrap();
+    drop(fixture);
+
+    let service = VaultService::open(vault_root).expect("existing Vault should open");
+
+    let trips = service.list_trips().expect("existing Trips should load");
+    assert_eq!(trips.len(), 1);
+    assert_eq!(trips[0].id, "existing-trip");
+    assert_eq!(trips[0].title, "Saved Siquijor Trip");
+    assert_eq!(trips[0].day_count, 1);
+
+    let snapshot = service
+        .get_trip_snapshot("existing-trip")
+        .expect("existing Trip snapshot should load");
+    assert_eq!(snapshot.cards.len(), 1);
+    assert_eq!(snapshot.cards[0].title.as_deref(), Some("Coco Grove"));
+    assert_eq!(snapshot.groups.len(), 1);
+    assert_eq!(snapshot.groups[0].title, "Stay");
+    assert_eq!(snapshot.schedule_days.len(), 1);
+    assert_eq!(snapshot.schedule_days[0].sections.len(), 1);
+    assert_eq!(
+        snapshot.schedule_days[0].sections[0].entries[0]
+            .linked_card
+            .as_ref()
+            .and_then(|card| card.title.as_deref()),
+        Some("Coco Grove")
+    );
+}
+
+#[test]
+fn trip_snapshot_keeps_canvas_and_schedule_consistent_during_a_concurrent_write() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let reader = VaultService::open(vault_root.clone()).unwrap();
+    let writer = VaultService::open(vault_root).unwrap();
+    let trip = reader
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let card = reader
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Old title".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+    let section_id = reader.get_trip_schedule_days(&trip.id).unwrap()[0].sections[0]
+        .id
+        .clone();
+    reader
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id,
+            card_id: card.id.clone(),
+            notes: None,
+        })
+        .unwrap();
+
+    let snapshot = reader
+        .get_trip_snapshot_after_canvas_read(&trip.id, || {
+            writer
+                .update_card(UpdateCardInput {
+                    id: card.id.clone(),
+                    title: Some("New title".into()),
+                    notes: None,
+                    source_url: None,
+                })
+                .unwrap();
+        })
+        .unwrap();
+
+    assert_eq!(snapshot.cards[0].title.as_deref(), Some("Old title"));
+    assert_eq!(
+        snapshot.schedule_days[0].sections[0].entries[0]
+            .linked_card
+            .as_ref()
+            .and_then(|linked| linked.title.as_deref()),
+        Some("Old title")
+    );
+    assert_eq!(
+        writer.list_cards(&trip.id).unwrap()[0].title.as_deref(),
+        Some("New title")
+    );
+}
+
+#[test]
+fn open_initializes_vault_directories_and_database_offline() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+
+    let service = VaultService::open(vault_root.clone()).expect("open should succeed");
+
+    assert!(vault_root.exists(), "Vault root should be created");
+    assert!(vault_root.join("assets").exists(), "assets dir should be created");
+    assert!(vault_root.join("trip_planner.db").exists(), "SQLite db should be created");
+
+    let trips = service.list_trips().expect("list_trips should succeed");
+    assert!(trips.is_empty());
+}
+
+#[test]
+fn create_trip_defaults_to_three_days_each_with_all_day_section_and_persists() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let created = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor Getaway".into(),
+            start_date: Some("2026-06-12".into()),
+            day_count: None,
+        })
+        .expect("create_trip should succeed");
+
+    assert_eq!(created.title, "Siquijor Getaway");
+    assert_eq!(created.start_date.as_deref(), Some("2026-06-12"));
+    assert_eq!(created.day_count, 3);
+    assert_eq!(created.camera_zoom, 1.0);
+    assert!(service.trip_assets_dir(&created.id).exists());
+
+    let days = service
+        .get_trip_schedule_days(&created.id)
+        .expect("get_trip_schedule_days should succeed");
+    assert_eq!(days.len(), 3);
+    for (idx, day) in days.iter().enumerate() {
+        assert_eq!(day.sort_order, idx as i64);
+        assert_eq!(day.sections.len(), 1);
+        assert_eq!(day.sections[0].name, "All-Day");
+        assert!(day.sections[0].is_default_all_day);
+        assert_eq!(day.sections[0].sort_order, 0);
+    }
+
+    // Re-open VaultService from disk to verify offline persistence
+    drop(service);
+    let reopened = VaultService::open(vault_root).unwrap();
+    let trips = reopened.list_trips().unwrap();
+    assert_eq!(trips.len(), 1);
+    assert_eq!(trips[0].id, created.id);
+    assert_eq!(trips[0].day_count, 3);
+}
+
+#[test]
+fn create_trip_supports_custom_day_count_and_rejects_invalid_input() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let created = service
+        .create_trip(CreateTripInput {
+            title: "  Weekend in Kyoto  ".into(),
+            start_date: None,
+            day_count: Some(5),
+        })
+        .unwrap();
+    assert_eq!(created.title, "Weekend in Kyoto");
+    assert_eq!(created.start_date, None);
+    assert_eq!(created.day_count, 5);
+
+    let empty_title = service.create_trip(CreateTripInput {
+        title: "   ".into(),
+        start_date: None,
+        day_count: None,
+    });
+    assert!(matches!(empty_title, Err(VaultError::Validation(_))));
+
+    let zero_days = service.create_trip(CreateTripInput {
+        title: "Zero Days".into(),
+        start_date: None,
+        day_count: Some(0),
+    });
+    assert!(matches!(zero_days, Err(VaultError::Validation(_))));
+}
+
+#[test]
+fn update_trip_edits_metadata_and_adds_days_with_all_day_sections() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let created = service
+        .create_trip(CreateTripInput {
+            title: "Draft Trip".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+
+    let updated = service
+        .update_trip(UpdateTripInput {
+            id: created.id.clone(),
+            title: "Confirmed Bohol Trip".into(),
+            start_date: Some("2026-07-01".into()),
+            day_count: Some(4),
+            trim_mode: None,
+        })
+        .expect("update_trip should succeed");
+
+    assert_eq!(updated.title, "Confirmed Bohol Trip");
+    assert_eq!(updated.start_date.as_deref(), Some("2026-07-01"));
+    assert_eq!(updated.day_count, 4);
+
+    let days = service.get_trip_schedule_days(&created.id).unwrap();
+    assert_eq!(days.len(), 4);
+    assert_eq!(days[2].sort_order, 2);
+    assert_eq!(days[3].sort_order, 3);
+    assert_eq!(days[3].sections[0].name, "All-Day");
+    assert!(days[3].sections[0].is_default_all_day);
+
+    // Decreasing day_count to 2 removes trailing days
+    let trimmed = service
+        .update_trip(UpdateTripInput {
+            id: created.id.clone(),
+            title: "Confirmed Bohol Trip".into(),
+            start_date: None,
+            day_count: Some(2),
+            trim_mode: None,
+        })
+        .unwrap();
+    assert_eq!(trimmed.day_count, 2);
+    assert_eq!(trimmed.start_date, None);
+    assert_eq!(service.get_trip_schedule_days(&created.id).unwrap().len(), 2);
+
+    // Unknown trip returns NotFound
+    let missing = service.update_trip(UpdateTripInput {
+        id: "nonexistent".into(),
+        title: "X".into(),
+        start_date: None,
+        day_count: None,
+        trim_mode: None,
+    });
+    assert!(matches!(missing, Err(VaultError::NotFound(_))));
+}
+
+#[test]
+fn delete_trip_removes_sqlite_records_and_assets_directory() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let created = service
+        .create_trip(CreateTripInput {
+            title: "Delete Me".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+
+    let assets_dir = service.trip_assets_dir(&created.id);
+    fs::write(assets_dir.join("photo.jpg"), b"fake-image-bytes").unwrap();
+    assert!(assets_dir.join("photo.jpg").exists());
+
+    service
+        .delete_trip(&created.id)
+        .expect("delete_trip should succeed");
+
+    assert!(service.list_trips().unwrap().is_empty());
+    assert!(!assets_dir.exists(), "trip asset directory should be removed");
+    assert!(matches!(
+        service.get_trip_schedule_days(&created.id),
+        Err(VaultError::NotFound(_))
+    ));
+
+    let missing = service.delete_trip(&created.id);
+    assert!(matches!(missing, Err(VaultError::NotFound(_))));
+}
+
+#[test]
+fn create_section_adds_custom_sections_and_rejects_empty_or_duplicate_names() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_id = &days[0].id;
+
+    let morning = service
+        .create_section(day1_id, "Morning")
+        .expect("create_section should succeed");
+    assert_eq!(morning.name, "Morning");
+    assert!(!morning.is_default_all_day);
+    assert_eq!(morning.sort_order, 1);
+    assert!(morning.entries.is_empty());
+
+    let evening = service
+        .create_section(day1_id, "  Sunset Drinks  ")
+        .expect("create_section should trim");
+    assert_eq!(evening.name, "Sunset Drinks");
+    assert_eq!(evening.sort_order, 2);
+
+    let updated_days = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(updated_days[0].sections.len(), 3);
+    assert_eq!(updated_days[0].sections[0].name, "All-Day");
+    assert_eq!(updated_days[0].sections[1].name, "Morning");
+    assert_eq!(updated_days[0].sections[2].name, "Sunset Drinks");
+
+    // Empty or duplicate (case-insensitive) should fail validation
+    assert!(matches!(
+        service.create_section(day1_id, "   "),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.create_section(day1_id, "morning"),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.create_section(day1_id, "All-Day"),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.create_section("nonexistent-day", "Afternoon"),
+        Err(VaultError::NotFound(_))
+    ));
+}
+
+#[test]
+fn rename_and_reorder_custom_sections_protects_all_day_and_validates() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Bohol".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day_id = &days[0].id;
+    let all_day_id = &days[0].sections[0].id;
+
+    let sec_a = service.create_section(day_id, "Morning").unwrap();
+    let sec_b = service.create_section(day_id, "Afternoon").unwrap();
+
+    // Cannot rename All-Day
+    assert!(matches!(
+        service.rename_section(all_day_id, "Anything"),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Cannot rename to empty or duplicate
+    assert!(matches!(
+        service.rename_section(&sec_a.id, "  "),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.rename_section(&sec_a.id, "afternoon"),
+        Err(VaultError::Validation(_))
+    ));
+
+    let renamed = service
+        .rename_section(&sec_a.id, "Early Morning")
+        .expect("rename_section should succeed");
+    assert_eq!(renamed.name, "Early Morning");
+
+    // Reorder custom sections: put Afternoon before Early Morning (All-Day stays first)
+    service
+        .reorder_sections(
+            day_id,
+            &[
+                all_day_id.clone(),
+                sec_b.id.clone(),
+                sec_a.id.clone(),
+            ],
+        )
+        .expect("reorder_sections should succeed");
+
+    let updated = service.get_trip_schedule_days(&trip.id).unwrap();
+    let names: Vec<&str> = updated[0]
+        .sections
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["All-Day", "Afternoon", "Early Morning"]);
+
+    // Cannot move All-Day out of first position
+    assert!(matches!(
+        service.reorder_sections(
+            day_id,
+            &[sec_b.id.clone(), all_day_id.clone(), sec_a.id.clone()]
+        ),
+        Err(VaultError::Validation(_))
+    ));
+}
+
+#[test]
+fn standalone_schedule_entry_crud_persists_and_validates() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Palawan".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let all_day_id = &days[0].sections[0].id;
+
+    // Create standalone entries
+    let flight = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: all_day_id.clone(),
+            title: "  Flight arrives 10:30am  ".into(),
+            notes: Some("Terminal 3".into()),
+        })
+        .expect("create_standalone_entry should succeed");
+    assert_eq!(flight.title.as_deref(), Some("Flight arrives 10:30am"));
+    assert_eq!(flight.notes.as_deref(), Some("Terminal 3"));
+    assert_eq!(flight.card_id, None);
+    assert_eq!(flight.sort_order, 0);
+
+    let ferry = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: all_day_id.clone(),
+            title: "Port Barton van".into(),
+            notes: Some("   ".into()),
+        })
+        .unwrap();
+    assert_eq!(ferry.notes, None);
+    assert_eq!(ferry.sort_order, 1);
+
+    // Reject empty title
+    assert!(matches!(
+        service.create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: all_day_id.clone(),
+            title: "   ".into(),
+            notes: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Update entry
+    let updated = service
+        .update_schedule_entry(UpdateScheduleEntryInput {
+            id: flight.id.clone(),
+            title: Some("Flight arrives 11:00am".into()),
+            notes: Some("Delayed 30m".into()),
+        })
+        .expect("update_schedule_entry should succeed");
+    assert_eq!(updated.title.as_deref(), Some("Flight arrives 11:00am"));
+    assert_eq!(updated.notes.as_deref(), Some("Delayed 30m"));
+
+    // Delete entry
+    service
+        .delete_schedule_entry(&flight.id)
+        .expect("delete_schedule_entry should succeed");
+
+    let reloaded = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(reloaded[0].sections[0].entries.len(), 1);
+    assert_eq!(reloaded[0].sections[0].entries[0].id, ferry.id);
+    assert_eq!(reloaded[0].sections[0].entries[0].sort_order, 0);
+
+    assert!(matches!(
+        service.delete_schedule_entry(&flight.id),
+        Err(VaultError::NotFound(_))
+    ));
+}
+
+#[test]
+fn delete_section_protects_all_day_and_migrates_entries_into_all_day() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day_id = &days[0].id;
+    let all_day_id = &days[0].sections[0].id;
+
+    let morning = service.create_section(day_id, "Morning").unwrap();
+    let evening = service.create_section(day_id, "Evening").unwrap();
+
+    // Existing entry in All-Day
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: all_day_id.clone(),
+            title: "Scooter rental".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    // Two entries in Morning
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: morning.id.clone(),
+            title: "Cambugahay Falls".into(),
+            notes: None,
+        })
+        .unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: morning.id.clone(),
+            title: "Salagdoong Beach".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    // Cannot delete All-Day
+    assert!(matches!(
+        service.delete_section(all_day_id),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Deleting Morning moves its entries to All-Day in order after existing All-Day entries
+    service
+        .delete_section(&morning.id)
+        .expect("delete_section should succeed");
+
+    let updated = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(updated[0].sections.len(), 2);
+    assert_eq!(updated[0].sections[0].id, *all_day_id);
+    assert_eq!(updated[0].sections[1].id, evening.id);
+    assert_eq!(updated[0].sections[1].sort_order, 1);
+
+    let all_day_titles: Vec<&str> = updated[0].sections[0]
+        .entries
+        .iter()
+        .map(|e| e.title.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        all_day_titles,
+        vec!["Scooter rental", "Cambugahay Falls", "Salagdoong Beach"]
+    );
+
+    assert!(matches!(
+        service.delete_section(&morning.id),
+        Err(VaultError::NotFound(_))
+    ));
+}
+
+#[test]
+fn move_schedule_entry_reorders_within_section_and_moves_across_sections_and_days() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_all_day = &days[0].sections[0].id;
+    let day2_all_day = &days[1].sections[0].id;
+    let day1_morning = service.create_section(&days[0].id, "Morning").unwrap();
+
+    let e1 = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_all_day.clone(),
+            title: "First".into(),
+            notes: None,
+        })
+        .unwrap();
+    let e2 = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_all_day.clone(),
+            title: "Second".into(),
+            notes: None,
+        })
+        .unwrap();
+    let e3 = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_all_day.clone(),
+            title: "Third".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    // 1. Reorder within same section: move Third to index 0 -> [Third, First, Second]
+    service
+        .move_schedule_entry(MoveScheduleEntryInput {
+            entry_id: e3.id.clone(),
+            target_section_id: day1_all_day.clone(),
+            target_index: 0,
+        })
+        .expect("reorder within section should succeed");
+
+    let d = service.get_trip_schedule_days(&trip.id).unwrap();
+    let titles: Vec<&str> = d[0].sections[0]
+        .entries
+        .iter()
+        .map(|e| e.title.as_deref().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Third", "First", "Second"]);
+
+    // 2. Move across sections on same day: move First to Morning index 0
+    service
+        .move_schedule_entry(MoveScheduleEntryInput {
+            entry_id: e1.id.clone(),
+            target_section_id: day1_morning.id.clone(),
+            target_index: 0,
+        })
+        .expect("move across sections should succeed");
+
+    let d = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(d[0].sections[0].entries.len(), 2);
+    assert_eq!(d[0].sections[1].entries.len(), 1);
+    assert_eq!(d[0].sections[1].entries[0].id, e1.id);
+
+    // 3. Move across days: move Second to Day 2 All-Day
+    service
+        .move_schedule_entry(MoveScheduleEntryInput {
+            entry_id: e2.id.clone(),
+            target_section_id: day2_all_day.clone(),
+            target_index: 0,
+        })
+        .expect("move across days should succeed");
+
+    let d = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(d[0].sections[0].entries.len(), 1);
+    assert_eq!(d[0].sections[0].entries[0].id, e3.id);
+    assert_eq!(d[1].sections[0].entries.len(), 1);
+    assert_eq!(d[1].sections[0].entries[0].id, e2.id);
+}
+
+#[test]
+fn reorder_days_moves_sections_and_entries_atomically_and_validates() {
+    let dir = TempDir::new().unwrap();
+    let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: Some("2026-06-12".into()),
+            day_count: Some(3),
+        })
+        .unwrap();
+
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let d1_id = days[0].id.clone();
+    let d2_id = days[1].id.clone();
+    let d3_id = days[2].id.clone();
+
+    // Populate Day 1, Day 2, Day 3 with custom sections and entries
+    let d1_morning = service.create_section(&d1_id, "Morning").unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: d1_morning.id.clone(),
+            title: "D1 Ferry".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    let d2_evening = service.create_section(&d2_id, "Evening").unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: days[1].sections[0].id.clone(),
+            title: "D2 Resort".into(),
+            notes: None,
+        })
+        .unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: d2_evening.id.clone(),
+            title: "D2 Sunset".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    // Validation: missing day, duplicate day, unknown trip
+    assert!(matches!(
+        service.reorder_days(&trip.id, &[d1_id.clone(), d2_id.clone()]),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.reorder_days(&trip.id, &[d1_id.clone(), d1_id.clone(), d3_id.clone()]),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.reorder_days("nonexistent-trip", &[d1_id.clone(), d2_id.clone(), d3_id.clone()]),
+        Err(VaultError::NotFound(_))
+    ));
+
+    // Reorder: [Day 3, Day 1, Day 2]
+    service
+        .reorder_days(&trip.id, &[d3_id.clone(), d1_id.clone(), d2_id.clone()])
+        .expect("reorder_days should succeed");
+
+    let reordered = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(reordered.len(), 3);
+    assert_eq!(reordered[0].id, d3_id);
+    assert_eq!(reordered[0].sort_order, 0);
+    assert_eq!(reordered[1].id, d1_id);
+    assert_eq!(reordered[1].sort_order, 1);
+    assert_eq!(reordered[1].sections[1].name, "Morning");
+    assert_eq!(reordered[1].sections[1].entries[0].title.as_deref(), Some("D1 Ferry"));
+    assert_eq!(reordered[2].id, d2_id);
+    assert_eq!(reordered[2].sort_order, 2);
+    assert_eq!(reordered[2].sections[0].entries[0].title.as_deref(), Some("D2 Resort"));
+    assert_eq!(reordered[2].sections[1].name, "Evening");
+    assert_eq!(reordered[2].sections[1].entries[0].title.as_deref(), Some("D2 Sunset"));
+}
+
+#[test]
+fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
+    let dir = TempDir::new().unwrap();
+    let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(4),
+        })
+        .unwrap();
+
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let d2_all_day = days[1].sections[0].id.clone();
+    let d3_all_day = days[2].sections[0].id.clone();
+    let d4_all_day = days[3].sections[0].id.clone();
+
+    // Day 2 already has an entry in All-Day
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: d2_all_day.clone(),
+            title: "D2 Existing".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    // Day 3 has an entry in All-Day and a custom section entry
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: d3_all_day,
+            title: "D3 All-Day".into(),
+            notes: None,
+        })
+        .unwrap();
+    let d3_evening = service.create_section(&days[2].id, "Evening").unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: d3_evening.id,
+            title: "D3 Evening".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    // Day 4 has an entry
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: d4_all_day,
+            title: "D4 Morning Ferry".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    // Trimming to 2 days without trim_mode must fail when trimmed days have entries
+    let missing_mode = service.update_trip(UpdateTripInput {
+        id: trip.id.clone(),
+        title: "Siquijor".into(),
+        start_date: None,
+        day_count: Some(2),
+        trim_mode: None,
+    });
+    assert!(matches!(missing_mode, Err(VaultError::Validation(_))));
+    assert_eq!(service.get_trip_schedule_days(&trip.id).unwrap().len(), 4);
+
+    // Mode 1: move_to_last_day_all_day rescues Day 3 & Day 4 entries into Day 2 All-Day in order
+    let rescued = service
+        .update_trip(UpdateTripInput {
+            id: trip.id.clone(),
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+            trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+        })
+        .expect("move_to_last_day_all_day trim should succeed");
+    assert_eq!(rescued.day_count, 2);
+
+    let after_rescue = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(after_rescue.len(), 2);
+    let d2_titles: Vec<&str> = after_rescue[1].sections[0]
+        .entries
+        .iter()
+        .filter_map(|e| e.title.as_deref())
+        .collect();
+    assert_eq!(
+        d2_titles,
+        vec!["D2 Existing", "D3 All-Day", "D3 Evening", "D4 Morning Ferry"]
+    );
+
+    // Mode 2: delete_entries removes Day 2 and its entries when trimming from 2 -> 1
+    let deleted = service
+        .update_trip(UpdateTripInput {
+            id: trip.id.clone(),
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(1),
+            trim_mode: Some(TrimDaysMode::DeleteEntries),
+        })
+        .expect("delete_entries trim should succeed");
+    assert_eq!(deleted.day_count, 1);
+
+    let after_delete = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(after_delete.len(), 1);
+    assert!(after_delete[0].sections[0].entries.is_empty());
+
+    // Growing back to 3 and trimming empty Day 3 -> 2 succeeds with trim_mode: None
+    service
+        .update_trip(UpdateTripInput {
+            id: trip.id.clone(),
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(3),
+            trim_mode: None,
+        })
+        .unwrap();
+    let trimmed_empty = service
+        .update_trip(UpdateTripInput {
+            id: trip.id.clone(),
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+            trim_mode: None,
+        })
+        .expect("trimming empty trailing days should succeed without trim_mode");
+    assert_eq!(trimmed_empty.day_count, 2);
+}
+
+#[test]
+fn create_card_and_list_cards_persist_blank_text_and_link_cards() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let blank = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: None,
+            notes: None,
+            source_url: None,
+            pos_x: 120.5,
+            pos_y: 80.0,
+        })
+        .expect("blank card should be created");
+
+    assert_eq!(blank.trip_id, trip.id);
+    assert_eq!(blank.pos_x, 120.5);
+    assert_eq!(blank.pos_y, 80.0);
+    assert_eq!(blank.width, 240.0);
+    assert_eq!(blank.image_fit, "fill");
+    assert_eq!(blank.title, None);
+
+    let link = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("  airbnb.com  ".into()),
+            notes: Some("Oceanfront villa".into()),
+            source_url: Some("https://www.airbnb.com/rooms/123".into()),
+            pos_x: 400.0,
+            pos_y: 220.0,
+        })
+        .expect("link card should be created");
+
+    assert_eq!(link.title.as_deref(), Some("airbnb.com"));
+    assert_eq!(link.notes.as_deref(), Some("Oceanfront villa"));
+    assert_eq!(
+        link.source_url.as_deref(),
+        Some("https://www.airbnb.com/rooms/123")
+    );
+
+    let cards = service.list_cards(&trip.id).unwrap();
+    assert_eq!(cards.len(), 2);
+
+    // Missing trip returns NotFound
+    let missing = service.create_card(CreateCardInput {
+        trip_id: "nonexistent".into(),
+        title: None,
+        notes: None,
+        source_url: None,
+        pos_x: 0.0,
+        pos_y: 0.0,
+    });
+    assert!(matches!(missing, Err(VaultError::NotFound(_))));
+}
+
+#[test]
+fn update_card_position_and_delete_card_persist_changes() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Palawan".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Old Title".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+
+    let updated = service
+        .update_card(UpdateCardInput {
+            id: card.id.clone(),
+            title: Some("El Nido Lagoon".into()),
+            notes: Some("Book kayak early".into()),
+            source_url: Some("https://example.com/lagoon".into()),
+        })
+        .expect("update_card should succeed");
+
+    assert_eq!(updated.title.as_deref(), Some("El Nido Lagoon"));
+    assert_eq!(updated.notes.as_deref(), Some("Book kayak early"));
+    assert_eq!(
+        updated.source_url.as_deref(),
+        Some("https://example.com/lagoon")
+    );
+    assert_eq!(updated.pos_x, 10.0);
+
+    let moved = service
+        .update_card_position(UpdateCardPositionInput {
+            id: card.id.clone(),
+            pos_x: 345.5,
+            pos_y: -120.25,
+        })
+        .expect("update_card_position should succeed");
+
+    assert_eq!(moved.pos_x, 345.5);
+    assert_eq!(moved.pos_y, -120.25);
+    assert_eq!(moved.title.as_deref(), Some("El Nido Lagoon"));
+
+    service
+        .delete_card(&card.id, None)
+        .expect("delete_card should succeed");
+    assert!(service.list_cards(&trip.id).unwrap().is_empty());
+
+    let missing = service.delete_card(&card.id, None);
+    assert!(matches!(missing, Err(VaultError::NotFound(_))));
+}
+
+#[test]
+fn update_trip_camera_persists_pan_zoom_and_initialized_flag() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Bohol".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+    assert!(!trip.camera_initialized);
+    assert_eq!(trip.camera_x, 0.0);
+    assert_eq!(trip.camera_y, 0.0);
+    assert_eq!(trip.camera_zoom, 1.0);
+
+    let updated = service
+        .update_trip_camera(UpdateTripCameraInput {
+            trip_id: trip.id.clone(),
+            camera_x: -180.5,
+            camera_y: 95.25,
+            camera_zoom: 1.4,
+        })
+        .expect("update_trip_camera should succeed");
+
+    assert!(updated.camera_initialized);
+    assert_eq!(updated.camera_x, -180.5);
+    assert_eq!(updated.camera_y, 95.25);
+    assert_eq!(updated.camera_zoom, 1.4);
+
+    drop(service);
+    let reopened = VaultService::open(vault_root).unwrap();
+    let trips = reopened.list_trips().unwrap();
+    assert!(trips[0].camera_initialized);
+    assert_eq!(trips[0].camera_x, -180.5);
+    assert_eq!(trips[0].camera_y, 95.25);
+    assert_eq!(trips[0].camera_zoom, 1.4);
+
+    let invalid_zoom = reopened.update_trip_camera(UpdateTripCameraInput {
+        trip_id: trip.id,
+        camera_x: 0.0,
+        camera_y: 0.0,
+        camera_zoom: 0.0,
+    });
+    assert!(matches!(invalid_zoom, Err(VaultError::Validation(_))));
+}
+
+#[test]
+fn create_card_from_image_bytes_and_file_save_verbatim_and_normalize_size() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let raw_png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload-123".to_vec();
+    let bytes_card = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: raw_png_bytes.clone(),
+            extension: "png".into(),
+            pos_x: 120.0,
+            pos_y: 80.0,
+            title: None,
+        })
+        .expect("create_card_from_image_bytes should succeed");
+
+    let rel_path = bytes_card
+        .image_path
+        .as_deref()
+        .expect("image_path should be set");
+    assert!(rel_path.starts_with(&format!("assets/{}/", trip.id)));
+    assert!(rel_path.ends_with(".png"));
+    assert_eq!(bytes_card.image_fit, "fill");
+    assert_eq!(bytes_card.width, 240.0);
+    assert_eq!(bytes_card.image_height, 160.0);
+    assert_eq!(fs::read(vault_root.join(rel_path)).unwrap(), raw_png_bytes);
+
+    let external_file = tmp.path().join("beach-sunset.JPEG");
+    let raw_jpg_bytes = b"\xff\xd8\xff\xe0fake-jpeg-payload".to_vec();
+    fs::write(&external_file, &raw_jpg_bytes).unwrap();
+
+    let file_card = service
+        .create_card_from_image_file(CreateCardFromImageFileInput {
+            trip_id: trip.id.clone(),
+            file_path: external_file.to_string_lossy().into_owned(),
+            pos_x: 300.0,
+            pos_y: 200.0,
+        })
+        .expect("create_card_from_image_file should succeed");
+
+    let file_rel = file_card
+        .image_path
+        .as_deref()
+        .expect("image_path should be set");
+    assert!(file_rel.starts_with(&format!("assets/{}/", trip.id)));
+    assert!(file_rel.ends_with(".jpeg"));
+    assert_eq!(file_card.image_fit, "fill");
+    assert_eq!(file_card.width, 240.0);
+    assert_eq!(file_card.image_height, 160.0);
+    assert_eq!(fs::read(vault_root.join(file_rel)).unwrap(), raw_jpg_bytes);
+
+    let empty_err = service.create_card_from_image_bytes(CreateCardFromImageBytesInput {
+        trip_id: trip.id,
+        bytes: vec![],
+        extension: "png".into(),
+        pos_x: 0.0,
+        pos_y: 0.0,
+        title: None,
+    });
+    assert!(matches!(empty_err, Err(VaultError::Validation(_))));
+}
+
+#[test]
+fn attach_and_replace_card_image_and_delete_card_cleans_up_orphans() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Palawan".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Lagoon".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+    let img1_bytes = b"\x89PNG\r\n\x1a\nfirst-image".to_vec();
+    let attached1 = service
+        .attach_image_bytes_to_card(AttachImageBytesInput {
+            card_id: card.id.clone(),
+            bytes: img1_bytes.clone(),
+            extension: "png".into(),
+        })
+        .expect("attach_image_bytes_to_card should succeed");
+
+    let rel1 = attached1.image_path.clone().unwrap();
+    assert!(vault_root.join(&rel1).exists());
+    assert_eq!(fs::read(vault_root.join(&rel1)).unwrap(), img1_bytes);
+
+    let external_img2 = tmp.path().join("second.webp");
+    let img2_bytes = b"RIFFxxxxWEBPsecond-image".to_vec();
+    fs::write(&external_img2, &img2_bytes).unwrap();
+
+    let attached2 = service
+        .attach_image_file_to_card(AttachImageFileInput {
+            card_id: card.id.clone(),
+            file_path: external_img2.to_string_lossy().into_owned(),
+        })
+        .expect("attach_image_file_to_card should succeed");
+
+    let rel2 = attached2.image_path.clone().unwrap();
+    assert_ne!(rel1, rel2);
+    assert!(!vault_root.join(&rel1).exists(), "replaced image should be deleted");
+    assert!(vault_root.join(&rel2).exists());
+
+    service
+        .delete_card(&card.id, None)
+        .expect("delete_card should succeed");
+    assert!(!vault_root.join(&rel2).exists(), "deleted card image should be cleaned up");
+}
+
+#[test]
+fn update_card_image_fit_and_size_persist_and_clamp_bounds() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siargao".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let card = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: b"\x89PNG\r\n\x1a\npayload".to_vec(),
+            extension: "png".into(),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            title: None,
+        })
+        .unwrap();
+
+    let fitted = service
+        .update_card_image_fit(UpdateCardImageFitInput {
+            id: card.id.clone(),
+            image_fit: "fit".into(),
+        })
+        .expect("update_card_image_fit should succeed");
+    assert_eq!(fitted.image_fit, "fit");
+
+    let invalid_fit = service.update_card_image_fit(UpdateCardImageFitInput {
+        id: card.id.clone(),
+        image_fit: "stretch".into(),
+    });
+    assert!(matches!(invalid_fit, Err(VaultError::Validation(_))));
+
+    let resized = service
+        .update_card_size(UpdateCardSizeInput {
+            id: card.id.clone(),
+            width: 420.0,
+            image_height: 280.0,
+        })
+        .expect("update_card_size should succeed");
+    assert_eq!(resized.width, 420.0);
+    assert_eq!(resized.image_height, 280.0);
+
+    // Clamping to min/max bounds
+    let clamped_min = service
+        .update_card_size(UpdateCardSizeInput {
+            id: card.id.clone(),
+            width: 40.0,
+            image_height: 10.0,
+        })
+        .unwrap();
+    assert_eq!(clamped_min.width, 180.0);
+    assert_eq!(clamped_min.image_height, 100.0);
+
+    let clamped_max = service
+        .update_card_size(UpdateCardSizeInput {
+            id: card.id.clone(),
+            width: 1200.0,
+            image_height: 999.0,
+        })
+        .unwrap();
+    assert_eq!(clamped_max.width, 640.0);
+    assert_eq!(clamped_max.image_height, 600.0);
+
+    drop(service);
+    let reopened = VaultService::open(vault_root).unwrap();
+    let cards = reopened.list_cards(&trip.id).unwrap();
+    assert_eq!(cards[0].image_fit, "fit");
+    assert_eq!(cards[0].width, 640.0);
+    assert_eq!(cards[0].image_height, 600.0);
+}
+
+#[test]
+fn group_crud_nesting_wrap_width_and_validation() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+    let other_trip = service
+        .create_trip(CreateTripInput {
+            title: "Bohol".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let root_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: None,
+            title: "  Siquijor  ".into(),
+            color: Some("sky".into()),
+            pos_x: 120.0,
+            pos_y: 80.0,
+            wrap_width: Some(640.0),
+        })
+        .expect("create root group should succeed");
+
+    assert_eq!(root_group.title, "Siquijor");
+    assert_eq!(root_group.color, "sky");
+    assert_eq!(root_group.parent_group_id, None);
+    assert_eq!(root_group.pos_x, 120.0);
+    assert_eq!(root_group.pos_y, 80.0);
+    assert_eq!(root_group.wrap_width, Some(640.0));
+
+    let stay_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: Some(root_group.id.clone()),
+            title: "Stay".into(),
+            color: Some("mint".into()),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .expect("create nested child group should succeed");
+    assert_eq!(stay_group.parent_group_id.as_deref(), Some(root_group.id.as_str()));
+    assert_eq!(stay_group.sort_order, 0);
+
+    let beachfront = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: Some(stay_group.id.clone()),
+            title: "Beachfront".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .expect("create 3rd level nested group should succeed");
+    assert_eq!(beachfront.parent_group_id.as_deref(), Some(stay_group.id.as_str()));
+    assert_eq!(beachfront.color, "sky");
+
+    let updated = service
+        .update_group(UpdateGroupInput {
+            id: root_group.id.clone(),
+            title: "Siquijor Island".into(),
+            color: "peach".into(),
+        })
+        .expect("update_group should succeed");
+    assert_eq!(updated.title, "Siquijor Island");
+    assert_eq!(updated.color, "peach");
+
+    let moved = service
+        .update_group_position(UpdateGroupPositionInput {
+            id: root_group.id.clone(),
+            pos_x: 310.5,
+            pos_y: -45.0,
+        })
+        .expect("update_group_position should succeed");
+    assert_eq!(moved.pos_x, 310.5);
+    assert_eq!(moved.pos_y, -45.0);
+
+    let resized = service
+        .update_group_wrap_width(UpdateGroupWrapWidthInput {
+            id: root_group.id.clone(),
+            wrap_width: Some(820.0),
+        })
+        .expect("update_group_wrap_width should succeed");
+    assert_eq!(resized.wrap_width, Some(820.0));
+
+    // Validation: empty title, invalid wrap_width, cross-trip parent
+    assert!(matches!(
+        service.create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: None,
+            title: "   ".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.update_group_wrap_width(UpdateGroupWrapWidthInput {
+            id: root_group.id.clone(),
+            wrap_width: Some(40.0),
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.create_group(CreateGroupInput {
+            trip_id: other_trip.id.clone(),
+            parent_group_id: Some(root_group.id.clone()),
+            title: "Cross-trip".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Reopen vault to confirm SQLite persistence
+    drop(service);
+    let reopened = VaultService::open(vault_root).unwrap();
+    let groups = reopened.list_groups(&trip.id).unwrap();
+    assert_eq!(groups.len(), 3);
+    let loaded_root = groups.iter().find(|g| g.id == root_group.id).unwrap();
+    assert_eq!(loaded_root.title, "Siquijor Island");
+    assert_eq!(loaded_root.color, "peach");
+    assert_eq!(loaded_root.pos_x, 310.5);
+    assert_eq!(loaded_root.pos_y, -45.0);
+    assert_eq!(loaded_root.wrap_width, Some(820.0));
+}
+
+#[test]
+fn move_group_and_move_card_handle_reordering_nesting_root_extraction_and_cycle_rejection() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let group_a = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: None,
+            title: "Siquijor".into(),
+            color: Some("sky".into()),
+            pos_x: 100.0,
+            pos_y: 100.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    let group_b = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: Some(group_a.id.clone()),
+            title: "Stay".into(),
+            color: Some("mint".into()),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    let group_c = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: Some(group_b.id.clone()),
+            title: "Beachfront".into(),
+            color: Some("peach".into()),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .unwrap();
+
+    let card_1 = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Coco Grove".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+    let card_2 = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("White Villas".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    // Move card_1 and card_2 into group_a
+    let card_1 = service
+        .move_card(MoveCardInput {
+            card_id: card_1.id.clone(),
+            target_group_id: Some(group_a.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    assert_eq!(card_1.group_id.as_deref(), Some(group_a.id.as_str()));
+    assert_eq!(card_1.sort_order, 1);
+
+    let card_2 = service
+        .move_card(MoveCardInput {
+            card_id: card_2.id.clone(),
+            target_group_id: Some(group_a.id.clone()),
+            target_index: Some(0),
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    assert_eq!(card_2.sort_order, 0);
+
+    let groups = service.list_groups(&trip.id).unwrap();
+    let updated_b = groups.iter().find(|g| g.id == group_b.id).unwrap();
+    assert_eq!(updated_b.sort_order, 1);
+
+    // Cycle rejection: self, child, grandchild
+    assert!(matches!(
+        service.move_group(MoveGroupInput {
+            group_id: group_a.id.clone(),
+            target_parent_group_id: Some(group_a.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.move_group(MoveGroupInput {
+            group_id: group_a.id.clone(),
+            target_parent_group_id: Some(group_b.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.move_group(MoveGroupInput {
+            group_id: group_a.id.clone(),
+            target_parent_group_id: Some(group_c.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Move group_c from group_b into group_a at index 1
+    let moved_c = service
+        .move_group(MoveGroupInput {
+            group_id: group_c.id.clone(),
+            target_parent_group_id: Some(group_a.id.clone()),
+            target_index: Some(1),
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    assert_eq!(moved_c.parent_group_id.as_deref(), Some(group_a.id.as_str()));
+    assert_eq!(moved_c.sort_order, 1);
+
+    // Move group_c and card_1 out to root Canvas
+    let root_c = service
+        .move_group(MoveGroupInput {
+            group_id: group_c.id.clone(),
+            target_parent_group_id: None,
+            target_index: None,
+            pos_x: Some(500.0),
+            pos_y: Some(250.0),
+        })
+        .unwrap();
+    assert_eq!(root_c.parent_group_id, None);
+    assert_eq!(root_c.pos_x, 500.0);
+    assert_eq!(root_c.pos_y, 250.0);
+
+    let root_card_1 = service
+        .move_card(MoveCardInput {
+            card_id: card_1.id.clone(),
+            target_group_id: None,
+            target_index: None,
+            pos_x: Some(620.0),
+            pos_y: Some(310.0),
+        })
+        .unwrap();
+    assert_eq!(root_card_1.group_id, None);
+    assert_eq!(root_card_1.pos_x, 620.0);
+    assert_eq!(root_card_1.pos_y, 310.0);
+}
+
+#[test]
+fn delete_group_promotes_direct_children_atomically_for_nested_and_top_level() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let root = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: None,
+            title: "Siquijor".into(),
+            color: Some("sky".into()),
+            pos_x: 100.0,
+            pos_y: 150.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    let sub = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: Some(root.id.clone()),
+            title: "Stay".into(),
+            color: Some("mint".into()),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    let grandchild = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: Some(sub.id.clone()),
+            title: "Resorts".into(),
+            color: Some("lavender".into()),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .unwrap();
+
+    let card_1 = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Ferry".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+    let card_2 = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Coco Grove".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    service
+        .move_card(MoveCardInput {
+            card_id: card_1.id.clone(),
+            target_group_id: Some(root.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    service
+        .move_card(MoveCardInput {
+            card_id: card_2.id.clone(),
+            target_group_id: Some(sub.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+
+    // Delete nested group `sub`: grandchild + card_2 should be promoted to `root`
+    service.delete_group(&sub.id).expect("delete nested group should succeed");
+
+    let groups_after_sub = service.list_groups(&trip.id).unwrap();
+    assert_eq!(groups_after_sub.len(), 2);
+    assert!(groups_after_sub.iter().all(|g| g.id != sub.id));
+    let promoted_grandchild = groups_after_sub
+        .iter()
+        .find(|g| g.id == grandchild.id)
+        .unwrap();
+    assert_eq!(
+        promoted_grandchild.parent_group_id.as_deref(),
+        Some(root.id.as_str())
+    );
+
+    let cards_after_sub = service.list_cards(&trip.id).unwrap();
+    assert_eq!(cards_after_sub.len(), 2);
+    let promoted_card_2 = cards_after_sub.iter().find(|c| c.id == card_2.id).unwrap();
+    assert_eq!(promoted_card_2.group_id.as_deref(), Some(root.id.as_str()));
+    assert!(promoted_grandchild.sort_order < promoted_card_2.sort_order);
+
+    // Delete top-level group `root`: grandchild, card_2, card_1 promoted to root Canvas with non-overlapping positions
+    service.delete_group(&root.id).expect("delete top-level group should succeed");
+
+    let groups_after_root = service.list_groups(&trip.id).unwrap();
+    assert_eq!(groups_after_root.len(), 1);
+    let root_grandchild = &groups_after_root[0];
+    assert_eq!(root_grandchild.id, grandchild.id);
+    assert_eq!(root_grandchild.parent_group_id, None);
+
+    let cards_after_root = service.list_cards(&trip.id).unwrap();
+    assert_eq!(cards_after_root.len(), 2);
+    for c in &cards_after_root {
+        assert_eq!(c.group_id, None);
+    }
+
+    // Verify all 3 promoted items have distinct non-overlapping positions near (100, 150)
+    let positions: Vec<(i64, i64)> = std::iter::once((root_grandchild.pos_x as i64, root_grandchild.pos_y as i64))
+        .chain(cards_after_root.iter().map(|c| (c.pos_x as i64, c.pos_y as i64)))
+        .collect();
+    let unique: std::collections::HashSet<_> = positions.iter().copied().collect();
+    assert_eq!(unique.len(), 3);
+}
+
+#[test]
+fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: Some("2026-06-12".into()),
+            day_count: Some(3),
+        })
+        .unwrap();
+    let other_trip = service
+        .create_trip(CreateTripInput {
+            title: "Bohol".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_all_day = days[0].sections[0].id.clone();
+    let day2_custom = service.create_section(&days[1].id, "Afternoon").unwrap();
+    let day3_all_day = days[2].sections[0].id.clone();
+
+    let card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Coco Grove Resort".into()),
+            notes: Some("Beachfront cottages".into()),
+            source_url: Some("https://cocogrove.ph".into()),
+            pos_x: 50.0,
+            pos_y: 60.0,
+        })
+        .unwrap();
+
+    let e1 = service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day1_all_day.clone(),
+            card_id: card.id.clone(),
+            notes: Some("Check-in 2pm".into()),
+        })
+        .expect("link on day 1 should succeed");
+    let e2 = service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day2_custom.id.clone(),
+            card_id: card.id.clone(),
+            notes: None,
+        })
+        .expect("link on day 2 should succeed");
+    let e3 = service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day3_all_day.clone(),
+            card_id: card.id.clone(),
+            notes: Some("Check-out 11am".into()),
+        })
+        .expect("link on day 3 should succeed");
+
+    assert_eq!(e1.card_id.as_deref(), Some(card.id.as_str()));
+    assert_eq!(e1.notes.as_deref(), Some("Check-in 2pm"));
+    assert_eq!(
+        e1.linked_card.as_ref().and_then(|c| c.title.as_deref()),
+        Some("Coco Grove Resort")
+    );
+
+    let other_days = service.get_trip_schedule_days(&other_trip.id).unwrap();
+    let cross_trip = service.create_linked_entry(CreateLinkedEntryInput {
+        section_id: other_days[0].sections[0].id.clone(),
+        card_id: card.id.clone(),
+        notes: None,
+    });
+    assert!(matches!(cross_trip, Err(VaultError::Validation(_))));
+
+    service
+        .update_card(UpdateCardInput {
+            id: card.id.clone(),
+            title: Some("Coco Grove Beach Resort".into()),
+            notes: Some("Updated beachfront".into()),
+            source_url: Some("https://www.cocogrove.ph".into()),
+        })
+        .unwrap();
+
+    service
+        .update_schedule_entry(UpdateScheduleEntryInput {
+            id: e2.id.clone(),
+            title: None,
+            notes: Some("Pool day".into()),
+        })
+        .unwrap();
+
+    let updated_days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let d1_entry = &updated_days[0].sections[0].entries[0];
+    let d2_entry = &updated_days[1].sections[1].entries[0];
+    let d3_entry = &updated_days[2].sections[0].entries[0];
+
+    assert_eq!(d1_entry.id, e1.id);
+    assert_eq!(d3_entry.id, e3.id);
+    for entry in [d1_entry, d2_entry, d3_entry] {
+        let linked = entry.linked_card.as_ref().expect("linked_card should be present");
+        assert_eq!(linked.title.as_deref(), Some("Coco Grove Beach Resort"));
+        assert_eq!(linked.notes.as_deref(), Some("Updated beachfront"));
+        assert_eq!(linked.source_url.as_deref(), Some("https://www.cocogrove.ph"));
+    }
+    assert_eq!(d1_entry.notes.as_deref(), Some("Check-in 2pm"));
+    assert_eq!(d2_entry.notes.as_deref(), Some("Pool day"));
+    assert_eq!(d3_entry.notes.as_deref(), Some("Check-out 11am"));
+}
+
+#[test]
+fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_all_day = days[0].sections[0].id.clone();
+    let day2_all_day = days[1].sections[0].id.clone();
+
+    let card_a = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Siquijor Ferry".into()),
+            notes: Some("OceanJet".into()),
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+    let card_b = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Paliton Beach".into()),
+            notes: Some("Sunset spot".into()),
+            source_url: Some("https://maps.example.com/paliton".into()),
+            pos_x: 30.0,
+            pos_y: 40.0,
+        })
+        .unwrap();
+
+    service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day1_all_day.clone(),
+            card_id: card_a.id.clone(),
+            notes: Some("Check-in 8am".into()),
+        })
+        .unwrap();
+    service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day2_all_day.clone(),
+            card_id: card_a.id.clone(),
+            notes: None,
+        })
+        .unwrap();
+    service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day1_all_day.clone(),
+            card_id: card_b.id.clone(),
+            notes: Some("Bring towel".into()),
+        })
+        .unwrap();
+
+    let missing_mode = service.delete_card(&card_a.id, None);
+    assert!(matches!(missing_mode, Err(VaultError::Validation(_))));
+
+    service
+        .delete_card(&card_a.id, Some(DeleteCardMode::DeleteEntries))
+        .expect("delete_entries should succeed");
+
+    let days_after_delete = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(days_after_delete[0].sections[0].entries.len(), 1);
+    assert!(days_after_delete[1].sections[0].entries.is_empty());
+
+    service
+        .delete_card(&card_b.id, Some(DeleteCardMode::DetachEntries))
+        .expect("detach_entries should succeed");
+
+    assert!(service.list_cards(&trip.id).unwrap().is_empty());
+    let days_after_detach = service.get_trip_schedule_days(&trip.id).unwrap();
+    assert_eq!(days_after_detach[0].sections[0].entries.len(), 1);
+    let detached = &days_after_detach[0].sections[0].entries[0];
+    assert_eq!(detached.card_id, None);
+    assert_eq!(detached.linked_card, None);
+    assert_eq!(detached.title.as_deref(), Some("Paliton Beach"));
+    assert_eq!(
+        detached.notes.as_deref(),
+        Some("Sunset spot\n\nBring towel")
+    );
+}
+
+#[test]
+fn open_configures_busy_timeout_so_brief_write_contention_waits_and_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let db_path = vault_root.join("trip_planner.db");
+    let blocker = Connection::open(&db_path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    let release_handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        blocker.execute_batch("COMMIT;").unwrap();
+    });
+
+    let created = service
+        .create_trip(CreateTripInput {
+            title: "Waited For Lock".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .expect("create_trip should wait out brief SQLite lock contention");
+
+    release_handle.join().unwrap();
+    assert_eq!(created.title, "Waited For Lock");
+}
+
+#[test]
+fn open_applies_each_migration_in_a_transaction_and_rolls_back_on_failure() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    fs::create_dir_all(vault_root.join("assets")).unwrap();
+    let db_path = vault_root.join("trip_planner.db");
+
+    // Pre-populate a Vault at migration version 3 and inject a failure when
+    // recording version 4 so migration 4 fails mid-way after running its DDL.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE _migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        conn.execute_batch(include_str!("../../migrations/0001_initial.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../migrations/0002_schedule_entries.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../migrations/0002_cards_and_camera.sql"))
+            .unwrap();
+        for version in 1..=3 {
+            conn.execute(
+                "INSERT INTO _migrations (version, applied_at) VALUES (?1, datetime('now'))",
+                params![version],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TRIGGER fail_migration_4
+             BEFORE INSERT ON _migrations
+             WHEN NEW.version = 4
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated migration 4 failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let err = VaultService::open(vault_root.clone())
+        .err()
+        .expect("open should fail when migration 4 fails");
+    assert!(matches!(err, VaultError::Db(_)));
+
+    // Because migration 4 must execute atomically, its `groups` table must
+    // not be left behind after the rollback.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        let groups_table_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'groups')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            !groups_table_exists,
+            "failed migration 4 should roll back its DDL instead of leaving half-applied tables"
+        );
+        conn.execute_batch("DROP TRIGGER fail_migration_4;").unwrap();
+    }
+
+    // Once the failure cause is removed, opening the Vault should cleanly
+    // apply migration 4 and support Groups.
+    let service = VaultService::open(vault_root).expect("retry open should succeed");
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Recovered".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id,
+            parent_group_id: None,
+            title: "Stay".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    assert_eq!(group.title, "Stay");
+}
