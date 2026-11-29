@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection};
 use uuid::Uuid;
 
@@ -578,6 +580,106 @@ pub(super) fn load_schedule_days(
     conn: &Connection,
     trip_id: &str,
 ) -> Result<Vec<ScheduleDay>, VaultError> {
+    let entries_sql = format!(
+        "{SCHEDULE_ENTRY_SELECT}
+         JOIN sections s ON e.section_id = s.id
+         JOIN schedule_days d ON s.day_id = d.id
+         WHERE d.trip_id = ?1
+         ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC"
+    );
+    let mut entry_stmt = conn.prepare(&entries_sql)?;
+    let entry_rows = entry_stmt.query_map(params![trip_id], row_to_schedule_entry)?;
+    let mut entries_by_section: HashMap<String, Vec<ScheduleEntry>> = HashMap::new();
+    for entry_res in entry_rows {
+        let entry = entry_res?;
+        entries_by_section
+            .entry(entry.section_id.clone())
+            .or_default()
+            .push(entry);
+    }
+
+    assemble_schedule_days(conn, trip_id, entries_by_section)
+}
+
+pub(super) fn load_schedule_days_with_cards(
+    conn: &Connection,
+    trip_id: &str,
+    cards_by_id: &HashMap<&str, &Card>,
+) -> Result<Vec<ScheduleDay>, VaultError> {
+    let mut entry_stmt = conn.prepare(
+        "SELECT e.id, e.section_id, e.card_id, e.title, e.notes, e.sort_order
+         FROM schedule_entries e
+         JOIN sections s ON e.section_id = s.id
+         JOIN schedule_days d ON s.day_id = d.id
+         WHERE d.trip_id = ?1
+         ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC",
+    )?;
+    let entry_rows = entry_stmt.query_map(params![trip_id], |row| {
+        let card_id: Option<String> = row.get(2)?;
+        let linked_card = card_id
+            .as_deref()
+            .and_then(|id| cards_by_id.get(id).copied().cloned());
+        Ok(ScheduleEntry {
+            id: row.get(0)?,
+            section_id: row.get(1)?,
+            card_id,
+            title: row.get(3)?,
+            notes: row.get(4)?,
+            sort_order: row.get(5)?,
+            linked_card,
+        })
+    })?;
+    let mut entries_by_section: HashMap<String, Vec<ScheduleEntry>> = HashMap::new();
+    for entry_res in entry_rows {
+        let entry = entry_res?;
+        entries_by_section
+            .entry(entry.section_id.clone())
+            .or_default()
+            .push(entry);
+    }
+
+    assemble_schedule_days(conn, trip_id, entries_by_section)
+}
+
+fn assemble_schedule_days(
+    conn: &Connection,
+    trip_id: &str,
+    mut entries_by_section: HashMap<String, Vec<ScheduleEntry>>,
+) -> Result<Vec<ScheduleDay>, VaultError> {
+    let mut sec_stmt = conn.prepare(
+        "SELECT s.id, s.day_id, s.name, s.is_default_all_day, s.sort_order
+         FROM sections s
+         JOIN schedule_days d ON s.day_id = d.id
+         WHERE d.trip_id = ?1
+         ORDER BY d.sort_order ASC, s.sort_order ASC",
+    )?;
+    let sec_rows = sec_stmt.query_map(params![trip_id], |row| {
+        let is_default: i64 = row.get(3)?;
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            is_default != 0,
+            row.get::<_, i64>(4)?,
+        ))
+    })?;
+    let mut sections_by_day: HashMap<String, Vec<Section>> = HashMap::new();
+    for sec_res in sec_rows {
+        let (sec_id, day_id, name, is_default_all_day, sort_order) = sec_res?;
+        let entries = entries_by_section.remove(&sec_id).unwrap_or_default();
+        sections_by_day
+            .entry(day_id.clone())
+            .or_default()
+            .push(Section {
+                id: sec_id,
+                day_id,
+                name,
+                is_default_all_day,
+                sort_order,
+                entries,
+            });
+    }
+
     let mut day_stmt = conn.prepare(
         "SELECT id, trip_id, sort_order
          FROM schedule_days
@@ -592,39 +694,10 @@ pub(super) fn load_schedule_days(
         ))
     })?;
 
-    let mut sec_stmt = conn.prepare(
-        "SELECT id, day_id, name, is_default_all_day, sort_order
-         FROM sections
-         WHERE day_id = ?1
-         ORDER BY sort_order ASC",
-    )?;
-
     let mut days = Vec::new();
     for day_res in day_rows {
         let (id, trip_id, sort_order) = day_res?;
-        let sec_rows = sec_stmt.query_map(params![id], |row| {
-            let is_default: i64 = row.get(3)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                is_default != 0,
-                row.get::<_, i64>(4)?,
-            ))
-        })?;
-        let mut sections = Vec::new();
-        for sec in sec_rows {
-            let (sec_id, day_id, name, is_default_all_day, sec_sort_order) = sec?;
-            let entries = load_section_entries(conn, &sec_id)?;
-            sections.push(Section {
-                id: sec_id,
-                day_id,
-                name,
-                is_default_all_day,
-                sort_order: sec_sort_order,
-                entries,
-            });
-        }
+        let sections = sections_by_day.remove(&id).unwrap_or_default();
         days.push(ScheduleDay {
             id,
             trip_id,

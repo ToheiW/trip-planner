@@ -15,6 +15,8 @@ use std::sync::Mutex;
 use rusqlite::Connection;
 
 pub use types::*;
+#[allow(unused_imports)]
+pub(crate) use types::FullTripSnapshot;
 
 pub struct VaultService {
     pub(super) vault_root: PathBuf,

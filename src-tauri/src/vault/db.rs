@@ -97,4 +97,41 @@ impl VaultService {
         effects.execute(&self.vault_root);
         Ok(result)
     }
+
+    #[cfg(test)]
+    pub(crate) fn count_sql_statements<T, F>(&self, f: F) -> (usize, T)
+    where
+        F: FnOnce() -> T,
+    {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        thread_local! {
+            static SQL_STATEMENT_COUNT: Cell<usize> = const { Cell::new(0) };
+        }
+
+        fn record_statement(_sql: &str, _duration: Duration) {
+            SQL_STATEMENT_COUNT.with(|count| count.set(count.get() + 1));
+        }
+
+        SQL_STATEMENT_COUNT.with(|count| count.set(0));
+        {
+            let mut conn = self
+                .lock_conn()
+                .expect("lock vault connection for SQL profiling");
+            conn.profile(Some(record_statement));
+        }
+
+        let result = f();
+
+        {
+            let mut conn = self
+                .lock_conn()
+                .expect("lock vault connection to clear SQL profiling");
+            conn.profile(None);
+        }
+
+        let count = SQL_STATEMENT_COUNT.with(|count| count.get());
+        (count, result)
+    }
 }

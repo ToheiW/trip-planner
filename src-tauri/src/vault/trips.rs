@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 
 use chrono::Utc;
@@ -5,10 +6,12 @@ use rusqlite::{params, Connection};
 use uuid::Uuid;
 
 use super::canvas::{load_cards, load_groups};
-use super::schedule::{insert_schedule_day_with_all_day_section, load_schedule_days};
+use super::schedule::{
+    insert_schedule_day_with_all_day_section, load_schedule_days_with_cards,
+};
 use super::types::{
-    CreateTripInput, TrimDaysMode, Trip, TripSnapshot, UpdateTripCameraInput, UpdateTripInput,
-    VaultError,
+    Card, CreateTripInput, FullTripSnapshot, TrimDaysMode, Trip, TripSnapshot,
+    UpdateTripCameraInput, UpdateTripInput, VaultError,
 };
 use super::VaultService;
 
@@ -82,29 +85,58 @@ impl VaultService {
     }
 
     pub fn get_trip_snapshot(&self, trip_id: &str) -> Result<TripSnapshot, VaultError> {
-        self.get_trip_snapshot_with(trip_id, || {})
+        let snapshot = self.load_full_trip_snapshot(trip_id)?;
+        Ok(TripSnapshot {
+            cards: snapshot.cards,
+            groups: snapshot.groups,
+            schedule_days: snapshot.schedule_days,
+        })
     }
 
-    fn get_trip_snapshot_with<F>(
+    pub(crate) fn load_full_trip_snapshot(
+        &self,
+        trip_id: &str,
+    ) -> Result<FullTripSnapshot, VaultError> {
+        self.load_full_trip_snapshot_with(trip_id, || {})
+    }
+
+    fn load_full_trip_snapshot_with<F>(
         &self,
         trip_id: &str,
         after_canvas_read: F,
-    ) -> Result<TripSnapshot, VaultError>
+    ) -> Result<FullTripSnapshot, VaultError>
     where
         F: FnOnce(),
     {
         self.with_read_tx(|tx| {
-            ensure_trip_exists(tx, trip_id)?;
+            let trip = fetch_trip_by_id(tx, trip_id)?;
             let cards = load_cards(tx, trip_id)?;
             let groups = load_groups(tx, trip_id)?;
             after_canvas_read();
-            let schedule_days = load_schedule_days(tx, trip_id)?;
-            Ok(TripSnapshot {
+            let cards_by_id: HashMap<&str, &Card> = cards
+                .iter()
+                .map(|card| (card.id.as_str(), card))
+                .collect();
+            let schedule_days = load_schedule_days_with_cards(tx, trip_id, &cards_by_id)?;
+            Ok(FullTripSnapshot {
+                trip,
                 cards,
                 groups,
                 schedule_days,
             })
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_full_trip_snapshot_after_canvas_read<F>(
+        &self,
+        trip_id: &str,
+        after_canvas_read: F,
+    ) -> Result<FullTripSnapshot, VaultError>
+    where
+        F: FnOnce(),
+    {
+        self.load_full_trip_snapshot_with(trip_id, after_canvas_read)
     }
 
     #[cfg(test)]
@@ -116,7 +148,12 @@ impl VaultService {
     where
         F: FnOnce(),
     {
-        self.get_trip_snapshot_with(trip_id, after_canvas_read)
+        let snapshot = self.load_full_trip_snapshot_after_canvas_read(trip_id, after_canvas_read)?;
+        Ok(TripSnapshot {
+            cards: snapshot.cards,
+            groups: snapshot.groups,
+            schedule_days: snapshot.schedule_days,
+        })
     }
 
     pub fn update_trip(&self, input: UpdateTripInput) -> Result<Trip, VaultError> {
@@ -157,36 +194,40 @@ impl VaultService {
                 } else if target_days < current_days {
                     let to_remove = current_days - target_days;
 
-                    let mut stmt = tx.prepare(
-                        "SELECT id FROM schedule_days
-                         WHERE trip_id = ?1
-                         ORDER BY sort_order ASC",
+                    let last_remaining_day_id: String = tx
+                        .query_row(
+                            "SELECT id FROM schedule_days
+                             WHERE trip_id = ?1
+                             ORDER BY sort_order ASC
+                             LIMIT 1 OFFSET ?2",
+                            params![input.id, (target_days - 1) as i64],
+                            |row| row.get(0),
+                        )
+                        .map_err(|e| match e {
+                            rusqlite::Error::QueryReturnedNoRows => {
+                                VaultError::Validation("Trip must have at least 1 day".into())
+                            }
+                            other => VaultError::Db(other),
+                        })?;
+
+                    let mut entry_stmt = tx.prepare(
+                        "SELECT e.id
+                         FROM schedule_entries e
+                         JOIN sections s ON s.id = e.section_id
+                         JOIN schedule_days d ON d.id = s.day_id
+                         WHERE d.trip_id = ?1
+                           AND d.id IN (
+                               SELECT id FROM schedule_days
+                               WHERE trip_id = ?1
+                               ORDER BY sort_order DESC
+                               LIMIT ?2
+                           )
+                         ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC",
                     )?;
-                    let all_day_ids: Vec<String> = stmt
-                        .query_map(params![input.id], |row| row.get(0))?
+                    let entry_ids_to_rescue: Vec<String> = entry_stmt
+                        .query_map(params![input.id, to_remove as i64], |row| row.get(0))?
                         .collect::<Result<Vec<_>, _>>()?;
-                    drop(stmt);
-
-                    let (remaining_day_ids, trimmed_day_ids) = all_day_ids.split_at(target_days);
-                    let last_remaining_day_id = remaining_day_ids.last().ok_or_else(|| {
-                        VaultError::Validation("Trip must have at least 1 day".into())
-                    })?;
-
-                    let mut entry_ids_to_rescue: Vec<String> = Vec::new();
-                    for trimmed_day_id in trimmed_day_ids {
-                        let mut entry_stmt = tx.prepare(
-                            "SELECT e.id
-                             FROM schedule_entries e
-                             JOIN sections s ON s.id = e.section_id
-                             WHERE s.day_id = ?1
-                             ORDER BY s.sort_order ASC, e.sort_order ASC",
-                        )?;
-                        let ids: Vec<String> = entry_stmt
-                            .query_map(params![trimmed_day_id], |row| row.get(0))?
-                            .collect::<Result<Vec<_>, _>>()?;
-                        drop(entry_stmt);
-                        entry_ids_to_rescue.extend(ids);
-                    }
+                    drop(entry_stmt);
 
                     if !entry_ids_to_rescue.is_empty() {
                         match input.trim_mode {

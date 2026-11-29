@@ -1973,3 +1973,503 @@ fn open_applies_each_migration_in_a_transaction_and_rolls_back_on_failure() {
         .unwrap();
     assert_eq!(group.title, "Stay");
 }
+
+#[test]
+fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_sections() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    // Small Trip: 1 day, 1 section (All-Day), 1 standalone + 1 linked entry
+    let small_trip = service
+        .create_trip(CreateTripInput {
+            title: "Small Trip".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let small_card = service
+        .create_card(CreateCardInput {
+            trip_id: small_trip.id.clone(),
+            title: Some("Cafe".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+    let small_all_day = service.get_trip_schedule_days(&small_trip.id).unwrap()[0].sections[0]
+        .id
+        .clone();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: small_all_day.clone(),
+            title: "Flight".into(),
+            notes: None,
+        })
+        .unwrap();
+    service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: small_all_day,
+            card_id: small_card.id,
+            notes: Some("Morning coffee".into()),
+        })
+        .unwrap();
+
+    // Large Trip: 5 days, 3 sections per day (15 sections total), multiple entries
+    let large_trip = service
+        .create_trip(CreateTripInput {
+            title: "Large Trip".into(),
+            start_date: None,
+            day_count: Some(5),
+        })
+        .unwrap();
+    let shared_card = service
+        .create_card(CreateCardInput {
+            trip_id: large_trip.id.clone(),
+            title: Some("Base Hotel".into()),
+            notes: Some("Check-in".into()),
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+    let large_days_initial = service.get_trip_schedule_days(&large_trip.id).unwrap();
+    for (day_idx, day) in large_days_initial.iter().enumerate() {
+        let morning = service.create_section(&day.id, "Morning").unwrap();
+        let evening = service.create_section(&day.id, "Evening").unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day.sections[0].id.clone(),
+                card_id: shared_card.id.clone(),
+                notes: Some(format!("Day {} stay", day_idx + 1)),
+            })
+            .unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: morning.id,
+                title: format!("Day {} walk", day_idx + 1),
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: evening.id,
+                card_id: shared_card.id.clone(),
+                notes: None,
+            })
+            .unwrap();
+    }
+
+    let (small_queries, small_days) =
+        service.count_sql_statements(|| service.get_trip_schedule_days(&small_trip.id).unwrap());
+    let (large_queries, large_days) =
+        service.count_sql_statements(|| service.get_trip_schedule_days(&large_trip.id).unwrap());
+
+    assert_eq!(small_days.len(), 1);
+    assert_eq!(small_days[0].sections[0].entries.len(), 2);
+    assert_eq!(
+        small_days[0].sections[0].entries[1]
+            .linked_card
+            .as_ref()
+            .and_then(|c| c.title.as_deref()),
+        Some("Cafe")
+    );
+
+    assert_eq!(large_days.len(), 5);
+    for (day_idx, day) in large_days.iter().enumerate() {
+        assert_eq!(day.sort_order, day_idx as i64);
+        assert_eq!(day.sections.len(), 3);
+        assert_eq!(day.sections[0].name, "All-Day");
+        assert_eq!(day.sections[1].name, "Morning");
+        assert_eq!(day.sections[2].name, "Evening");
+        assert_eq!(day.sections[0].entries.len(), 1);
+        assert_eq!(
+            day.sections[0].entries[0]
+                .linked_card
+                .as_ref()
+                .and_then(|c| c.title.as_deref()),
+            Some("Base Hotel")
+        );
+        assert_eq!(
+            day.sections[1].entries[0].title.as_deref(),
+            Some(format!("Day {} walk", day_idx + 1).as_str())
+        );
+        assert_eq!(
+            day.sections[2].entries[0]
+                .linked_card
+                .as_ref()
+                .and_then(|c| c.title.as_deref()),
+            Some("Base Hotel")
+        );
+    }
+
+    assert_eq!(
+        large_queries, small_queries,
+        "get_trip_schedule_days query count should stay O(1) as days/sections grow (small={small_queries}, large={large_queries})"
+    );
+}
+
+#[test]
+fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let missing = service.get_trip_snapshot("missing-trip");
+    assert!(
+        matches!(&missing, Err(VaultError::NotFound(msg)) if msg == "Trip missing-trip not found"),
+        "expected exact Trip not found error, got {missing:?}"
+    );
+
+    // Small Trip: 1 day, 1 section, 1 card, 1 group, 1 linked entry
+    let small_trip = service
+        .create_trip(CreateTripInput {
+            title: "Small Snapshot Trip".into(),
+            start_date: Some("2026-06-01".into()),
+            day_count: Some(1),
+        })
+        .unwrap();
+    let small_group = service
+        .create_group(CreateGroupInput {
+            trip_id: small_trip.id.clone(),
+            parent_group_id: None,
+            title: "Stay".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    let small_card = service
+        .create_card(CreateCardInput {
+            trip_id: small_trip.id.clone(),
+            title: Some("Resort".into()),
+            notes: Some("Ocean view".into()),
+            source_url: Some("https://example.com/resort".into()),
+            pos_x: 12.0,
+            pos_y: 24.0,
+        })
+        .unwrap();
+    let small_all_day = service.get_trip_schedule_days(&small_trip.id).unwrap()[0].sections[0]
+        .id
+        .clone();
+    service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: small_all_day,
+            card_id: small_card.id.clone(),
+            notes: Some("Check-in".into()),
+        })
+        .unwrap();
+
+    // Large Trip: 5 days, 3 sections/day, multiple groups, reused card across all 5 days
+    let large_trip = service
+        .create_trip(CreateTripInput {
+            title: "Large Snapshot Trip".into(),
+            start_date: Some("2026-07-01".into()),
+            day_count: Some(5),
+        })
+        .unwrap();
+    for idx in 0..3 {
+        service
+            .create_group(CreateGroupInput {
+                trip_id: large_trip.id.clone(),
+                parent_group_id: None,
+                title: format!("Group {idx}"),
+                color: None,
+                pos_x: idx as f64 * 100.0,
+                pos_y: 0.0,
+                wrap_width: None,
+            })
+            .unwrap();
+    }
+    let reused_card = service
+        .create_card(CreateCardInput {
+            trip_id: large_trip.id.clone(),
+            title: Some("Boutique Hotel".into()),
+            notes: Some("Shared across days".into()),
+            source_url: None,
+            pos_x: 50.0,
+            pos_y: 60.0,
+        })
+        .unwrap();
+    let large_days = service.get_trip_schedule_days(&large_trip.id).unwrap();
+    for (day_idx, day) in large_days.iter().enumerate() {
+        let morning = service.create_section(&day.id, "Morning").unwrap();
+        let night = service.create_section(&day.id, "Night").unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: day.sections[0].id.clone(),
+                card_id: reused_card.id.clone(),
+                notes: Some(format!("Stay night {}", day_idx + 1)),
+            })
+            .unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: morning.id,
+                title: format!("Breakfast {}", day_idx + 1),
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: night.id,
+                card_id: reused_card.id.clone(),
+                notes: None,
+            })
+            .unwrap();
+    }
+
+    let (small_queries, small_snapshot) =
+        service.count_sql_statements(|| service.get_trip_snapshot(&small_trip.id).unwrap());
+    let (large_queries, large_snapshot) =
+        service.count_sql_statements(|| service.get_trip_snapshot(&large_trip.id).unwrap());
+
+    assert_eq!(small_snapshot.groups, vec![small_group]);
+    assert_eq!(small_snapshot.cards, vec![small_card.clone()]);
+    assert_eq!(
+        small_snapshot.schedule_days[0].sections[0].entries[0].linked_card,
+        Some(small_card)
+    );
+
+    assert_eq!(large_snapshot.groups.len(), 3);
+    assert_eq!(large_snapshot.cards, vec![reused_card.clone()]);
+    assert_eq!(large_snapshot.schedule_days.len(), 5);
+    for day in &large_snapshot.schedule_days {
+        assert_eq!(day.sections.len(), 3);
+        assert_eq!(day.sections[0].entries[0].linked_card, Some(reused_card.clone()));
+        assert_eq!(day.sections[1].entries[0].linked_card, None);
+        assert_eq!(day.sections[2].entries[0].linked_card, Some(reused_card.clone()));
+    }
+
+    assert_eq!(
+        large_queries, small_queries,
+        "get_trip_snapshot query count should stay O(1) as days/sections grow (small={small_queries}, large={large_queries})"
+    );
+}
+
+#[test]
+fn full_trip_snapshot_keeps_trip_metadata_canvas_and_schedule_consistent_during_concurrent_write() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let reader = VaultService::open(vault_root.clone()).unwrap();
+    let writer = VaultService::open(vault_root).unwrap();
+
+    let trip = reader
+        .create_trip(CreateTripInput {
+            title: "Original Trip Title".into(),
+            start_date: Some("2026-08-01".into()),
+            day_count: Some(1),
+        })
+        .unwrap();
+    let card = reader
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Old Card Title".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+    let section_id = reader.get_trip_schedule_days(&trip.id).unwrap()[0].sections[0]
+        .id
+        .clone();
+    reader
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id,
+            card_id: card.id.clone(),
+            notes: None,
+        })
+        .unwrap();
+
+    let full_snapshot = reader
+        .load_full_trip_snapshot_after_canvas_read(&trip.id, || {
+            writer
+                .update_trip(UpdateTripInput {
+                    id: trip.id.clone(),
+                    title: "Updated Trip Title".into(),
+                    start_date: Some("2026-09-15".into()),
+                    day_count: None,
+                    trim_mode: None,
+                })
+                .unwrap();
+            writer
+                .update_card(UpdateCardInput {
+                    id: card.id.clone(),
+                    title: Some("New Card Title".into()),
+                    notes: None,
+                    source_url: None,
+                })
+                .unwrap();
+        })
+        .unwrap();
+
+    assert_eq!(full_snapshot.trip.title, "Original Trip Title");
+    assert_eq!(full_snapshot.trip.start_date.as_deref(), Some("2026-08-01"));
+    assert_eq!(full_snapshot.trip.day_count, 1);
+    assert_eq!(full_snapshot.cards[0].title.as_deref(), Some("Old Card Title"));
+    assert_eq!(
+        full_snapshot.schedule_days[0].sections[0].entries[0]
+            .linked_card
+            .as_ref()
+            .and_then(|linked| linked.title.as_deref()),
+        Some("Old Card Title")
+    );
+
+    // Concurrent writer's committed state is visible to subsequent reads
+    let latest = writer.list_trips().unwrap();
+    assert_eq!(latest[0].title, "Updated Trip Title");
+    assert_eq!(
+        writer.list_cards(&trip.id).unwrap()[0].title.as_deref(),
+        Some("New Card Title")
+    );
+}
+
+#[test]
+fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    // Trip A: trim 1 day with 1 rescued entry
+    let trip_a = service
+        .create_trip(CreateTripInput {
+            title: "Trim One".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+    let days_a = service.get_trip_schedule_days(&trip_a.id).unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: days_a[1].sections[0].id.clone(),
+            title: "Rescued A".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    let (one_trimmed_queries, _) = service.count_sql_statements(|| {
+        service
+            .update_trip(UpdateTripInput {
+                id: trip_a.id.clone(),
+                title: "Trim One".into(),
+                start_date: None,
+                day_count: Some(1),
+                trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+            })
+            .unwrap()
+    });
+
+    // Trip B: trim 5 days with 1 rescued entry (on day 5)
+    let trip_b = service
+        .create_trip(CreateTripInput {
+            title: "Trim Five".into(),
+            start_date: None,
+            day_count: Some(6),
+        })
+        .unwrap();
+    let days_b = service.get_trip_schedule_days(&trip_b.id).unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: days_b[4].sections[0].id.clone(),
+            title: "Rescued B".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    let (many_trimmed_queries, _) = service.count_sql_statements(|| {
+        service
+            .update_trip(UpdateTripInput {
+                id: trip_b.id.clone(),
+                title: "Trim Five".into(),
+                start_date: None,
+                day_count: Some(1),
+                trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+            })
+            .unwrap()
+    });
+
+    assert_eq!(
+        many_trimmed_queries, one_trimmed_queries,
+        "trimmed-day rescue should not issue per-day SELECT loops (1-day={one_trimmed_queries}, 5-days={many_trimmed_queries})"
+    );
+
+    // Trip C: verify rescue ordering across multiple trimmed days and custom sections
+    let trip_c = service
+        .create_trip(CreateTripInput {
+            title: "Rescue Order".into(),
+            start_date: None,
+            day_count: Some(4),
+        })
+        .unwrap();
+    let days_c = service.get_trip_schedule_days(&trip_c.id).unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: days_c[0].sections[0].id.clone(),
+            title: "Day 1 Existing".into(),
+            notes: None,
+        })
+        .unwrap();
+    let day2_morning = service.create_section(&days_c[1].id, "Morning").unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: days_c[1].sections[0].id.clone(),
+            title: "Day 2 All-Day".into(),
+            notes: None,
+        })
+        .unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day2_morning.id,
+            title: "Day 2 Morning".into(),
+            notes: None,
+        })
+        .unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: days_c[2].sections[0].id.clone(),
+            title: "Day 3 All-Day".into(),
+            notes: None,
+        })
+        .unwrap();
+    let day4_evening = service.create_section(&days_c[3].id, "Evening").unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day4_evening.id,
+            title: "Day 4 Evening".into(),
+            notes: None,
+        })
+        .unwrap();
+
+    service
+        .update_trip(UpdateTripInput {
+            id: trip_c.id.clone(),
+            title: "Rescue Order".into(),
+            start_date: None,
+            day_count: Some(1),
+            trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+        })
+        .unwrap();
+
+    let remaining = service.get_trip_schedule_days(&trip_c.id).unwrap();
+    assert_eq!(remaining.len(), 1);
+    let titles: Vec<&str> = remaining[0].sections[0]
+        .entries
+        .iter()
+        .map(|e| e.title.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Day 1 Existing",
+            "Day 2 All-Day",
+            "Day 2 Morning",
+            "Day 3 All-Day",
+            "Day 4 Evening",
+        ]
+    );
+    let orders: Vec<i64> = remaining[0].sections[0]
+        .entries
+        .iter()
+        .map(|e| e.sort_order)
+        .collect();
+    assert_eq!(orders, vec![0, 1, 2, 3, 4]);
+}
