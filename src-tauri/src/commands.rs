@@ -1,8 +1,11 @@
+use std::process::Command;
+
 use tauri::State;
 
 use crate::vault::{
-    CreateStandaloneEntryInput, CreateTripInput, MoveScheduleEntryInput, ScheduleDay,
-    ScheduleEntry, Section, Trip, UpdateScheduleEntryInput, UpdateTripInput, VaultService,
+    Card, CreateCardInput, CreateStandaloneEntryInput, CreateTripInput, MoveScheduleEntryInput,
+    ScheduleDay, ScheduleEntry, Section, Trip, UpdateCardInput, UpdateCardPositionInput,
+    UpdateScheduleEntryInput, UpdateTripCameraInput, UpdateTripInput, VaultService,
 };
 
 #[tauri::command]
@@ -118,4 +121,75 @@ pub fn move_schedule_entry(
     input: MoveScheduleEntryInput,
 ) -> Result<(), String> {
     vault.move_schedule_entry(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_trip_camera(
+    vault: State<'_, VaultService>,
+    input: UpdateTripCameraInput,
+) -> Result<Trip, String> {
+    vault.update_trip_camera(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_cards(vault: State<'_, VaultService>, trip_id: String) -> Result<Vec<Card>, String> {
+    vault.list_cards(&trip_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_card(
+    vault: State<'_, VaultService>,
+    input: CreateCardInput,
+) -> Result<Card, String> {
+    vault.create_card(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_card(
+    vault: State<'_, VaultService>,
+    input: UpdateCardInput,
+) -> Result<Card, String> {
+    vault.update_card(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_card_position(
+    vault: State<'_, VaultService>,
+    input: UpdateCardPositionInput,
+) -> Result<Card, String> {
+    vault.update_card_position(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_card(vault: State<'_, VaultService>, card_id: String) -> Result<(), String> {
+    vault.delete_card(&card_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Only http:// and https:// URLs are supported".to_string());
+    }
+    Command::new("open")
+        .arg(trimmed)
+        .spawn()
+        .map_err(|e| format!("Failed to open URL: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn read_clipboard_text() -> Result<Option<String>, String> {
+    let output = Command::new("pbpaste")
+        .output()
+        .map_err(|e| format!("Failed to read clipboard: {e}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if text.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(text))
+    }
 }

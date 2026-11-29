@@ -1,4 +1,6 @@
 import type {
+  Card,
+  CreateCardInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
   MoveScheduleEntryInput,
@@ -6,7 +8,10 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  UpdateCardInput,
+  UpdateCardPositionInput,
   UpdateScheduleEntryInput,
+  UpdateTripCameraInput,
   UpdateTripInput,
 } from "../domain/types";
 
@@ -25,4 +30,12 @@ export interface PlatformAdapter {
   updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<ScheduleEntry>;
   deleteScheduleEntry(entryId: string): Promise<void>;
   moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void>;
+  updateTripCamera(input: UpdateTripCameraInput): Promise<Trip>;
+  listCards(tripId: string): Promise<Card[]>;
+  createCard(input: CreateCardInput): Promise<Card>;
+  updateCard(input: UpdateCardInput): Promise<Card>;
+  updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
+  deleteCard(cardId: string): Promise<void>;
+  openExternalUrl(url: string): Promise<void>;
+  readClipboardText(): Promise<string | null>;
 }

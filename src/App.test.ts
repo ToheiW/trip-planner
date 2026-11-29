@@ -12,6 +12,7 @@ function makeTrip(overrides: Partial<Trip> = {}): Trip {
     cameraX: 0,
     cameraY: 0,
     cameraZoom: 1,
+    cameraInitialized: false,
     dayCount: 3,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
