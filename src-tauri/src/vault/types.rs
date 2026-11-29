@@ -1,0 +1,315 @@
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum VaultError {
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Database error: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("Validation error: {0}")]
+    Validation(String),
+    #[error("Not found: {0}")]
+    NotFound(String),
+    #[error("Vault error: {0}")]
+    Internal(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Trip {
+    pub id: String,
+    pub title: String,
+    pub start_date: Option<String>,
+    pub camera_x: f64,
+    pub camera_y: f64,
+    pub camera_zoom: f64,
+    pub camera_initialized: bool,
+    pub day_count: usize,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleEntry {
+    pub id: String,
+    pub section_id: String,
+    pub card_id: Option<String>,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub sort_order: i64,
+    #[serde(default)]
+    pub linked_card: Option<Card>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: String,
+    pub day_id: String,
+    pub name: String,
+    pub is_default_all_day: bool,
+    pub sort_order: i64,
+    pub entries: Vec<ScheduleEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleDay {
+    pub id: String,
+    pub trip_id: String,
+    pub sort_order: i64,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TripSnapshot {
+    pub cards: Vec<Card>,
+    pub groups: Vec<Group>,
+    pub schedule_days: Vec<ScheduleDay>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTripInput {
+    pub title: String,
+    pub start_date: Option<String>,
+    pub day_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimDaysMode {
+    MoveToLastDayAllDay,
+    DeleteEntries,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTripInput {
+    pub id: String,
+    pub title: String,
+    pub start_date: Option<String>,
+    pub day_count: Option<usize>,
+    #[serde(default)]
+    pub trim_mode: Option<TrimDaysMode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateStandaloneEntryInput {
+    pub section_id: String,
+    pub title: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateLinkedEntryInput {
+    pub section_id: String,
+    pub card_id: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateScheduleEntryInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveScheduleEntryInput {
+    pub entry_id: String,
+    pub target_section_id: String,
+    pub target_index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTripCameraInput {
+    pub trip_id: String,
+    pub camera_x: f64,
+    pub camera_y: f64,
+    pub camera_zoom: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub id: String,
+    pub trip_id: String,
+    pub group_id: Option<String>,
+    pub sort_order: i64,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub source_url: Option<String>,
+    pub image_path: Option<String>,
+    pub image_fit: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub width: f64,
+    pub image_height: f64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCardInput {
+    pub trip_id: String,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub source_url: Option<String>,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardPositionInput {
+    pub id: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteCardMode {
+    DeleteEntries,
+    DetachEntries,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCardFromImageBytesInput {
+    pub trip_id: String,
+    pub bytes: Vec<u8>,
+    pub extension: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCardFromImageFileInput {
+    pub trip_id: String,
+    pub file_path: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachImageBytesInput {
+    pub card_id: String,
+    pub bytes: Vec<u8>,
+    pub extension: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachImageFileInput {
+    pub card_id: String,
+    pub file_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardImageFitInput {
+    pub id: String,
+    pub image_fit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardSizeInput {
+    pub id: String,
+    pub width: f64,
+    pub image_height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub id: String,
+    pub trip_id: String,
+    pub parent_group_id: Option<String>,
+    pub title: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub wrap_width: Option<f64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateGroupInput {
+    pub trip_id: String,
+    pub parent_group_id: Option<String>,
+    pub title: String,
+    pub color: Option<String>,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub wrap_width: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateGroupInput {
+    pub id: String,
+    pub title: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateGroupPositionInput {
+    pub id: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateGroupWrapWidthInput {
+    pub id: String,
+    pub wrap_width: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveGroupInput {
+    pub group_id: String,
+    pub target_parent_group_id: Option<String>,
+    pub target_index: Option<usize>,
+    pub pos_x: Option<f64>,
+    pub pos_y: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveCardInput {
+    pub card_id: String,
+    pub target_group_id: Option<String>,
+    pub target_index: Option<usize>,
+    pub pos_x: Option<f64>,
+    pub pos_y: Option<f64>,
+}
