@@ -1,0 +1,18 @@
+{
+  "zoom": {
+    "min": 0.2,
+    "max": 3.0
+  },
+  "cardWidth": {
+    "min": 180,
+    "max": 640
+  },
+  "cardImageHeight": {
+    "min": 100,
+    "max": 600
+  },
+  "groupWrapWidth": {
+    "min": 280,
+    "max": 1400
+  }
+}

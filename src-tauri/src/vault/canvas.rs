@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::assets::{
     normalize_image_extension, queue_orphan_asset_cleanup, read_validated_image_file,
 };
+use super::bounds::{canvas_bounds, validate_group_wrap_width};
 use super::schedule::reindex_section_entries;
 use super::trips::ensure_trip_exists;
 use super::types::{
@@ -132,8 +133,9 @@ impl VaultService {
                 "Card dimensions must be finite numbers".into(),
             ));
         }
-        let width = input.width.clamp(180.0, 640.0);
-        let image_height = input.image_height.clamp(100.0, 600.0);
+        let bounds = canvas_bounds();
+        let width = bounds.card_width.clamp(input.width);
+        let image_height = bounds.card_image_height.clamp(input.image_height);
 
         self.with_tx(|tx, _effects| {
             let now = Utc::now().to_rfc3339();
@@ -365,13 +367,7 @@ impl VaultService {
             ));
         }
         validate_finite_position("Group", input.pos_x, input.pos_y)?;
-        if let Some(w) = input.wrap_width {
-            if !w.is_finite() || w < 120.0 {
-                return Err(VaultError::Validation(
-                    "Group wrap width must be at least 120px".into(),
-                ));
-            }
-        }
+        validate_group_wrap_width(input.wrap_width)?;
         let color = normalize_group_color(input.color.as_deref());
 
         self.with_tx(|tx, _effects| {
@@ -475,13 +471,7 @@ impl VaultService {
         &self,
         input: UpdateGroupWrapWidthInput,
     ) -> Result<Group, VaultError> {
-        if let Some(w) = input.wrap_width {
-            if !w.is_finite() || w < 120.0 {
-                return Err(VaultError::Validation(
-                    "Group wrap width must be at least 120px".into(),
-                ));
-            }
-        }
+        validate_group_wrap_width(input.wrap_width)?;
 
         self.with_tx(|tx, _effects| {
             let now = Utc::now().to_rfc3339();

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Group } from "../domain/types";
+  import { CANVAS_BOUNDS } from "../canvas/bounds";
   import { GROUP_COLORS, getGroupColorStyle } from "../canvas/groups";
   import CardItem from "./CardItem.svelte";
   import GroupContainer from "./GroupContainer.svelte";
@@ -48,7 +49,7 @@
       ? `left: ${group.posX}px; top: ${group.posY}px; ${
           group.wrapWidth !== null
             ? `width: ${group.wrapWidth}px;`
-            : "min-width: 280px; max-width: 600px;"
+            : `min-width: ${CANVAS_BOUNDS.groupWrapWidth.min}px; max-width: 600px;`
         }`
       : "min-width: 220px; max-width: 100%;"
   );

@@ -25,6 +25,11 @@ import type {
   UpdateTripInput,
 } from "../domain/types";
 import { formatCardDayBadge } from "../domain/scheduleFormat";
+import {
+  clampCardImageHeight,
+  clampCardWidth,
+  clampGroupWrapWidth,
+} from "../canvas/bounds";
 import { parseClipboardContent } from "../canvas/clipboard";
 import type { FrontendServices } from "../platform/adapter";
 
@@ -87,10 +92,6 @@ function replaceById<T extends { id: string }>(items: T[], replacement: T): T[] 
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
 }
 
 export class VaultState {
@@ -452,8 +453,8 @@ export class VaultState {
           const next = { ...current, ...cardPatch } as Card;
           if (cardPatch.posX !== undefined) next.posX = round2(cardPatch.posX);
           if (cardPatch.posY !== undefined) next.posY = round2(cardPatch.posY);
-          if (cardPatch.width !== undefined) next.width = clamp(cardPatch.width, 180, 640);
-          if (cardPatch.imageHeight !== undefined) next.imageHeight = clamp(cardPatch.imageHeight, 100, 600);
+          if (cardPatch.width !== undefined) next.width = clampCardWidth(cardPatch.width);
+          if (cardPatch.imageHeight !== undefined) next.imageHeight = clampCardImageHeight(cardPatch.imageHeight);
           this.cards = replaceById(this.cards, next);
         } else {
           const groupPatch = patch as Partial<Group>;
@@ -462,7 +463,7 @@ export class VaultState {
           const next = { ...current, ...groupPatch } as Group;
           if (groupPatch.posX !== undefined) next.posX = round2(groupPatch.posX);
           if (groupPatch.posY !== undefined) next.posY = round2(groupPatch.posY);
-          if (groupPatch.wrapWidth !== undefined && groupPatch.wrapWidth !== null) next.wrapWidth = clamp(groupPatch.wrapWidth, 280, 1400);
+          if (groupPatch.wrapWidth !== undefined && groupPatch.wrapWidth !== null) next.wrapWidth = clampGroupWrapWidth(groupPatch.wrapWidth);
           this.groups = replaceById(this.groups, next);
         }
       },
