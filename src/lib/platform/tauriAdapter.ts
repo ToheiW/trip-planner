@@ -33,6 +33,8 @@ export function createTauriAdapter(): PlatformAdapter {
     deleteTrip: (tripId: string) => invoke<void>("delete_trip", { tripId }),
     getTripScheduleDays: (tripId: string) =>
       invoke<ScheduleDay[]>("get_trip_schedule_days", { tripId }),
+    reorderDays: (tripId: string, dayIds: string[]) =>
+      invoke<void>("reorder_days", { tripId, dayIds }),
     createSection: (dayId: string, name: string) =>
       invoke<Section>("create_section", { dayId, name }),
     renameSection: (sectionId: string, name: string) =>
