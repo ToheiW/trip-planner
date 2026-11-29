@@ -5,6 +5,12 @@
     DeleteCardMode,
     Group,
   } from "../domain/types";
+  import {
+    clampCardImageHeight,
+    clampCardWidth,
+    clampGroupWrapWidth,
+    clampZoom,
+  } from "../canvas/bounds";
   import { isEditableTarget } from "../canvas/clipboard";
   import {
     GROUP_COLORS,
@@ -101,13 +107,6 @@
   let cameraSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingCameraTripId: string | null = null;
 
-  const MIN_ZOOM = 0.2;
-  const MAX_ZOOM = 3.0;
-  const MIN_CARD_WIDTH = 180;
-  const MAX_CARD_WIDTH = 640;
-  const MIN_CARD_IMAGE_HEIGHT = 100;
-  const MAX_CARD_IMAGE_HEIGHT = 600;
-
   let rootCards = $derived(cards.filter((c) => c.groupId === null));
   let rootGroups = $derived(groups.filter((g) => g.parentGroupId === null));
   let hasSelection = $derived(selectedCardId !== null || selectedGroupId !== null);
@@ -145,10 +144,6 @@
       applyFitAll(cards, groups, false);
     }
   });
-
-  function clampZoom(value: number): number {
-    return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
-  }
 
   function getCanvasSurfaceSize(): { width: number; height: number } {
     const rect = canvasSurfaceEl?.getBoundingClientRect();
@@ -655,13 +650,9 @@
         const dy = (event.clientY - resizeState.startClientY) / zoom;
         if (!resizeState.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
         resizeState.moved = true;
-        const nextWidth = Math.min(
-          MAX_CARD_WIDTH,
-          Math.max(MIN_CARD_WIDTH, Math.round(resizeState.origWidth + dx))
-        );
-        const nextImageHeight = Math.min(
-          MAX_CARD_IMAGE_HEIGHT,
-          Math.max(MIN_CARD_IMAGE_HEIGHT, Math.round(resizeState.origImageHeight + dy))
+        const nextWidth = clampCardWidth(Math.round(resizeState.origWidth + dx));
+        const nextImageHeight = clampCardImageHeight(
+          Math.round(resizeState.origImageHeight + dy)
         );
         resizePreview?.preview({ width: nextWidth, imageHeight: nextImageHeight });
         return;
@@ -681,7 +672,7 @@
         const dx = (event.clientX - dragState.startClientX) / zoom;
         if (!dragState.moved && Math.abs(dx) < 1) return;
         dragState.moved = true;
-        const nextWidth = Math.max(280, Math.min(1400, Math.round(dragState.origWidth + dx)));
+        const nextWidth = clampGroupWrapWidth(Math.round(dragState.origWidth + dx));
         dragPreview?.preview({ wrapWidth: nextWidth });
         return;
       }

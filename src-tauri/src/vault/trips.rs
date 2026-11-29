@@ -5,6 +5,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 use uuid::Uuid;
 
+use super::bounds::canvas_bounds;
 use super::canvas::{load_cards, load_groups};
 use super::schedule::{
     insert_schedule_day_with_all_day_section, load_schedule_days_with_cards,
@@ -299,6 +300,7 @@ impl VaultService {
             ));
         }
 
+        let camera_zoom = canvas_bounds().zoom.clamp(input.camera_zoom);
         let now = Utc::now().to_rfc3339();
 
         self.with_tx(|tx, _effects| {
@@ -306,7 +308,7 @@ impl VaultService {
                 "UPDATE trips
                  SET camera_x = ?1, camera_y = ?2, camera_zoom = ?3, camera_initialized = 1, updated_at = ?4
                  WHERE id = ?5",
-                params![input.camera_x, input.camera_y, input.camera_zoom, now, input.trip_id],
+                params![input.camera_x, input.camera_y, camera_zoom, now, input.trip_id],
             )?;
             if updated == 0 {
                 return Err(VaultError::NotFound(format!(

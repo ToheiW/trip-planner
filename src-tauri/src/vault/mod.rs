@@ -1,4 +1,5 @@
 mod assets;
+mod bounds;
 mod canvas;
 mod db;
 mod schedule;

@@ -1015,6 +1015,52 @@ fn update_trip_camera_persists_pan_zoom_and_initialized_flag() {
 }
 
 #[test]
+fn update_trip_camera_clamps_positive_zoom_to_shared_bounds_and_rejects_invalid_values() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Cebu".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    let clamped_min = service
+        .update_trip_camera(UpdateTripCameraInput {
+            trip_id: trip.id.clone(),
+            camera_x: 10.0,
+            camera_y: 20.0,
+            camera_zoom: 0.05,
+        })
+        .expect("positive zoom below min should clamp to 0.2");
+    assert_eq!(clamped_min.camera_zoom, 0.2);
+
+    let clamped_max = service
+        .update_trip_camera(UpdateTripCameraInput {
+            trip_id: trip.id.clone(),
+            camera_x: 10.0,
+            camera_y: 20.0,
+            camera_zoom: 5.0,
+        })
+        .expect("positive zoom above max should clamp to 3.0");
+    assert_eq!(clamped_max.camera_zoom, 3.0);
+
+    for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let result = service.update_trip_camera(UpdateTripCameraInput {
+            trip_id: trip.id.clone(),
+            camera_x: 0.0,
+            camera_y: 0.0,
+            camera_zoom: invalid,
+        });
+        assert!(
+            matches!(result, Err(VaultError::Validation(_))),
+            "expected validation error for zoom {invalid}"
+        );
+    }
+}
+
+#[test]
 fn create_card_from_image_bytes_and_file_save_verbatim_and_normalize_size() {
     let tmp = TempDir::new().unwrap();
     let vault_root = tmp.path().join("TripVault");
@@ -1215,6 +1261,15 @@ fn update_card_image_fit_and_size_persist_and_clamp_bounds() {
     assert_eq!(clamped_max.width, 640.0);
     assert_eq!(clamped_max.image_height, 600.0);
 
+    for (width, image_height) in [(f64::NAN, 200.0), (240.0, f64::INFINITY)] {
+        let invalid_size = service.update_card_size(UpdateCardSizeInput {
+            id: card.id.clone(),
+            width,
+            image_height,
+        });
+        assert!(matches!(invalid_size, Err(VaultError::Validation(_))));
+    }
+
     drop(service);
     let reopened = VaultService::open(vault_root).unwrap();
     let cards = reopened.list_cards(&trip.id).unwrap();
@@ -1363,6 +1418,96 @@ fn group_crud_nesting_wrap_width_and_validation() {
     assert_eq!(loaded_root.pos_x, 310.5);
     assert_eq!(loaded_root.pos_y, -45.0);
     assert_eq!(loaded_root.wrap_width, Some(820.0));
+}
+
+#[test]
+fn group_wrap_width_validates_against_shared_bounds_on_create_and_update() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Palawan".into(),
+            start_date: None,
+            day_count: None,
+        })
+        .unwrap();
+
+    for invalid in [279.0, 1401.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let created = service.create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: None,
+            title: "Invalid Width".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: Some(invalid),
+        });
+        assert!(
+            matches!(created, Err(VaultError::Validation(_))),
+            "expected create_group validation error for wrap_width {invalid}"
+        );
+    }
+
+    let min_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: None,
+            title: "Min Width".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: Some(280.0),
+        })
+        .expect("create_group should accept shared min wrap_width 280");
+    assert_eq!(min_group.wrap_width, Some(280.0));
+
+    let max_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip.id.clone(),
+            parent_group_id: None,
+            title: "Max Width".into(),
+            color: None,
+            pos_x: 100.0,
+            pos_y: 0.0,
+            wrap_width: Some(1400.0),
+        })
+        .expect("create_group should accept shared max wrap_width 1400");
+    assert_eq!(max_group.wrap_width, Some(1400.0));
+
+    for invalid in [279.0, 1401.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let updated = service.update_group_wrap_width(UpdateGroupWrapWidthInput {
+            id: min_group.id.clone(),
+            wrap_width: Some(invalid),
+        });
+        assert!(
+            matches!(updated, Err(VaultError::Validation(_))),
+            "expected update_group_wrap_width validation error for wrap_width {invalid}"
+        );
+    }
+
+    let updated_max = service
+        .update_group_wrap_width(UpdateGroupWrapWidthInput {
+            id: min_group.id.clone(),
+            wrap_width: Some(1400.0),
+        })
+        .expect("update_group_wrap_width should accept 1400");
+    assert_eq!(updated_max.wrap_width, Some(1400.0));
+
+    let updated_min = service
+        .update_group_wrap_width(UpdateGroupWrapWidthInput {
+            id: min_group.id.clone(),
+            wrap_width: Some(280.0),
+        })
+        .expect("update_group_wrap_width should accept 280");
+    assert_eq!(updated_min.wrap_width, Some(280.0));
+
+    let cleared = service
+        .update_group_wrap_width(UpdateGroupWrapWidthInput {
+            id: min_group.id,
+            wrap_width: None,
+        })
+        .expect("update_group_wrap_width should accept None");
+    assert_eq!(cleared.wrap_width, None);
 }
 
 #[test]
