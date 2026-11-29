@@ -10,8 +10,8 @@ use crate::vault::{
     CreateCardFromImageFileInput, CreateCardInput, CreateGroupInput, CreateLinkedEntryInput,
     CreateStandaloneEntryInput, CreateTripInput, DeleteCardMode, Group, MoveCardInput,
     MoveGroupInput, MoveScheduleEntryInput, ScheduleDay, ScheduleEntry, Section, Trip,
-    UpdateCardImageFitInput, UpdateCardInput, UpdateCardPositionInput, UpdateCardSizeInput,
-    UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput,
+    TripSnapshot, UpdateCardImageFitInput, UpdateCardInput, UpdateCardPositionInput,
+    UpdateCardSizeInput, UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput,
     UpdateScheduleEntryInput, UpdateTripCameraInput, UpdateTripInput, VaultService,
 };
 
@@ -44,6 +44,14 @@ pub fn update_trip(
 #[tauri::command]
 pub fn delete_trip(vault: State<'_, VaultService>, trip_id: String) -> Result<(), String> {
     vault.delete_trip(&trip_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_trip_snapshot(
+    vault: State<'_, VaultService>,
+    trip_id: String,
+) -> Result<TripSnapshot, String> {
+    vault.get_trip_snapshot(&trip_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

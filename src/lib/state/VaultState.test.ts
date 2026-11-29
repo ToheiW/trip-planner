@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Card, Trip } from "../domain/types";
+import type { Card, Trip, TripSnapshot } from "../domain/types";
 import { InMemoryPlatformAdapter } from "../platform/inMemoryAdapter";
 import { VaultState } from "./VaultState.svelte";
 
@@ -157,14 +157,14 @@ describe("VaultState", () => {
   });
 
   it("discards a slower superseded Trip load", async () => {
-    let releaseTripTwo!: (cards: Card[]) => void;
+    let releaseTripTwo!: (snapshot: TripSnapshot) => void;
     class ControlledAdapter extends InMemoryPlatformAdapter {
       holdTripTwo = false;
-      override async listCards(tripId: string): Promise<Card[]> {
+      override async getTripSnapshot(tripId: string): Promise<TripSnapshot> {
         if (this.holdTripTwo && tripId === "trip-2") {
-          return new Promise<Card[]>((resolve) => { releaseTripTwo = resolve; });
+          return new Promise<TripSnapshot>((resolve) => { releaseTripTwo = resolve; });
         }
-        return super.listCards(tripId);
+        return super.getTripSnapshot(tripId);
       }
     }
     const adapter = new ControlledAdapter({
@@ -181,7 +181,11 @@ describe("VaultState", () => {
     const slowSelection = vault.selectTrip("trip-2");
     await Promise.resolve();
     await vault.selectTrip("trip-1");
-    releaseTripTwo([makeCard({ id: "stale", tripId: "trip-2" })]);
+    releaseTripTwo({
+      cards: [makeCard({ id: "stale", tripId: "trip-2" })],
+      groups: [],
+      scheduleDays: [],
+    });
     await slowSelection;
 
     expect(vault.activeTripId).toBe("trip-1");
