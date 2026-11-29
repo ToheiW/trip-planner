@@ -25,6 +25,8 @@ impl VaultService {
     }
 
     pub fn create_card(&self, input: CreateCardInput) -> Result<Card, VaultError> {
+        validate_finite_position("Card", input.pos_x, input.pos_y)?;
+
         self.with_tx(|tx, _effects| {
             ensure_trip_exists(tx, &input.trip_id)?;
 
@@ -81,6 +83,8 @@ impl VaultService {
         &self,
         input: UpdateCardPositionInput,
     ) -> Result<Card, VaultError> {
+        validate_finite_position("Card", input.pos_x, input.pos_y)?;
+
         self.with_tx(|tx, _effects| {
             let now = Utc::now().to_rfc3339();
             let updated = tx.execute(
@@ -184,11 +188,7 @@ impl VaultService {
                         }
                     }
                     Some(DeleteCardMode::DetachEntries) => {
-                        let resolved_title = card
-                            .title
-                            .clone()
-                            .or_else(|| card.source_url.clone())
-                            .unwrap_or_else(|| "Untitled Card".to_string());
+                        let resolved_title = card_display_title(&card);
                         for (entry_id, _, entry_notes) in linked_entries {
                             let combined_notes =
                                 match (card.notes.as_deref(), entry_notes.as_deref()) {
@@ -271,6 +271,7 @@ impl VaultService {
         &self,
         input: CreateCardFromImageBytesInput,
     ) -> Result<Card, VaultError> {
+        validate_finite_position("Card", input.pos_x, input.pos_y)?;
         if input.bytes.is_empty() {
             return Err(VaultError::Validation("Image data cannot be empty".into()));
         }
@@ -312,6 +313,7 @@ impl VaultService {
         &self,
         input: CreateCardFromImageFileInput,
     ) -> Result<Card, VaultError> {
+        validate_finite_position("Card", input.pos_x, input.pos_y)?;
         let (bytes, ext) = read_validated_image_file(std::path::Path::new(&input.file_path))?;
 
         self.create_card_from_image_bytes(CreateCardFromImageBytesInput {
@@ -338,11 +340,7 @@ impl VaultService {
                 "Group title cannot be empty".into(),
             ));
         }
-        if !input.pos_x.is_finite() || !input.pos_y.is_finite() {
-            return Err(VaultError::Validation(
-                "Group position must be finite numbers".into(),
-            ));
-        }
+        validate_finite_position("Group", input.pos_x, input.pos_y)?;
         if let Some(w) = input.wrap_width {
             if !w.is_finite() || w < 120.0 {
                 return Err(VaultError::Validation(
@@ -433,11 +431,7 @@ impl VaultService {
         &self,
         input: UpdateGroupPositionInput,
     ) -> Result<Group, VaultError> {
-        if !input.pos_x.is_finite() || !input.pos_y.is_finite() {
-            return Err(VaultError::Validation(
-                "Group position must be finite numbers".into(),
-            ));
-        }
+        validate_finite_position("Group", input.pos_x, input.pos_y)?;
 
         self.with_tx(|tx, _effects| {
             let now = Utc::now().to_rfc3339();
@@ -480,179 +474,34 @@ impl VaultService {
     }
 
     pub fn move_group(&self, input: MoveGroupInput) -> Result<Group, VaultError> {
-        if let Some(x) = input.pos_x {
-            if !x.is_finite() {
-                return Err(VaultError::Validation("Group posX must be finite".into()));
-            }
-        }
-        if let Some(y) = input.pos_y {
-            if !y.is_finite() {
-                return Err(VaultError::Validation("Group posY must be finite".into()));
-            }
-        }
+        let request = ReparentRequest {
+            child: GroupChild::Group(input.group_id.clone()),
+            target_parent_group_id: input.target_parent_group_id.as_deref(),
+            target_index: input.target_index,
+            pos_x: input.pos_x,
+            pos_y: input.pos_y,
+        };
+        validate_reparent_coords(&request)?;
 
         self.with_tx(|tx, _effects| {
-            let existing = fetch_group_row(tx, &input.group_id)?;
-            let now = Utc::now().to_rfc3339();
-
-            if let Some(ref target_parent_id) = input.target_parent_group_id {
-                // Verify target parent exists and belongs to the same trip
-                let target_trip_id: Option<String> = tx
-                    .query_row(
-                        "SELECT trip_id FROM groups WHERE id = ?1",
-                        params![target_parent_id],
-                        |row| row.get(0),
-                    )
-                    .ok();
-                match target_trip_id {
-                    None => {
-                        return Err(VaultError::NotFound(format!(
-                            "Target parent group {target_parent_id} not found"
-                        )));
-                    }
-                    Some(tt) if tt != existing.trip_id => {
-                        return Err(VaultError::Validation(
-                            "Cannot move group to a different trip".into(),
-                        ));
-                    }
-                    _ => {}
-                }
-
-                // Cycle detection: walk up from target_parent_id to root
-                let mut cursor: Option<String> = Some(target_parent_id.clone());
-                while let Some(cid) = cursor {
-                    if cid == existing.id {
-                        return Err(VaultError::Validation(
-                            "Cannot move a group into itself or its descendants".into(),
-                        ));
-                    }
-                    cursor = tx
-                        .query_row(
-                            "SELECT parent_group_id FROM groups WHERE id = ?1",
-                            params![cid],
-                            |row| row.get(0),
-                        )
-                        .ok()
-                        .flatten();
-                }
-
-                let old_parent = existing.parent_group_id.clone();
-
-                // Update parent_group_id
-                tx.execute(
-                    "UPDATE groups SET parent_group_id = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![target_parent_id, now, existing.id],
-                )?;
-
-                if let Some(ref old_pid) = old_parent {
-                    if old_pid != target_parent_id {
-                        reindex_group_children(tx, old_pid)?;
-                    }
-                }
-
-                let mut target_children = list_group_direct_children(tx, target_parent_id)?;
-                target_children
-                    .retain(|c| !matches!(c, GroupChild::Group(id) if id == &existing.id));
-                let insert_idx = input
-                    .target_index
-                    .unwrap_or(target_children.len())
-                    .min(target_children.len());
-                target_children.insert(insert_idx, GroupChild::Group(existing.id.clone()));
-                write_group_child_order(tx, &target_children)?;
-            } else {
-                let next_x = input.pos_x.unwrap_or(existing.pos_x);
-                let next_y = input.pos_y.unwrap_or(existing.pos_y);
-                tx.execute(
-                    "UPDATE groups
-                     SET parent_group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
-                     WHERE id = ?4",
-                    params![next_x, next_y, now, existing.id],
-                )?;
-
-                if let Some(ref old_pid) = existing.parent_group_id {
-                    reindex_group_children(tx, old_pid)?;
-                }
-            }
-
-            fetch_group_row(tx, &existing.id)
+            reparent_canvas_item(tx, &request)?;
+            fetch_group_row(tx, &input.group_id)
         })
     }
 
     pub fn move_card(&self, input: MoveCardInput) -> Result<Card, VaultError> {
-        if let Some(x) = input.pos_x {
-            if !x.is_finite() {
-                return Err(VaultError::Validation("Card posX must be finite".into()));
-            }
-        }
-        if let Some(y) = input.pos_y {
-            if !y.is_finite() {
-                return Err(VaultError::Validation("Card posY must be finite".into()));
-            }
-        }
+        let request = ReparentRequest {
+            child: GroupChild::Card(input.card_id.clone()),
+            target_parent_group_id: input.target_group_id.as_deref(),
+            target_index: input.target_index,
+            pos_x: input.pos_x,
+            pos_y: input.pos_y,
+        };
+        validate_reparent_coords(&request)?;
 
         self.with_tx(|tx, _effects| {
-            let existing = fetch_card_row(tx, &input.card_id)?;
-            let now = Utc::now().to_rfc3339();
-
-            if let Some(ref target_group_id) = input.target_group_id {
-                let target_trip_id: Option<String> = tx
-                    .query_row(
-                        "SELECT trip_id FROM groups WHERE id = ?1",
-                        params![target_group_id],
-                        |row| row.get(0),
-                    )
-                    .ok();
-                match target_trip_id {
-                    None => {
-                        return Err(VaultError::NotFound(format!(
-                            "Target group {target_group_id} not found"
-                        )));
-                    }
-                    Some(tt) if tt != existing.trip_id => {
-                        return Err(VaultError::Validation(
-                            "Cannot move card to a different trip".into(),
-                        ));
-                    }
-                    _ => {}
-                }
-
-                let old_group = existing.group_id.clone();
-
-                tx.execute(
-                    "UPDATE cards SET group_id = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![target_group_id, now, existing.id],
-                )?;
-
-                if let Some(ref old_gid) = old_group {
-                    if old_gid != target_group_id {
-                        reindex_group_children(tx, old_gid)?;
-                    }
-                }
-
-                let mut target_children = list_group_direct_children(tx, target_group_id)?;
-                target_children.retain(|c| !matches!(c, GroupChild::Card(id) if id == &existing.id));
-                let insert_idx = input
-                    .target_index
-                    .unwrap_or(target_children.len())
-                    .min(target_children.len());
-                target_children.insert(insert_idx, GroupChild::Card(existing.id.clone()));
-                write_group_child_order(tx, &target_children)?;
-            } else {
-                let next_x = input.pos_x.unwrap_or(existing.pos_x);
-                let next_y = input.pos_y.unwrap_or(existing.pos_y);
-                tx.execute(
-                    "UPDATE cards
-                     SET group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
-                     WHERE id = ?4",
-                    params![next_x, next_y, now, existing.id],
-                )?;
-
-                if let Some(ref old_gid) = existing.group_id {
-                    reindex_group_children(tx, old_gid)?;
-                }
-            }
-
-            fetch_card_row(tx, &existing.id)
+            reparent_canvas_item(tx, &request)?;
+            fetch_card_row(tx, &input.card_id)
         })
     }
 
@@ -731,6 +580,29 @@ impl VaultService {
     }
 }
 
+pub(crate) fn card_display_title(card: &Card) -> &str {
+    card.title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            card.source_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Untitled Card")
+}
+
+fn validate_finite_position(label: &str, pos_x: f64, pos_y: f64) -> Result<(), VaultError> {
+    if !pos_x.is_finite() || !pos_y.is_finite() {
+        return Err(VaultError::Validation(format!(
+            "{label} position must be finite numbers"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn normalize_optional_text(value: Option<String>) -> Option<String> {
     value
         .map(|s| s.trim().to_string())
@@ -770,9 +642,183 @@ pub(super) fn load_groups(conn: &Connection, trip_id: &str) -> Result<Vec<Group>
     Ok(groups)
 }
 
+#[derive(Clone, PartialEq, Eq)]
 enum GroupChild {
     Group(String),
     Card(String),
+}
+
+impl GroupChild {
+    fn label(&self) -> &'static str {
+        match self {
+            GroupChild::Group(_) => "Group",
+            GroupChild::Card(_) => "Card",
+        }
+    }
+
+    fn target_label(&self) -> &'static str {
+        match self {
+            GroupChild::Group(_) => "Target parent group",
+            GroupChild::Card(_) => "Target group",
+        }
+    }
+
+    fn move_noun(&self) -> &'static str {
+        match self {
+            GroupChild::Group(_) => "group",
+            GroupChild::Card(_) => "card",
+        }
+    }
+}
+
+struct ReparentRequest<'a> {
+    child: GroupChild,
+    target_parent_group_id: Option<&'a str>,
+    target_index: Option<usize>,
+    pos_x: Option<f64>,
+    pos_y: Option<f64>,
+}
+
+fn validate_reparent_coords(request: &ReparentRequest<'_>) -> Result<(), VaultError> {
+    let label = request.child.label();
+    if let Some(x) = request.pos_x {
+        if !x.is_finite() {
+            return Err(VaultError::Validation(format!("{label} posX must be finite")));
+        }
+    }
+    if let Some(y) = request.pos_y {
+        if !y.is_finite() {
+            return Err(VaultError::Validation(format!("{label} posY must be finite")));
+        }
+    }
+    Ok(())
+}
+
+fn reparent_canvas_item(
+    tx: &Connection,
+    request: &ReparentRequest<'_>,
+) -> Result<(), VaultError> {
+    validate_reparent_coords(request)?;
+
+    let (trip_id, old_parent_id, current_pos_x, current_pos_y) = match &request.child {
+        GroupChild::Group(id) => {
+            let existing = fetch_group_row(tx, id)?;
+            (
+                existing.trip_id,
+                existing.parent_group_id,
+                existing.pos_x,
+                existing.pos_y,
+            )
+        }
+        GroupChild::Card(id) => {
+            let existing = fetch_card_row(tx, id)?;
+            (existing.trip_id, existing.group_id, existing.pos_x, existing.pos_y)
+        }
+    };
+
+    let now = Utc::now().to_rfc3339();
+
+    if let Some(target_parent_id) = request.target_parent_group_id {
+        let target_trip_id: Option<String> = tx
+            .query_row(
+                "SELECT trip_id FROM groups WHERE id = ?1",
+                params![target_parent_id],
+                |row| row.get(0),
+            )
+            .ok();
+        match target_trip_id {
+            None => {
+                return Err(VaultError::NotFound(format!(
+                    "{} {target_parent_id} not found",
+                    request.child.target_label()
+                )));
+            }
+            Some(tt) if tt != trip_id => {
+                return Err(VaultError::Validation(format!(
+                    "Cannot move {} to a different trip",
+                    request.child.move_noun()
+                )));
+            }
+            _ => {}
+        }
+
+        if let GroupChild::Group(ref moving_group_id) = request.child {
+            let mut cursor: Option<String> = Some(target_parent_id.to_string());
+            while let Some(cid) = cursor {
+                if &cid == moving_group_id {
+                    return Err(VaultError::Validation(
+                        "Cannot move a group into itself or its descendants".into(),
+                    ));
+                }
+                cursor = tx
+                    .query_row(
+                        "SELECT parent_group_id FROM groups WHERE id = ?1",
+                        params![cid],
+                        |row| row.get(0),
+                    )
+                    .ok()
+                    .flatten();
+            }
+        }
+
+        match &request.child {
+            GroupChild::Group(id) => {
+                tx.execute(
+                    "UPDATE groups SET parent_group_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![target_parent_id, now, id],
+                )?;
+            }
+            GroupChild::Card(id) => {
+                tx.execute(
+                    "UPDATE cards SET group_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![target_parent_id, now, id],
+                )?;
+            }
+        }
+
+        if let Some(ref old_pid) = old_parent_id {
+            if old_pid != target_parent_id {
+                reindex_group_children(tx, old_pid)?;
+            }
+        }
+
+        let mut target_children = list_group_direct_children(tx, target_parent_id)?;
+        target_children.retain(|c| c != &request.child);
+        let insert_idx = request
+            .target_index
+            .unwrap_or(target_children.len())
+            .min(target_children.len());
+        target_children.insert(insert_idx, request.child.clone());
+        write_group_child_order(tx, &target_children)?;
+    } else {
+        let next_x = request.pos_x.unwrap_or(current_pos_x);
+        let next_y = request.pos_y.unwrap_or(current_pos_y);
+
+        match &request.child {
+            GroupChild::Group(id) => {
+                tx.execute(
+                    "UPDATE groups
+                     SET parent_group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
+                     WHERE id = ?4",
+                    params![next_x, next_y, now, id],
+                )?;
+            }
+            GroupChild::Card(id) => {
+                tx.execute(
+                    "UPDATE cards
+                     SET group_id = NULL, sort_order = 0, pos_x = ?1, pos_y = ?2, updated_at = ?3
+                     WHERE id = ?4",
+                    params![next_x, next_y, now, id],
+                )?;
+            }
+        }
+
+        if let Some(ref old_pid) = old_parent_id {
+            reindex_group_children(tx, old_pid)?;
+        }
+    }
+
+    Ok(())
 }
 
 fn list_group_direct_children(

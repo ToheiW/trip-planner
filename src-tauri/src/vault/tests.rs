@@ -1973,3 +1973,557 @@ fn open_applies_each_migration_in_a_transaction_and_rolls_back_on_failure() {
         .unwrap();
     assert_eq!(group.title, "Stay");
 }
+
+#[test]
+fn card_creation_and_position_updates_reject_non_finite_coordinates() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Coordinate Safety".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+
+    let valid_card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Valid Card".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 120.0,
+            pos_y: 240.0,
+        })
+        .unwrap();
+
+    let sample_image_path = tmp.path().join("sample.png");
+    let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+    fs::write(&sample_image_path, &png_bytes).unwrap();
+
+    let bad_coords = [
+        (f64::NAN, 10.0),
+        (10.0, f64::NAN),
+        (f64::INFINITY, 10.0),
+        (10.0, f64::NEG_INFINITY),
+    ];
+
+    for (pos_x, pos_y) in bad_coords {
+        assert!(
+            matches!(
+                service.create_card(CreateCardInput {
+                    trip_id: trip.id.clone(),
+                    title: Some("Bad".into()),
+                    notes: None,
+                    source_url: None,
+                    pos_x,
+                    pos_y,
+                }),
+                Err(VaultError::Validation(_))
+            ),
+            "create_card should reject ({pos_x:?}, {pos_y:?})"
+        );
+
+        assert!(
+            matches!(
+                service.update_card_position(UpdateCardPositionInput {
+                    id: valid_card.id.clone(),
+                    pos_x,
+                    pos_y,
+                }),
+                Err(VaultError::Validation(_))
+            ),
+            "update_card_position should reject ({pos_x:?}, {pos_y:?})"
+        );
+
+        assert!(
+            matches!(
+                service.create_card_from_image_bytes(CreateCardFromImageBytesInput {
+                    trip_id: trip.id.clone(),
+                    bytes: png_bytes.clone(),
+                    extension: "png".into(),
+                    pos_x,
+                    pos_y,
+                    title: Some("Bad Image".into()),
+                }),
+                Err(VaultError::Validation(_))
+            ),
+            "create_card_from_image_bytes should reject ({pos_x:?}, {pos_y:?})"
+        );
+
+        assert!(
+            matches!(
+                service.create_card_from_image_file(CreateCardFromImageFileInput {
+                    trip_id: trip.id.clone(),
+                    file_path: sample_image_path.to_string_lossy().into_owned(),
+                    pos_x,
+                    pos_y,
+                }),
+                Err(VaultError::Validation(_))
+            ),
+            "create_card_from_image_file should reject ({pos_x:?}, {pos_y:?})"
+        );
+    }
+
+    // Existing Card position remains unchanged and no extra Cards or asset files were created
+    let cards = service.list_cards(&trip.id).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, valid_card.id);
+    assert_eq!(cards[0].pos_x, 120.0);
+    assert_eq!(cards[0].pos_y, 240.0);
+
+    let asset_files: Vec<_> = fs::read_dir(service.trip_assets_dir(&trip.id))
+        .unwrap()
+        .collect();
+    assert!(asset_files.is_empty());
+}
+
+#[test]
+fn delete_card_detach_entries_resolves_card_display_title_fallbacks() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Title Fallbacks".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let all_day_id = days[0].sections[0].id.clone();
+
+    // 1. Titled Card
+    let titled = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("  Paliton Beach  ".into()),
+            notes: None,
+            source_url: Some("https://example.com/paliton".into()),
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    // 2. URL-only Card
+    let url_only = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: None,
+            notes: None,
+            source_url: Some("https://maps.example.com/cambugahay".into()),
+            pos_x: 10.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    // 3. Whitespace-titled Card with non-blank source_url (stored untrimmed in SQLite)
+    let whitespace_with_url = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Placeholder".into()),
+            notes: None,
+            source_url: Some("https://example.com/ferry".into()),
+            pos_x: 20.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    // 4. Whitespace-titled Card with whitespace-only source_url (stored untrimmed in SQLite)
+    let whitespace_only = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Placeholder 2".into()),
+            notes: None,
+            source_url: Some("https://example.com/blank".into()),
+            pos_x: 30.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute(
+            "UPDATE cards SET title = '   \t  ', source_url = '  https://example.com/ferry  ' WHERE id = ?1",
+            params![whitespace_with_url.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE cards SET title = '   ', source_url = '  \n  ' WHERE id = ?1",
+            params![whitespace_only.id],
+        )
+        .unwrap();
+    }
+
+    // 5. Photo-only Card (no title, no source_url)
+    let photo_only = service
+        .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+            trip_id: trip.id.clone(),
+            bytes: vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4],
+            extension: "png".into(),
+            pos_x: 40.0,
+            pos_y: 0.0,
+            title: None,
+        })
+        .unwrap();
+
+    let cases = [
+        (&titled.id, "Paliton Beach"),
+        (&url_only.id, "https://maps.example.com/cambugahay"),
+        (&whitespace_with_url.id, "https://example.com/ferry"),
+        (&whitespace_only.id, "Untitled Card"),
+        (&photo_only.id, "Untitled Card"),
+    ];
+
+    let mut entry_ids = Vec::new();
+    for (card_id, _) in &cases {
+        let entry = service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: all_day_id.clone(),
+                card_id: (*card_id).clone(),
+                notes: None,
+            })
+            .unwrap();
+        entry_ids.push(entry.id);
+    }
+
+    for (card_id, _) in &cases {
+        service
+            .delete_card(card_id, Some(DeleteCardMode::DetachEntries))
+            .unwrap();
+    }
+
+    let days_after = service.get_trip_schedule_days(&trip.id).unwrap();
+    let entries = &days_after[0].sections[0].entries;
+    assert_eq!(entries.len(), cases.len());
+
+    for (entry_id, (_, expected_title)) in entry_ids.iter().zip(cases.iter()) {
+        let detached = entries.iter().find(|e| &e.id == entry_id).unwrap();
+        assert_eq!(detached.card_id, None);
+        assert_eq!(detached.linked_card, None);
+        assert_eq!(detached.title.as_deref(), Some(*expected_title));
+    }
+}
+
+#[test]
+fn move_card_and_move_group_enforce_identical_reparenting_validation_and_ordering_rules() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    let trip_a = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let trip_b = service
+        .create_trip(CreateTripInput {
+            title: "Bohol".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+
+    let foreign_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip_b.id.clone(),
+            parent_group_id: None,
+            title: "Foreign".into(),
+            color: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            wrap_width: None,
+        })
+        .unwrap();
+
+    let src_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip_a.id.clone(),
+            parent_group_id: None,
+            title: "Source".into(),
+            color: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    let dst_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip_a.id.clone(),
+            parent_group_id: None,
+            title: "Destination".into(),
+            color: None,
+            pos_x: 300.0,
+            pos_y: 20.0,
+            wrap_width: None,
+        })
+        .unwrap();
+
+    let sub_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip_a.id.clone(),
+            parent_group_id: Some(src_group.id.clone()),
+            title: "Sub".into(),
+            color: None,
+            pos_x: 15.0,
+            pos_y: 25.0,
+            wrap_width: None,
+        })
+        .unwrap();
+    let leaf_group = service
+        .create_group(CreateGroupInput {
+            trip_id: trip_a.id.clone(),
+            parent_group_id: Some(sub_group.id.clone()),
+            title: "Leaf".into(),
+            color: None,
+            pos_x: 20.0,
+            pos_y: 30.0,
+            wrap_width: None,
+        })
+        .unwrap();
+
+    let card_1 = service
+        .create_card(CreateCardInput {
+            trip_id: trip_a.id.clone(),
+            title: Some("Card 1".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 40.0,
+            pos_y: 50.0,
+        })
+        .unwrap();
+    let card_2 = service
+        .create_card(CreateCardInput {
+            trip_id: trip_a.id.clone(),
+            title: Some("Card 2".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 60.0,
+            pos_y: 70.0,
+        })
+        .unwrap();
+    let dst_card = service
+        .create_card(CreateCardInput {
+            trip_id: trip_a.id.clone(),
+            title: Some("Dst Card".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 80.0,
+            pos_y: 90.0,
+        })
+        .unwrap();
+
+    // Seed src_group with [sub_group (0), card_1 (1), card_2 (2)] and dst_group with [dst_card (0)]
+    service
+        .move_card(MoveCardInput {
+            card_id: card_1.id.clone(),
+            target_group_id: Some(src_group.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    service
+        .move_card(MoveCardInput {
+            card_id: card_2.id.clone(),
+            target_group_id: Some(src_group.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    service
+        .move_card(MoveCardInput {
+            card_id: dst_card.id.clone(),
+            target_group_id: Some(dst_group.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+
+    // 1. Non-finite coordinates rejected identically for both move_card and move_group
+    for (bad_x, bad_y) in [
+        (Some(f64::NAN), None),
+        (None, Some(f64::INFINITY)),
+        (Some(f64::NEG_INFINITY), Some(0.0)),
+    ] {
+        assert!(matches!(
+            service.move_card(MoveCardInput {
+                card_id: card_1.id.clone(),
+                target_group_id: None,
+                target_index: None,
+                pos_x: bad_x,
+                pos_y: bad_y,
+            }),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(matches!(
+            service.move_group(MoveGroupInput {
+                group_id: sub_group.id.clone(),
+                target_parent_group_id: None,
+                target_index: None,
+                pos_x: bad_x,
+                pos_y: bad_y,
+            }),
+            Err(VaultError::Validation(_))
+        ));
+    }
+
+    // 2. Missing target Group returns NotFound for both
+    assert!(matches!(
+        service.move_card(MoveCardInput {
+            card_id: card_1.id.clone(),
+            target_group_id: Some("missing-group".into()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        }),
+        Err(VaultError::NotFound(_))
+    ));
+    assert!(matches!(
+        service.move_group(MoveGroupInput {
+            group_id: sub_group.id.clone(),
+            target_parent_group_id: Some("missing-group".into()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        }),
+        Err(VaultError::NotFound(_))
+    ));
+
+    // 3. Cross-Trip target Group returns Validation for both
+    assert!(matches!(
+        service.move_card(MoveCardInput {
+            card_id: card_1.id.clone(),
+            target_group_id: Some(foreign_group.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.move_group(MoveGroupInput {
+            group_id: sub_group.id.clone(),
+            target_parent_group_id: Some(foreign_group.id.clone()),
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    // 4. Cycle rejection for move_group leaves src_group & descendants intact
+    for bad_target in [&src_group.id, &sub_group.id, &leaf_group.id] {
+        assert!(matches!(
+            service.move_group(MoveGroupInput {
+                group_id: src_group.id.clone(),
+                target_parent_group_id: Some(bad_target.clone()),
+                target_index: Some(0),
+                pos_x: None,
+                pos_y: None,
+            }),
+            Err(VaultError::Validation(_))
+        ));
+    }
+    let groups_after_cycle = service.list_groups(&trip_a.id).unwrap();
+    let src_after_cycle = groups_after_cycle.iter().find(|g| g.id == src_group.id).unwrap();
+    assert_eq!(src_after_cycle.parent_group_id, None);
+    assert_eq!(src_after_cycle.pos_x, 10.0);
+    assert_eq!(src_after_cycle.pos_y, 20.0);
+
+    // 5. Move sub_group from src_group -> dst_group at clamped out-of-bounds index (99 => index 1)
+    let moved_sub = service
+        .move_group(MoveGroupInput {
+            group_id: sub_group.id.clone(),
+            target_parent_group_id: Some(dst_group.id.clone()),
+            target_index: Some(99),
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    assert_eq!(moved_sub.parent_group_id.as_deref(), Some(dst_group.id.as_str()));
+    assert_eq!(moved_sub.sort_order, 1);
+
+    // Source group siblings [card_1, card_2] should be reindexed to 0, 1
+    let cards = service.list_cards(&trip_a.id).unwrap();
+    assert_eq!(cards.iter().find(|c| c.id == card_1.id).unwrap().sort_order, 0);
+    assert_eq!(cards.iter().find(|c| c.id == card_2.id).unwrap().sort_order, 1);
+
+    // Move card_1 from src_group -> dst_group at index 1 (between dst_card and sub_group)
+    let moved_card_1 = service
+        .move_card(MoveCardInput {
+            card_id: card_1.id.clone(),
+            target_group_id: Some(dst_group.id.clone()),
+            target_index: Some(1),
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    assert_eq!(moved_card_1.group_id.as_deref(), Some(dst_group.id.as_str()));
+    assert_eq!(moved_card_1.sort_order, 1);
+
+    // Verify src_group reindexed remaining card_2 -> 0, and dst_group mixed children are [dst_card (0), card_1 (1), sub_group (2)]
+    let cards = service.list_cards(&trip_a.id).unwrap();
+    let groups = service.list_groups(&trip_a.id).unwrap();
+    assert_eq!(cards.iter().find(|c| c.id == card_2.id).unwrap().sort_order, 0);
+    assert_eq!(cards.iter().find(|c| c.id == dst_card.id).unwrap().sort_order, 0);
+    assert_eq!(cards.iter().find(|c| c.id == card_1.id).unwrap().sort_order, 1);
+    assert_eq!(groups.iter().find(|g| g.id == sub_group.id).unwrap().sort_order, 2);
+
+    // 6. Reorder sub_group within dst_group to index 0 => [sub_group (0), dst_card (1), card_1 (2)]
+    let reordered_sub = service
+        .move_group(MoveGroupInput {
+            group_id: sub_group.id.clone(),
+            target_parent_group_id: Some(dst_group.id.clone()),
+            target_index: Some(0),
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    assert_eq!(reordered_sub.sort_order, 0);
+    let cards = service.list_cards(&trip_a.id).unwrap();
+    assert_eq!(cards.iter().find(|c| c.id == dst_card.id).unwrap().sort_order, 1);
+    assert_eq!(cards.iter().find(|c| c.id == card_1.id).unwrap().sort_order, 2);
+
+    // 7. Extract sub_group (with explicit coords) and dst_card (with omitted coords -> preserve existing) to root Canvas
+    let extracted_sub = service
+        .move_group(MoveGroupInput {
+            group_id: sub_group.id.clone(),
+            target_parent_group_id: None,
+            target_index: None,
+            pos_x: Some(410.0),
+            pos_y: Some(220.0),
+        })
+        .unwrap();
+    assert_eq!(extracted_sub.parent_group_id, None);
+    assert_eq!(extracted_sub.sort_order, 0);
+    assert_eq!(extracted_sub.pos_x, 410.0);
+    assert_eq!(extracted_sub.pos_y, 220.0);
+
+    // Remaining dst_group children [dst_card, card_1] reindexed to 0, 1
+    let cards = service.list_cards(&trip_a.id).unwrap();
+    assert_eq!(cards.iter().find(|c| c.id == dst_card.id).unwrap().sort_order, 0);
+    assert_eq!(cards.iter().find(|c| c.id == card_1.id).unwrap().sort_order, 1);
+
+    let extracted_dst_card = service
+        .move_card(MoveCardInput {
+            card_id: dst_card.id.clone(),
+            target_group_id: None,
+            target_index: None,
+            pos_x: None,
+            pos_y: None,
+        })
+        .unwrap();
+    assert_eq!(extracted_dst_card.group_id, None);
+    assert_eq!(extracted_dst_card.sort_order, 0);
+    assert_eq!(extracted_dst_card.pos_x, 80.0);
+    assert_eq!(extracted_dst_card.pos_y, 90.0);
+
+    // Remaining dst_group child card_1 reindexed to 0
+    let cards = service.list_cards(&trip_a.id).unwrap();
+    assert_eq!(cards.iter().find(|c| c.id == card_1.id).unwrap().sort_order, 0);
+}

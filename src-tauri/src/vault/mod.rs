@@ -14,6 +14,8 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 
+#[allow(unused_imports)]
+pub(crate) use canvas::card_display_title;
 pub use types::*;
 
 pub struct VaultService {
