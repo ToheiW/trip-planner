@@ -75,7 +75,7 @@ describe("Canvas and Text/Link Cards", () => {
 
     render(App, { props: { adapter } });
     await waitFor(() => {
-      expect(screen.getByTestId("canvas-viewport")).toBeInTheDocument();
+      expect(screen.getByTestId("canvas-surface")).toBeInTheDocument();
     });
 
     // Cmd+V with URL spawns a link Card with domain-derived title
@@ -248,7 +248,7 @@ describe("Canvas and Text/Link Cards", () => {
       expect(screen.getByText("Alpha")).toBeInTheDocument();
     });
 
-    const viewport = screen.getByTestId("canvas-viewport");
+    const viewport = screen.getByTestId("canvas-surface");
     const world = screen.getByTestId("canvas-world");
 
     // Two-finger pan via wheel
@@ -297,7 +297,7 @@ describe("Canvas and Text/Link Cards", () => {
 
     render(App, { props: { adapter } });
     await waitFor(() => {
-      expect(screen.getByTestId("canvas-viewport")).toBeInTheDocument();
+      expect(screen.getByTestId("canvas-surface")).toBeInTheDocument();
     });
 
     // Cmd+V on empty Canvas with clipboard image spawns normalized image Card

@@ -5,8 +5,8 @@
     getGroupChildrenOrdered,
     getGroupColorStyle,
   } from "../canvas/groups";
-  import CardNode from "./CardNode.svelte";
-  import GroupNode from "./GroupNode.svelte";
+  import CardItem from "./CardItem.svelte";
+  import GroupContainer from "./GroupContainer.svelte";
 
   let {
     group,
@@ -224,7 +224,7 @@
     {:else}
       {#each children as child (child.kind === "group" ? child.group.id : child.card.id)}
         {#if child.kind === "group"}
-          <GroupNode
+          <GroupContainer
             group={child.group}
             {allGroups}
             {allCards}
@@ -273,7 +273,7 @@
             {onSubmitSchedulePopover}
           />
         {:else}
-          <CardNode
+          <CardItem
             card={child.card}
             nested={true}
             selected={selectedCardId === child.card.id}
