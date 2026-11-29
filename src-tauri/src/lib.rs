@@ -29,8 +29,16 @@ pub fn run() {
             commands::update_card,
             commands::update_card_position,
             commands::delete_card,
+            commands::create_card_from_image_bytes,
+            commands::create_card_from_image_file,
+            commands::attach_image_bytes_to_card,
+            commands::attach_image_file_to_card,
+            commands::update_card_image_fit,
+            commands::update_card_size,
             commands::open_external_url,
             commands::read_clipboard_text,
+            commands::read_clipboard_image,
+            commands::pick_image_files,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
