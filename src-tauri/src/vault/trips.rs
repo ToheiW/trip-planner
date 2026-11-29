@@ -90,12 +90,7 @@ impl VaultService {
     }
 
     pub fn get_trip_snapshot(&self, trip_id: &str) -> Result<TripSnapshot, VaultError> {
-        let snapshot = self.load_full_trip_snapshot(trip_id)?;
-        Ok(TripSnapshot {
-            cards: snapshot.cards,
-            groups: snapshot.groups,
-            schedule_days: snapshot.schedule_days,
-        })
+        self.load_full_trip_snapshot(trip_id).map(Into::into)
     }
 
     pub(crate) fn load_full_trip_snapshot(
@@ -153,12 +148,8 @@ impl VaultService {
     where
         F: FnOnce(),
     {
-        let snapshot = self.load_full_trip_snapshot_after_canvas_read(trip_id, after_canvas_read)?;
-        Ok(TripSnapshot {
-            cards: snapshot.cards,
-            groups: snapshot.groups,
-            schedule_days: snapshot.schedule_days,
-        })
+        self.load_full_trip_snapshot_after_canvas_read(trip_id, after_canvas_read)
+            .map(Into::into)
     }
 
     pub fn update_trip(&self, input: UpdateTripInput) -> Result<Trip, VaultError> {

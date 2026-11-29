@@ -580,25 +580,7 @@ pub(super) fn load_schedule_days(
     conn: &Connection,
     trip_id: &str,
 ) -> Result<Vec<ScheduleDay>, VaultError> {
-    let entries_sql = format!(
-        "{SCHEDULE_ENTRY_SELECT}
-         JOIN sections s ON e.section_id = s.id
-         JOIN schedule_days d ON s.day_id = d.id
-         WHERE d.trip_id = ?1
-         ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC"
-    );
-    let mut entry_stmt = conn.prepare(&entries_sql)?;
-    let entry_rows = entry_stmt.query_map(params![trip_id], row_to_schedule_entry)?;
-    let mut entries_by_section: HashMap<String, Vec<ScheduleEntry>> = HashMap::new();
-    for entry_res in entry_rows {
-        let entry = entry_res?;
-        entries_by_section
-            .entry(entry.section_id.clone())
-            .or_default()
-            .push(entry);
-    }
-
-    assemble_schedule_days(conn, trip_id, entries_by_section)
+    load_schedule_days_inner(conn, trip_id, None)
 }
 
 pub(super) fn load_schedule_days_with_cards(
@@ -606,28 +588,46 @@ pub(super) fn load_schedule_days_with_cards(
     trip_id: &str,
     cards_by_id: &HashMap<&str, &Card>,
 ) -> Result<Vec<ScheduleDay>, VaultError> {
-    let mut entry_stmt = conn.prepare(
+    load_schedule_days_inner(conn, trip_id, Some(cards_by_id))
+}
+
+fn load_schedule_days_inner(
+    conn: &Connection,
+    trip_id: &str,
+    cards_by_id: Option<&HashMap<&str, &Card>>,
+) -> Result<Vec<ScheduleDay>, VaultError> {
+    let select_clause = if cards_by_id.is_some() {
         "SELECT e.id, e.section_id, e.card_id, e.title, e.notes, e.sort_order
-         FROM schedule_entries e
+         FROM schedule_entries e"
+    } else {
+        SCHEDULE_ENTRY_SELECT
+    };
+    let entries_sql = format!(
+        "{select_clause}
          JOIN sections s ON e.section_id = s.id
          JOIN schedule_days d ON s.day_id = d.id
          WHERE d.trip_id = ?1
-         ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC",
-    )?;
-    let entry_rows = entry_stmt.query_map(params![trip_id], |row| {
-        let card_id: Option<String> = row.get(2)?;
-        let linked_card = card_id
-            .as_deref()
-            .and_then(|id| cards_by_id.get(id).copied().cloned());
-        Ok(ScheduleEntry {
-            id: row.get(0)?,
-            section_id: row.get(1)?,
-            card_id,
-            title: row.get(3)?,
-            notes: row.get(4)?,
-            sort_order: row.get(5)?,
-            linked_card,
-        })
+         ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC"
+    );
+
+    let mut entry_stmt = conn.prepare(&entries_sql)?;
+    let entry_rows = entry_stmt.query_map(params![trip_id], |row| match cards_by_id {
+        Some(cards) => {
+            let card_id: Option<String> = row.get(2)?;
+            let linked_card = card_id
+                .as_deref()
+                .and_then(|id| cards.get(id).copied().cloned());
+            Ok(ScheduleEntry {
+                id: row.get(0)?,
+                section_id: row.get(1)?,
+                card_id,
+                title: row.get(3)?,
+                notes: row.get(4)?,
+                sort_order: row.get(5)?,
+                linked_card,
+            })
+        }
+        None => row_to_schedule_entry(row),
     })?;
     let mut entries_by_section: HashMap<String, Vec<ScheduleEntry>> = HashMap::new();
     for entry_res in entry_rows {
