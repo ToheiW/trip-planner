@@ -26,6 +26,7 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  TripSnapshot,
   UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
@@ -303,6 +304,14 @@ export class InMemoryPlatformAdapter
         })),
       })),
     }));
+  }
+
+  async getTripSnapshot(tripId: string): Promise<TripSnapshot> {
+    return {
+      cards: await this.listCards(tripId),
+      groups: await this.listGroups(tripId),
+      scheduleDays: await this.getTripScheduleDays(tripId),
+    };
   }
 
   async reorderDays(tripId: string, dayIds: string[]): Promise<void> {

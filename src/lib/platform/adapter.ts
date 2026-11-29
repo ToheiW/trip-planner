@@ -20,6 +20,7 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  TripSnapshot,
   UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
@@ -38,6 +39,7 @@ export interface VaultPersistence {
   createTrip(input: CreateTripInput): Promise<Trip>;
   updateTrip(input: UpdateTripInput): Promise<Trip>;
   deleteTrip(tripId: string): Promise<void>;
+  getTripSnapshot(tripId: string): Promise<TripSnapshot>;
   getTripScheduleDays(tripId: string): Promise<ScheduleDay[]>;
   reorderDays(tripId: string, dayIds: string[]): Promise<void>;
   createSection(dayId: string, name: string): Promise<Section>;

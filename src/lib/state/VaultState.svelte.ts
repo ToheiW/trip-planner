@@ -16,6 +16,7 @@ import type {
   MoveScheduleEntryInput,
   ScheduleDay,
   Trip,
+  TripSnapshot,
   UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateGroupInput,
@@ -219,25 +220,19 @@ export class VaultState {
   }
 
   private async loadActiveTrip(tripId: string, sequence = ++this.requestSequence): Promise<void> {
-    let cards: Card[];
-    let groups: Group[];
-    let days: ScheduleDay[];
+    let snapshot: TripSnapshot;
     try {
-      [cards, groups, days] = await Promise.all([
-        this.services.vault.listCards(tripId),
-        this.services.vault.listGroups(tripId),
-        this.services.vault.getTripScheduleDays(tripId),
-      ]);
+      snapshot = await this.services.vault.getTripSnapshot(tripId);
     } catch (error) {
       if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== tripId) return;
       throw error;
     }
     if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== tripId) return;
-    this.cards = cards;
-    this.groups = groups;
-    this.scheduleDays = days;
+    this.cards = snapshot.cards;
+    this.groups = snapshot.groups;
+    this.scheduleDays = snapshot.scheduleDays;
     this.loadedTripId = tripId;
-    this.activeDayId = days[0]?.id ?? null;
+    this.activeDayId = snapshot.scheduleDays[0]?.id ?? null;
   }
 
   private clearActiveTripState(): void {

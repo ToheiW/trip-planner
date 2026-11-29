@@ -75,6 +75,14 @@ pub struct ScheduleDay {
     pub sections: Vec<Section>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TripSnapshot {
+    pub cards: Vec<Card>,
+    pub groups: Vec<Group>,
+    pub schedule_days: Vec<ScheduleDay>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTripInput {
@@ -453,70 +461,50 @@ impl VaultService {
             .lock()
             .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
 
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM trips WHERE id = ?1)",
-            params![trip_id],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
-        }
+        ensure_trip_exists(&conn, trip_id)?;
+        load_schedule_days(&conn, trip_id)
+    }
 
-        let mut day_stmt = conn.prepare(
-            "SELECT id, trip_id, sort_order
-             FROM schedule_days
-             WHERE trip_id = ?1
-             ORDER BY sort_order ASC",
-        )?;
-        let day_rows = day_stmt.query_map(params![trip_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
+    pub fn get_trip_snapshot(&self, trip_id: &str) -> Result<TripSnapshot, VaultError> {
+        self.get_trip_snapshot_with(trip_id, || {})
+    }
 
-        let mut sec_stmt = conn.prepare(
-            "SELECT id, day_id, name, is_default_all_day, sort_order
-             FROM sections
-             WHERE day_id = ?1
-             ORDER BY sort_order ASC",
-        )?;
+    fn get_trip_snapshot_with<F>(
+        &self,
+        trip_id: &str,
+        after_canvas_read: F,
+    ) -> Result<TripSnapshot, VaultError>
+    where
+        F: FnOnce(),
+    {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
+        let tx = conn.transaction()?;
+        ensure_trip_exists(&tx, trip_id)?;
+        let cards = load_cards(&tx, trip_id)?;
+        let groups = load_groups(&tx, trip_id)?;
+        after_canvas_read();
+        let schedule_days = load_schedule_days(&tx, trip_id)?;
+        tx.commit()?;
+        Ok(TripSnapshot {
+            cards,
+            groups,
+            schedule_days,
+        })
+    }
 
-        let mut days = Vec::new();
-        for day_res in day_rows {
-            let (id, t_id, sort_order) = day_res?;
-            let sec_rows = sec_stmt.query_map(params![id], |row| {
-                let is_default: i64 = row.get(3)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    is_default != 0,
-                    row.get::<_, i64>(4)?,
-                ))
-            })?;
-            let mut sections = Vec::new();
-            for sec in sec_rows {
-                let (sec_id, day_id, name, is_default_all_day, sec_sort_order) = sec?;
-                let entries = load_section_entries(&conn, &sec_id)?;
-                sections.push(Section {
-                    id: sec_id,
-                    day_id,
-                    name,
-                    is_default_all_day,
-                    sort_order: sec_sort_order,
-                    entries,
-                });
-            }
-            days.push(ScheduleDay {
-                id,
-                trip_id: t_id,
-                sort_order,
-                sections,
-            });
-        }
-        Ok(days)
+    #[cfg(test)]
+    fn get_trip_snapshot_after_canvas_read<F>(
+        &self,
+        trip_id: &str,
+        after_canvas_read: F,
+    ) -> Result<TripSnapshot, VaultError>
+    where
+        F: FnOnce(),
+    {
+        self.get_trip_snapshot_with(trip_id, after_canvas_read)
     }
 
     pub fn update_trip(&self, input: UpdateTripInput) -> Result<Trip, VaultError> {
@@ -1265,30 +1253,8 @@ impl VaultService {
             .lock()
             .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
 
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM trips WHERE id = ?1)",
-            params![trip_id],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
-        }
-
-        let mut stmt = conn.prepare(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE trip_id = ?1
-             ORDER BY created_at ASC, id ASC",
-        )?;
-
-        let rows = stmt.query_map(params![trip_id], row_to_card)?;
-        let mut cards = Vec::new();
-        for row in rows {
-            cards.push(row?);
-        }
-        Ok(cards)
+        ensure_trip_exists(&conn, trip_id)?;
+        load_cards(&conn, trip_id)
     }
 
     pub fn create_card(&self, input: CreateCardInput) -> Result<Card, VaultError> {
@@ -1738,28 +1704,8 @@ impl VaultService {
             .lock()
             .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
 
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM trips WHERE id = ?1)",
-            params![trip_id],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
-        }
-
-        let mut stmt = conn.prepare(
-            "SELECT id, trip_id, parent_group_id, title, color, sort_order,
-                    pos_x, pos_y, wrap_width, created_at, updated_at
-             FROM groups
-             WHERE trip_id = ?1
-             ORDER BY sort_order ASC, created_at ASC, id ASC",
-        )?;
-        let rows = stmt.query_map(params![trip_id], row_to_group)?;
-        let mut groups = Vec::new();
-        for row in rows {
-            groups.push(row?);
-        }
-        Ok(groups)
+        ensure_trip_exists(&conn, trip_id)?;
+        load_groups(&conn, trip_id)
     }
 
     pub fn create_group(&self, input: CreateGroupInput) -> Result<Group, VaultError> {
@@ -2308,6 +2254,110 @@ const SCHEDULE_ENTRY_SELECT: &str = "
     LEFT JOIN cards c ON e.card_id = c.id
 ";
 
+fn ensure_trip_exists(conn: &Connection, trip_id: &str) -> Result<(), VaultError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM trips WHERE id = ?1)",
+        params![trip_id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(VaultError::NotFound(format!("Trip {trip_id} not found")))
+    }
+}
+
+fn load_cards(conn: &Connection, trip_id: &str) -> Result<Vec<Card>, VaultError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                image_path, image_fit, pos_x, pos_y, width, image_height,
+                created_at, updated_at
+         FROM cards
+         WHERE trip_id = ?1
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![trip_id], row_to_card)?;
+    let mut cards = Vec::new();
+    for row in rows {
+        cards.push(row?);
+    }
+    Ok(cards)
+}
+
+fn load_groups(conn: &Connection, trip_id: &str) -> Result<Vec<Group>, VaultError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, trip_id, parent_group_id, title, color, sort_order,
+                pos_x, pos_y, wrap_width, created_at, updated_at
+         FROM groups
+         WHERE trip_id = ?1
+         ORDER BY sort_order ASC, created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![trip_id], row_to_group)?;
+    let mut groups = Vec::new();
+    for row in rows {
+        groups.push(row?);
+    }
+    Ok(groups)
+}
+
+fn load_schedule_days(conn: &Connection, trip_id: &str) -> Result<Vec<ScheduleDay>, VaultError> {
+    let mut day_stmt = conn.prepare(
+        "SELECT id, trip_id, sort_order
+         FROM schedule_days
+         WHERE trip_id = ?1
+         ORDER BY sort_order ASC",
+    )?;
+    let day_rows = day_stmt.query_map(params![trip_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+
+    let mut sec_stmt = conn.prepare(
+        "SELECT id, day_id, name, is_default_all_day, sort_order
+         FROM sections
+         WHERE day_id = ?1
+         ORDER BY sort_order ASC",
+    )?;
+
+    let mut days = Vec::new();
+    for day_res in day_rows {
+        let (id, trip_id, sort_order) = day_res?;
+        let sec_rows = sec_stmt.query_map(params![id], |row| {
+            let is_default: i64 = row.get(3)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                is_default != 0,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut sections = Vec::new();
+        for sec in sec_rows {
+            let (sec_id, day_id, name, is_default_all_day, sec_sort_order) = sec?;
+            let entries = load_section_entries(conn, &sec_id)?;
+            sections.push(Section {
+                id: sec_id,
+                day_id,
+                name,
+                is_default_all_day,
+                sort_order: sec_sort_order,
+                entries,
+            });
+        }
+        days.push(ScheduleDay {
+            id,
+            trip_id,
+            sort_order,
+            sections,
+        });
+    }
+    Ok(days)
+}
+
 fn row_to_schedule_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleEntry> {
     let linked_card_id: Option<String> = row.get(6)?;
     let linked_card = match linked_card_id {
@@ -2578,6 +2628,67 @@ fn run_migrations(conn: &Connection) -> Result<(), VaultError> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn trip_snapshot_keeps_canvas_and_schedule_consistent_during_a_concurrent_write() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let reader = VaultService::open(vault_root.clone()).unwrap();
+        let writer = VaultService::open(vault_root).unwrap();
+        let trip = reader
+            .create_trip(CreateTripInput {
+                title: "Siquijor".into(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+        let card = reader
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Old title".into()),
+                notes: None,
+                source_url: None,
+                pos_x: 10.0,
+                pos_y: 20.0,
+            })
+            .unwrap();
+        let section_id = reader.get_trip_schedule_days(&trip.id).unwrap()[0].sections[0]
+            .id
+            .clone();
+        reader
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id,
+                card_id: card.id.clone(),
+                notes: None,
+            })
+            .unwrap();
+
+        let snapshot = reader
+            .get_trip_snapshot_after_canvas_read(&trip.id, || {
+                writer
+                    .update_card(UpdateCardInput {
+                        id: card.id.clone(),
+                        title: Some("New title".into()),
+                        notes: None,
+                        source_url: None,
+                    })
+                    .unwrap();
+            })
+            .unwrap();
+
+        assert_eq!(snapshot.cards[0].title.as_deref(), Some("Old title"));
+        assert_eq!(
+            snapshot.schedule_days[0].sections[0].entries[0]
+                .linked_card
+                .as_ref()
+                .and_then(|linked| linked.title.as_deref()),
+            Some("Old title")
+        );
+        assert_eq!(
+            writer.list_cards(&trip.id).unwrap()[0].title.as_deref(),
+            Some("New title")
+        );
+    }
 
     #[test]
     fn open_initializes_vault_directories_and_database_offline() {

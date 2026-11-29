@@ -28,6 +28,7 @@ import type {
   ScheduleEntry,
   Section,
   Trip,
+  TripSnapshot,
   UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
@@ -53,6 +54,8 @@ export function createTauriServices(): FrontendServices {
     createTrip: (input: CreateTripInput) => invoke<Trip>("create_trip", { input }),
     updateTrip: (input: UpdateTripInput) => invoke<Trip>("update_trip", { input }),
     deleteTrip: (tripId: string) => invoke<void>("delete_trip", { tripId }),
+    getTripSnapshot: (tripId: string) =>
+      invoke<TripSnapshot>("get_trip_snapshot", { tripId }),
     getTripScheduleDays: (tripId: string) =>
       invoke<ScheduleDay[]>("get_trip_schedule_days", { tripId }),
     reorderDays: (tripId: string, dayIds: string[]) =>
