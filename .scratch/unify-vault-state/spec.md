@@ -1,6 +1,6 @@
 # Unify Active Trip State Behind Context Seams
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 

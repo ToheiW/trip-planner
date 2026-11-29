@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { PlatformAdapter } from "./adapter";
+import type { VaultPersistence } from "./adapter";
 import type { Trip } from "../domain/types";
 
 type HarnessAction = () => Promise<unknown>;
@@ -8,7 +8,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function installTauriBoundaryHarness(adapter: PlatformAdapter): void {
+export function installTauriBoundaryHarness(vault: VaultPersistence): void {
   let trip: Trip | undefined;
   const root = document.createElement("section");
   root.id = "tauri-boundary-harness";
@@ -36,7 +36,7 @@ export function installTauriBoundaryHarness(adapter: PlatformAdapter): void {
   };
 
   addAction("mutation", async () => {
-    trip = await adapter.createTrip({
+    trip = await vault.createTrip({
       title: "Boundary Trip",
       startDate: "2030-04-12",
       dayCount: 2,
@@ -46,7 +46,7 @@ export function installTauriBoundaryHarness(adapter: PlatformAdapter): void {
 
   addAction("snapshot", async () => {
     if (!trip) throw new Error("Run the mutation action first");
-    return adapter.getTripSnapshot(trip.id);
+    return vault.getTripSnapshot(trip.id);
   });
 
   addAction("errors", async () => {
@@ -54,7 +54,7 @@ export function installTauriBoundaryHarness(adapter: PlatformAdapter): void {
     let ipcError = "";
 
     try {
-      await adapter.getTripSnapshot("missing-trip");
+      await vault.getTripSnapshot("missing-trip");
     } catch (error) {
       vaultError = errorMessage(error);
     }

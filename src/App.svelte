@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { PlatformAdapter } from "./lib/platform/adapter";
+  import type { FrontendServices } from "./lib/platform/adapter";
   import type { TrimDaysMode } from "./lib/domain/types";
   import Canvas from "./lib/components/Canvas.svelte";
   import SchedulePanel from "./lib/components/SchedulePanel.svelte";
   import { VaultState } from "./lib/state/VaultState.svelte";
   import { setVaultContext } from "./lib/state/vaultContext";
 
-  let { adapter }: { adapter: PlatformAdapter } = $props();
+  let { adapter }: { adapter: FrontendServices } = $props();
   // svelte-ignore state_referenced_locally
   const vault = setVaultContext(new VaultState(adapter));
 
