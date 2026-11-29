@@ -6,7 +6,10 @@ use chrono::{Duration, NaiveDate};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 
-use crate::vault::{Card, Group, ScheduleDay, ScheduleEntry, Trip, VaultError, VaultService};
+use crate::vault::{
+    card_display_title, Card, FullTripSnapshot, Group, ScheduleDay, ScheduleEntry, VaultError,
+    VaultService,
+};
 
 const MAX_EXPORT_IMAGE_WIDTH: u32 = 800;
 const EXPORT_JPEG_QUALITY: u8 = 82;
@@ -19,40 +22,43 @@ impl VaultService {
         trip_id: &str,
         include_backup_ideas: bool,
     ) -> Result<String, VaultError> {
-        let trip = self
-            .list_trips()?
-            .into_iter()
-            .find(|t| t.id == trip_id)
-            .ok_or_else(|| VaultError::NotFound(format!("Trip {trip_id}")))?;
-        let days = self.get_trip_schedule_days(trip_id)?;
-        let (cards, groups) = if include_backup_ideas {
-            (self.list_cards(trip_id)?, self.list_groups(trip_id)?)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let mut image_cache: HashMap<String, Option<String>> = HashMap::new();
-
+        let snapshot = self.load_full_trip_snapshot(trip_id)?;
         Ok(render_itinerary_html(
             self.vault_root(),
-            &trip,
-            &days,
+            &snapshot,
             include_backup_ideas,
-            &cards,
-            &groups,
-            &mut image_cache,
+        ))
+    }
+
+    #[cfg(test)]
+    fn export_itinerary_html_after_canvas_read<F>(
+        &self,
+        trip_id: &str,
+        include_backup_ideas: bool,
+        after_canvas_read: F,
+    ) -> Result<String, VaultError>
+    where
+        F: FnOnce(),
+    {
+        let snapshot = self.load_full_trip_snapshot_after_canvas_read(trip_id, after_canvas_read)?;
+        Ok(render_itinerary_html(
+            self.vault_root(),
+            &snapshot,
+            include_backup_ideas,
         ))
     }
 }
 
 fn render_itinerary_html(
     vault_root: &Path,
-    trip: &Trip,
-    days: &[ScheduleDay],
+    snapshot: &FullTripSnapshot,
     include_backup_ideas: bool,
-    cards: &[Card],
-    groups: &[Group],
-    image_cache: &mut HashMap<String, Option<String>>,
 ) -> String {
+    let mut image_cache: HashMap<String, Option<String>> = HashMap::new();
+    let trip = &snapshot.trip;
+    let days = &snapshot.schedule_days;
+    let cards = &snapshot.cards;
+    let groups = &snapshot.groups;
     let mut out = String::with_capacity(8192);
     let title_esc = escape_html(&trip.title);
 
@@ -95,7 +101,7 @@ fn render_itinerary_html(
                 ));
                 out.push_str("<div class=\"entries-list\">\n");
                 for entry in &section.entries {
-                    render_entry(&mut out, vault_root, entry, image_cache);
+                    render_entry(&mut out, vault_root, entry, &mut image_cache);
                 }
                 out.push_str("</div>\n</div>\n");
             }
@@ -110,7 +116,7 @@ fn render_itinerary_html(
             days,
             cards,
             groups,
-            image_cache,
+            &mut image_cache,
         );
     }
 
@@ -265,11 +271,7 @@ fn render_backup_card(
     card: &Card,
     image_cache: &mut HashMap<String, Option<String>>,
 ) {
-    let title = card
-        .title
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Untitled");
+    let title = card_display_title(card);
     let card_notes = card.notes.as_deref().filter(|s| !s.trim().is_empty());
     render_item_card(
         out,
@@ -290,11 +292,15 @@ fn render_entry(
     image_cache: &mut HashMap<String, Option<String>>,
 ) {
     let card = entry.linked_card.as_ref();
-    let title = card
-        .and_then(|c| c.title.as_deref())
-        .or(entry.title.as_deref())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Untitled");
+    let title = match card {
+        Some(card) => card_display_title(card),
+        None => entry
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled"),
+    };
     let card_notes = card.and_then(|c| c.notes.as_deref()).filter(|s| !s.trim().is_empty());
     let entry_notes = entry.notes.as_deref().filter(|s| !s.trim().is_empty());
     let source_url = card.and_then(|c| c.source_url.as_deref());
@@ -604,11 +610,13 @@ mod tests {
 
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use image::{ImageFormat, Rgb, RgbImage};
+    use rusqlite::{params, Connection};
     use tempfile::TempDir;
 
     use crate::vault::{
         CreateCardFromImageBytesInput, CreateCardInput, CreateGroupInput, CreateLinkedEntryInput,
-        CreateStandaloneEntryInput, CreateTripInput, MoveCardInput, UpdateCardInput, VaultService,
+        CreateStandaloneEntryInput, CreateTripInput, MoveCardInput, UpdateCardInput,
+        UpdateGroupInput, UpdateTripInput, VaultError, VaultService,
     };
 
     #[test]
@@ -900,5 +908,535 @@ mod tests {
         let rest_pos = appendix_html.find("Restaurants").unwrap();
         let baha_pos = appendix_html.find("Baha Bar").unwrap();
         assert!(siq_pos < rest_pos && rest_pos < baha_pos);
+    }
+
+    #[test]
+    fn export_itinerary_html_returns_standard_not_found_error_for_missing_trip() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().to_path_buf()).unwrap();
+
+        for include_backup_ideas in [false, true] {
+            let err = service
+                .export_itinerary_html("missing-trip", include_backup_ideas)
+                .expect_err("missing trip should fail");
+            assert!(
+                matches!(err, VaultError::NotFound(ref msg) if msg == "Trip missing-trip not found"),
+                "expected VaultError::NotFound(\"Trip missing-trip not found\"), got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn export_itinerary_html_uses_unified_card_display_titles_and_standalone_entry_fallbacks() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let service = VaultService::open(vault_root.clone()).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Unified Titles".to_string(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let section_id = days[0].sections[0].id.clone();
+
+        // Helper to create 5 card variants (titled, url-only, whitespace+url, whitespace-only, photo-only)
+        let img = RgbImage::from_pixel(16, 16, Rgb([10, 20, 30]));
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .unwrap();
+
+        let make_card_variants = |prefix: &str| {
+            let titled = service
+                .create_card(CreateCardInput {
+                    trip_id: trip.id.clone(),
+                    title: Some(format!("  {prefix} Titled  ")),
+                    notes: None,
+                    source_url: Some(format!("https://example.com/{prefix}-titled")),
+                    pos_x: 0.0,
+                    pos_y: 0.0,
+                })
+                .unwrap();
+            let url_only = service
+                .create_card(CreateCardInput {
+                    trip_id: trip.id.clone(),
+                    title: None,
+                    notes: None,
+                    source_url: Some(format!("https://example.com/{prefix}-url-only")),
+                    pos_x: 10.0,
+                    pos_y: 0.0,
+                })
+                .unwrap();
+            let whitespace_with_url = service
+                .create_card(CreateCardInput {
+                    trip_id: trip.id.clone(),
+                    title: Some("Placeholder".to_string()),
+                    notes: None,
+                    source_url: Some(format!("https://example.com/{prefix}-ws-url")),
+                    pos_x: 20.0,
+                    pos_y: 0.0,
+                })
+                .unwrap();
+            let whitespace_without_url = service
+                .create_card(CreateCardInput {
+                    trip_id: trip.id.clone(),
+                    title: Some("Placeholder 2".to_string()),
+                    notes: None,
+                    source_url: Some("https://example.com/ignored".to_string()),
+                    pos_x: 30.0,
+                    pos_y: 0.0,
+                })
+                .unwrap();
+            let photo_only = service
+                .create_card_from_image_bytes(CreateCardFromImageBytesInput {
+                    trip_id: trip.id.clone(),
+                    bytes: png_bytes.clone(),
+                    extension: "png".to_string(),
+                    pos_x: 40.0,
+                    pos_y: 0.0,
+                    title: None,
+                })
+                .unwrap();
+
+            {
+                let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+                conn.execute(
+                    "UPDATE cards SET title = '   \t ', source_url = ?2 WHERE id = ?1",
+                    params![
+                        whitespace_with_url.id,
+                        format!("  https://example.com/{prefix}-ws-url  ")
+                    ],
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE cards SET title = '   ', source_url = '  \n  ' WHERE id = ?1",
+                    params![whitespace_without_url.id],
+                )
+                .unwrap();
+            }
+
+            (
+                titled,
+                url_only,
+                whitespace_with_url,
+                whitespace_without_url,
+                photo_only,
+            )
+        };
+
+        // Scheduled linked cards
+        let (
+            sched_titled,
+            sched_url_only,
+            sched_ws_url,
+            sched_ws_no_url,
+            sched_photo_only,
+        ) = make_card_variants("sched");
+
+        for card in [
+            &sched_titled,
+            &sched_url_only,
+            &sched_ws_url,
+            &sched_ws_no_url,
+            &sched_photo_only,
+        ] {
+            service
+                .create_linked_entry(CreateLinkedEntryInput {
+                    section_id: section_id.clone(),
+                    card_id: card.id.clone(),
+                    notes: None,
+                })
+                .unwrap();
+        }
+
+        // Unscheduled backup cards
+        let _backup_variants = make_card_variants("backup");
+
+        // Standalone schedule entries: titled, whitespace-titled, and empty/NULL
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: section_id.clone(),
+                title: "  Airport Transfer  ".to_string(),
+                notes: None,
+            })
+            .unwrap();
+        let standalone_ws = service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: section_id.clone(),
+                title: "Placeholder WS".to_string(),
+                notes: None,
+            })
+            .unwrap();
+        let standalone_empty = service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: section_id.clone(),
+                title: "Placeholder Empty".to_string(),
+                notes: None,
+            })
+            .unwrap();
+        {
+            let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+            conn.execute(
+                "UPDATE schedule_entries SET title = '   \t  ' WHERE id = ?1",
+                params![standalone_ws.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE schedule_entries SET title = NULL WHERE id = ?1",
+                params![standalone_empty.id],
+            )
+            .unwrap();
+        }
+
+        let html = service.export_itinerary_html(&trip.id, true).unwrap();
+        let appendix_start = html
+            .find("Backup Ideas (Unscheduled)")
+            .expect("expected appendix");
+        let schedule_html = &html[..appendix_start];
+        let appendix_html = &html[appendix_start..];
+
+        let extract_titles = |fragment: &str| -> Vec<String> {
+            let marker = "<h4 class=\"entry-title\">";
+            fragment
+                .split(marker)
+                .skip(1)
+                .map(|part| {
+                    let end = part.find("</h4>").expect("closing h4");
+                    part[..end].to_string()
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            extract_titles(schedule_html),
+            vec![
+                "sched Titled",
+                "https://example.com/sched-url-only",
+                "https://example.com/sched-ws-url",
+                "Untitled Card",
+                "Untitled Card",
+                "Airport Transfer",
+                "Untitled",
+                "Untitled",
+            ]
+        );
+
+        assert_eq!(
+            extract_titles(appendix_html),
+            vec![
+                "backup Titled",
+                "https://example.com/backup-url-only",
+                "https://example.com/backup-ws-url",
+                "Untitled Card",
+                "Untitled Card",
+            ]
+        );
+    }
+
+    #[test]
+    fn export_itinerary_html_keeps_trip_schedule_and_unscheduled_cards_consistent_during_concurrent_write()
+    {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let reader = VaultService::open(vault_root.clone()).unwrap();
+        let writer = VaultService::open(vault_root).unwrap();
+
+        let trip = reader
+            .create_trip(CreateTripInput {
+                title: "Original Trip".to_string(),
+                start_date: Some("2026-08-01".to_string()),
+                day_count: Some(1),
+            })
+            .unwrap();
+        let group = reader
+            .create_group(CreateGroupInput {
+                trip_id: trip.id.clone(),
+                parent_group_id: None,
+                title: "Original Group".to_string(),
+                color: Some("sage".to_string()),
+                pos_x: 0.0,
+                pos_y: 0.0,
+                wrap_width: None,
+            })
+            .unwrap();
+        let scheduled_card = reader
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Original Scheduled Card".to_string()),
+                notes: None,
+                source_url: None,
+                pos_x: 0.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        let backup_card = reader
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Original Backup Card".to_string()),
+                notes: None,
+                source_url: None,
+                pos_x: 100.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        reader
+            .move_card(MoveCardInput {
+                card_id: backup_card.id.clone(),
+                target_group_id: Some(group.id.clone()),
+                target_index: Some(0),
+                pos_x: None,
+                pos_y: None,
+            })
+            .unwrap();
+        let section_id = reader.get_trip_schedule_days(&trip.id).unwrap()[0].sections[0]
+            .id
+            .clone();
+        reader
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: section_id.clone(),
+                card_id: scheduled_card.id.clone(),
+                notes: None,
+            })
+            .unwrap();
+
+        let html = reader
+            .export_itinerary_html_after_canvas_read(&trip.id, true, || {
+                writer
+                    .update_trip(UpdateTripInput {
+                        id: trip.id.clone(),
+                        title: "Updated Trip".to_string(),
+                        start_date: Some("2026-09-15".to_string()),
+                        day_count: None,
+                        trim_mode: None,
+                    })
+                    .unwrap();
+                writer
+                    .update_card(UpdateCardInput {
+                        id: scheduled_card.id.clone(),
+                        title: Some("Updated Scheduled Card".to_string()),
+                        notes: None,
+                        source_url: None,
+                    })
+                    .unwrap();
+                writer
+                    .update_card(UpdateCardInput {
+                        id: backup_card.id.clone(),
+                        title: Some("Updated Backup Card".to_string()),
+                        notes: None,
+                        source_url: None,
+                    })
+                    .unwrap();
+                writer
+                    .update_group(UpdateGroupInput {
+                        id: group.id.clone(),
+                        title: "Updated Group".to_string(),
+                        color: "sage".to_string(),
+                    })
+                    .unwrap();
+                writer
+                    .create_standalone_entry(CreateStandaloneEntryInput {
+                        section_id: section_id.clone(),
+                        title: "Concurrent Entry".to_string(),
+                        notes: None,
+                    })
+                    .unwrap();
+            })
+            .unwrap();
+
+        // Snapshot during concurrent write sees a single consistent pre-write view
+        assert!(html.contains("Original Trip"));
+        assert!(html.contains("Day 1 · Sat Aug 1"));
+        assert!(html.contains("Original Scheduled Card"));
+        assert!(html.contains("Original Group"));
+        assert!(html.contains("Original Backup Card"));
+        assert!(!html.contains("Updated Trip"));
+        assert!(!html.contains("Sep 15"));
+        assert!(!html.contains("Updated Scheduled Card"));
+        assert!(!html.contains("Updated Group"));
+        assert!(!html.contains("Updated Backup Card"));
+        assert!(!html.contains("Concurrent Entry"));
+
+        // Subsequent export sees the committed updates
+        let updated_html = reader.export_itinerary_html(&trip.id, true).unwrap();
+        assert!(updated_html.contains("Updated Trip"));
+        assert!(updated_html.contains("Day 1 · Tue Sep 15"));
+        assert!(updated_html.contains("Updated Scheduled Card"));
+        assert!(updated_html.contains("Updated Group"));
+        assert!(updated_html.contains("Updated Backup Card"));
+        assert!(updated_html.contains("Concurrent Entry"));
+    }
+
+    #[test]
+    fn export_itinerary_html_uses_constant_query_count_regardless_of_days_and_sections() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().to_path_buf()).unwrap();
+
+        // Small Trip: 1 day, 1 section, 1 group, 1 scheduled card, 1 backup card
+        let small_trip = service
+            .create_trip(CreateTripInput {
+                title: "Small Export Trip".to_string(),
+                start_date: Some("2026-06-01".to_string()),
+                day_count: Some(1),
+            })
+            .unwrap();
+        let small_group = service
+            .create_group(CreateGroupInput {
+                trip_id: small_trip.id.clone(),
+                parent_group_id: None,
+                title: "Small Group".to_string(),
+                color: Some("sage".to_string()),
+                pos_x: 0.0,
+                pos_y: 0.0,
+                wrap_width: None,
+            })
+            .unwrap();
+        let small_card = service
+            .create_card(CreateCardInput {
+                trip_id: small_trip.id.clone(),
+                title: Some("Small Scheduled".to_string()),
+                notes: None,
+                source_url: None,
+                pos_x: 0.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        let small_backup = service
+            .create_card(CreateCardInput {
+                trip_id: small_trip.id.clone(),
+                title: Some("Small Backup".to_string()),
+                notes: None,
+                source_url: None,
+                pos_x: 100.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        service
+            .move_card(MoveCardInput {
+                card_id: small_backup.id.clone(),
+                target_group_id: Some(small_group.id.clone()),
+                target_index: Some(0),
+                pos_x: None,
+                pos_y: None,
+            })
+            .unwrap();
+        let small_days = service.get_trip_schedule_days(&small_trip.id).unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: small_days[0].sections[0].id.clone(),
+                card_id: small_card.id.clone(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Large Trip: 5 days, 3 sections/day, 3 groups, reused card across all days + standalone entries + backups
+        let large_trip = service
+            .create_trip(CreateTripInput {
+                title: "Large Export Trip".to_string(),
+                start_date: Some("2026-07-01".to_string()),
+                day_count: Some(5),
+            })
+            .unwrap();
+        let mut large_groups = Vec::new();
+        for idx in 0..3 {
+            large_groups.push(
+                service
+                    .create_group(CreateGroupInput {
+                        trip_id: large_trip.id.clone(),
+                        parent_group_id: None,
+                        title: format!("Large Group {idx}"),
+                        color: Some("sky".to_string()),
+                        pos_x: (idx as f64) * 200.0,
+                        pos_y: 0.0,
+                        wrap_width: None,
+                    })
+                    .unwrap(),
+            );
+        }
+        let reused_card = service
+            .create_card(CreateCardInput {
+                trip_id: large_trip.id.clone(),
+                title: Some("Reused Resort".to_string()),
+                notes: None,
+                source_url: None,
+                pos_x: 0.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        for (idx, group) in large_groups.iter().enumerate() {
+            let backup = service
+                .create_card(CreateCardInput {
+                    trip_id: large_trip.id.clone(),
+                    title: Some(format!("Backup Idea {idx}")),
+                    notes: None,
+                    source_url: None,
+                    pos_x: (idx as f64) * 50.0,
+                    pos_y: 100.0,
+                })
+                .unwrap();
+            service
+                .move_card(MoveCardInput {
+                    card_id: backup.id,
+                    target_group_id: Some(group.id.clone()),
+                    target_index: Some(0),
+                    pos_x: None,
+                    pos_y: None,
+                })
+                .unwrap();
+        }
+        let large_days = service.get_trip_schedule_days(&large_trip.id).unwrap();
+        for (day_idx, day) in large_days.iter().enumerate() {
+            let morning = service.create_section(&day.id, "Morning").unwrap();
+            let evening = service.create_section(&day.id, "Evening").unwrap();
+            service
+                .create_linked_entry(CreateLinkedEntryInput {
+                    section_id: day.sections[0].id.clone(),
+                    card_id: reused_card.id.clone(),
+                    notes: None,
+                })
+                .unwrap();
+            service
+                .create_standalone_entry(CreateStandaloneEntryInput {
+                    section_id: morning.id,
+                    title: format!("Morning Plan {}", day_idx + 1),
+                    notes: None,
+                })
+                .unwrap();
+            service
+                .create_linked_entry(CreateLinkedEntryInput {
+                    section_id: evening.id,
+                    card_id: reused_card.id.clone(),
+                    notes: None,
+                })
+                .unwrap();
+        }
+
+        let (small_q_off, small_html_off) = service
+            .count_sql_statements(|| service.export_itinerary_html(&small_trip.id, false).unwrap());
+        let (large_q_off, large_html_off) = service
+            .count_sql_statements(|| service.export_itinerary_html(&large_trip.id, false).unwrap());
+        let (small_q_on, small_html_on) = service
+            .count_sql_statements(|| service.export_itinerary_html(&small_trip.id, true).unwrap());
+        let (large_q_on, large_html_on) = service
+            .count_sql_statements(|| service.export_itinerary_html(&large_trip.id, true).unwrap());
+
+        assert!(small_html_off.contains("Small Scheduled"));
+        assert!(!small_html_off.contains("Small Backup"));
+        assert!(small_html_on.contains("Small Backup"));
+        assert!(large_html_off.contains("Morning Plan 5"));
+        assert!(large_html_on.contains("Backup Idea 2"));
+
+        assert_eq!(
+            large_q_off, small_q_off,
+            "export_itinerary_html(false) query count should stay O(1) as days/sections grow (small={small_q_off}, large={large_q_off})"
+        );
+        assert_eq!(
+            large_q_on, small_q_on,
+            "export_itinerary_html(true) query count should stay O(1) as days/sections grow (small={small_q_on}, large={large_q_on})"
+        );
+        assert_eq!(
+            small_q_off, small_q_on,
+            "export_itinerary_html should use the same single atomic snapshot path regardless of include_backup_ideas"
+        );
     }
 }
