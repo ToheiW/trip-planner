@@ -71,7 +71,6 @@ pub struct TripSnapshot {
     pub schedule_days: Vec<ScheduleDay>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FullTripSnapshot {
     pub trip: Trip,
