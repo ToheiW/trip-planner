@@ -4,7 +4,9 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 use uuid::Uuid;
 
-use super::assets::{normalize_image_extension, read_validated_image_file};
+use super::assets::{
+    normalize_image_extension, queue_orphan_asset_cleanup, read_validated_image_file,
+};
 use super::schedule::reindex_section_entries;
 use super::trips::ensure_trip_exists;
 use super::types::{
@@ -152,7 +154,7 @@ impl VaultService {
         card_id: &str,
         mode: Option<DeleteCardMode>,
     ) -> Result<(), VaultError> {
-        self.with_tx(|tx, _effects| {
+        self.with_tx(|tx, effects| {
             let card = fetch_card_row(tx, card_id)?;
 
             let linked_entries: Vec<(String, String, Option<String>)> = {
@@ -209,7 +211,7 @@ impl VaultService {
             }
 
             tx.execute("DELETE FROM cards WHERE id = ?1", params![card_id])?;
-            self.cleanup_orphan_asset(tx, card.image_path.as_deref())?;
+            queue_orphan_asset_cleanup(tx, effects, card.image_path.as_deref())?;
             Ok(())
         })
     }
@@ -223,12 +225,29 @@ impl VaultService {
         }
         let ext = normalize_image_extension(&input.extension)?;
 
-        self.with_tx(|tx, _effects| {
-            let (trip_id, old_image_path): (String, Option<String>) = tx
+        let trip_id: String = self.with_read(|conn| {
+            conn.query_row(
+                "SELECT trip_id FROM cards WHERE id = ?1",
+                params![input.card_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    VaultError::NotFound(format!("Card {} not found", input.card_id))
+                }
+                other => VaultError::Db(other),
+            })
+        })?;
+
+        let new_rel_path = self.write_trip_asset(&trip_id, &input.bytes, &ext)?;
+        let now = Utc::now().to_rfc3339();
+
+        let result = self.with_tx(|tx, effects| {
+            let old_image_path: Option<String> = tx
                 .query_row(
-                    "SELECT trip_id, image_path FROM cards WHERE id = ?1",
+                    "SELECT image_path FROM cards WHERE id = ?1",
                     params![input.card_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| row.get(0),
                 )
                 .map_err(|err| match err {
                     rusqlite::Error::QueryReturnedNoRows => {
@@ -237,21 +256,21 @@ impl VaultService {
                     other => VaultError::Db(other),
                 })?;
 
-            let new_rel_path = self.write_trip_asset(&trip_id, &input.bytes, &ext)?;
-            let now = Utc::now().to_rfc3339();
-
-            if let Err(err) = tx.execute(
+            tx.execute(
                 "UPDATE cards SET image_path = ?1, updated_at = ?2 WHERE id = ?3",
                 params![new_rel_path, now, input.card_id],
-            ) {
-                let _ = fs::remove_file(self.vault_root.join(&new_rel_path));
-                return Err(err.into());
-            }
+            )?;
 
-            self.cleanup_orphan_asset(tx, old_image_path.as_deref())?;
+            queue_orphan_asset_cleanup(tx, effects, old_image_path.as_deref())?;
 
             fetch_card_row(tx, &input.card_id)
-        })
+        });
+
+        if result.is_err() {
+            let _ = fs::remove_file(self.vault_root.join(&new_rel_path));
+        }
+
+        result
     }
 
     pub fn attach_image_file_to_card(
@@ -277,15 +296,17 @@ impl VaultService {
         }
         let ext = normalize_image_extension(&input.extension)?;
 
-        self.with_tx(|tx, _effects| {
+        self.with_read(|conn| ensure_trip_exists(conn, &input.trip_id))?;
+
+        let rel_path = self.write_trip_asset(&input.trip_id, &input.bytes, &ext)?;
+        let card_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let title = normalize_optional_text(input.title);
+
+        let result = self.with_tx(|tx, _effects| {
             ensure_trip_exists(tx, &input.trip_id)?;
 
-            let rel_path = self.write_trip_asset(&input.trip_id, &input.bytes, &ext)?;
-            let card_id = Uuid::new_v4().to_string();
-            let now = Utc::now().to_rfc3339();
-            let title = normalize_optional_text(input.title);
-
-            if let Err(err) = tx.execute(
+            tx.execute(
                 "INSERT INTO cards (
                     id, trip_id, group_id, sort_order, title, notes, source_url,
                     image_path, image_fit, pos_x, pos_y, width, image_height,
@@ -300,13 +321,16 @@ impl VaultService {
                     input.pos_y,
                     now
                 ],
-            ) {
-                let _ = fs::remove_file(self.vault_root.join(&rel_path));
-                return Err(err.into());
-            }
+            )?;
 
             fetch_card_row(tx, &card_id)
-        })
+        });
+
+        if result.is_err() {
+            let _ = fs::remove_file(self.vault_root.join(&rel_path));
+        }
+
+        result
     }
 
     pub fn create_card_from_image_file(
