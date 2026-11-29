@@ -492,6 +492,24 @@
             onUpdateScheduleEntry={handleUpdateScheduleEntry}
             onDeleteScheduleEntry={handleDeleteScheduleEntry}
             onMoveScheduleEntry={handleMoveScheduleEntry}
+            onExportHtml={async (includeBackupIdeas) => {
+              const slug = activeTrip.title
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-")
+                .replace(/^-|-$/g, "");
+              await adapter.saveItineraryHtml({
+                tripId: activeTrip.id,
+                includeBackupIdeas,
+                defaultFilename: `${slug || "itinerary"}.html`,
+              });
+            }}
+            onExportPdf={async (includeBackupIdeas) => {
+              await adapter.printItineraryPdf({
+                tripId: activeTrip.id,
+                includeBackupIdeas,
+              });
+            }}
           />
         {/if}
       </div>

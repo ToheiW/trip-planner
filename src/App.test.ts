@@ -811,4 +811,64 @@ describe("Trip Planner App Shell", () => {
     expect(screen.queryByText("Day 2 Stay")).not.toBeInTheDocument();
     expect(screen.queryByText("Day 3 Dive")).not.toBeInTheDocument();
   });
+
+  it("exports Offline HTML and Print-Ready PDF from the Schedule drawer with backup ideas toggle", async () => {
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor Island", dayCount: 2 })],
+    });
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Siquijor Island" })).toBeInTheDocument();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    const drawer = await screen.findByRole("complementary", { name: "Schedule" });
+
+    await fireEvent.click(
+      within(drawer).getByRole("button", { name: /Export Shareable Itinerary/i })
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Export Shareable Itinerary/i,
+    });
+    const backupToggle = within(dialog).getByLabelText(
+      /Include unscheduled backup ideas/i
+    ) as HTMLInputElement;
+    expect(backupToggle.checked).toBe(false);
+
+    // Export Offline HTML with default toggle (false)
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Offline HTML/i }));
+    await waitFor(() => {
+      expect(adapter.exportedHtmlCalls).toHaveLength(1);
+    });
+    expect(adapter.exportedHtmlCalls[0]).toMatchObject({
+      tripId: "t1",
+      includeBackupIdeas: false,
+    });
+
+    // Re-open (or if still open, toggle on) and export Print-Ready PDF
+    if (!screen.queryByRole("dialog", { name: /Export Shareable Itinerary/i })) {
+      await fireEvent.click(
+        within(drawer).getByRole("button", { name: /Export Shareable Itinerary/i })
+      );
+    }
+    const dialog2 = await screen.findByRole("dialog", {
+      name: /Export Shareable Itinerary/i,
+    });
+    const toggle2 = within(dialog2).getByLabelText(
+      /Include unscheduled backup ideas/i
+    ) as HTMLInputElement;
+    await fireEvent.click(toggle2);
+    expect(toggle2.checked).toBe(true);
+
+    await fireEvent.click(within(dialog2).getByRole("button", { name: /Print-Ready PDF/i }));
+    await waitFor(() => {
+      expect(adapter.printedPdfCalls).toHaveLength(1);
+    });
+    expect(adapter.printedPdfCalls[0]).toEqual({
+      tripId: "t1",
+      includeBackupIdeas: true,
+    });
+  });
 });

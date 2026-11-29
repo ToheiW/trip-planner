@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod itinerary;
 pub mod vault;
 
 pub fn run() {
@@ -49,6 +50,8 @@ pub fn run() {
             commands::read_clipboard_text,
             commands::read_clipboard_image,
             commands::pick_image_files,
+            commands::save_itinerary_html,
+            commands::print_itinerary_pdf,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -234,3 +234,9 @@ export interface MoveCardInput {
   posX?: number | null;
   posY?: number | null;
 }
+
+export interface ExportItineraryInput {
+  tripId: string;
+  includeBackupIdeas: boolean;
+  defaultFilename?: string;
+}

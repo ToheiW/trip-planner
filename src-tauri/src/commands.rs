@@ -432,3 +432,105 @@ pub fn read_clipboard_text() -> Result<Option<String>, String> {
         Ok(Some(text))
     }
 }
+
+#[tauri::command]
+pub fn save_itinerary_html(
+    vault: State<'_, VaultService>,
+    trip_id: String,
+    include_backup_ideas: bool,
+    default_filename: String,
+) -> Result<Option<String>, String> {
+    let html = vault
+        .export_itinerary_html(&trip_id, include_backup_ideas)
+        .map_err(|e| e.to_string())?;
+
+    let safe_name: String = default_filename
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '/' | ':' => '-',
+            _ => c,
+        })
+        .collect();
+    let safe_name = if safe_name.trim().is_empty() {
+        "itinerary.html".to_string()
+    } else if safe_name.to_lowercase().ends_with(".html") {
+        safe_name
+    } else {
+        format!("{safe_name}.html")
+    };
+
+    let script = format!(
+        "try\n\
+            set chosen to choose file name with prompt \"Export Shareable Itinerary\" default name \"{safe_name}\"\n\
+            return POSIX path of chosen\n\
+        on error number -128\n\
+            return \"\"\n\
+        end try"
+    );
+
+    let output = Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .map_err(|e| format!("Failed to open Save dialog: {e}"))?;
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+
+    let chosen_path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen_path.is_empty() {
+        return Ok(None);
+    }
+
+    let final_path = if chosen_path.to_lowercase().ends_with(".html")
+        || chosen_path.to_lowercase().ends_with(".htm")
+    {
+        chosen_path
+    } else {
+        format!("{chosen_path}.html")
+    };
+
+    fs::write(&final_path, html.as_bytes())
+        .map_err(|e| format!("Failed to write itinerary HTML: {e}"))?;
+
+    Ok(Some(final_path))
+}
+
+#[tauri::command]
+pub fn print_itinerary_pdf(
+    vault: State<'_, VaultService>,
+    app: tauri::AppHandle,
+    trip_id: String,
+    include_backup_ideas: bool,
+) -> Result<(), String> {
+    let html = vault
+        .export_itinerary_html(&trip_id, include_backup_ideas)
+        .map_err(|e| e.to_string())?;
+
+    let temp_path = std::env::temp_dir().join(format!("tp-itinerary-{}.html", Uuid::new_v4()));
+    let print_html = html.replace(
+        "</body>",
+        "<script>window.addEventListener('load', () => { setTimeout(() => window.print(), 150); });</script>\n</body>",
+    );
+    fs::write(&temp_path, print_html.as_bytes())
+        .map_err(|e| format!("Failed to write temporary print HTML: {e}"))?;
+
+    let file_url = tauri::Url::from_file_path(&temp_path)
+        .map_err(|_| "Failed to construct file URL for print preview".to_string())?;
+
+    let label = format!("itinerary-print-{}", Uuid::new_v4());
+    let window = tauri::WebviewWindowBuilder::new(
+        &app,
+        label,
+        tauri::WebviewUrl::External(file_url),
+    )
+    .title("Print Itinerary")
+    .inner_size(860.0, 960.0)
+    .visible(true)
+    .build()
+    .map_err(|e| format!("Failed to open print window: {e}"))?;
+
+    let _ = window.set_focus();
+    Ok(())
+}
