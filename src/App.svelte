@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { PlatformAdapter } from "./lib/platform/adapter";
-  import type { Trip } from "./lib/domain/types";
+  import type {
+    CreateStandaloneEntryInput,
+    MoveScheduleEntryInput,
+    ScheduleDay,
+    Trip,
+    UpdateScheduleEntryInput,
+  } from "./lib/domain/types";
+  import ScheduleDrawer from "./lib/components/ScheduleDrawer.svelte";
 
   let { adapter }: { adapter: PlatformAdapter } = $props();
 
@@ -21,9 +28,75 @@
   let showDeleteConfirm = $state(false);
   let deleting = $state(false);
 
+  let scheduleOpen = $state(false);
+  let scheduleDays = $state<ScheduleDay[]>([]);
+  let activeDayId = $state<string | null>(null);
+
   let activeTrip = $derived(
     trips.find((t) => t.id === activeTripId) ?? null
   );
+
+  async function loadScheduleForTrip(tripId: string | null) {
+    if (!tripId) {
+      scheduleDays = [];
+      activeDayId = null;
+      return;
+    }
+    try {
+      const days = await adapter.getTripScheduleDays(tripId);
+      if (activeTripId !== tripId) return;
+      scheduleDays = days;
+      if (!days.some((d) => d.id === activeDayId)) {
+        activeDayId = days[0]?.id ?? null;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  $effect(() => {
+    void loadScheduleForTrip(activeTripId);
+  });
+
+  async function handleCreateSection(dayId: string, name: string) {
+    await adapter.createSection(dayId, name);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleRenameSection(sectionId: string, name: string) {
+    await adapter.renameSection(sectionId, name);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleReorderSections(dayId: string, sectionIds: string[]) {
+    await adapter.reorderSections(dayId, sectionIds);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleDeleteSection(sectionId: string) {
+    await adapter.deleteSection(sectionId);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleCreateStandaloneEntry(input: CreateStandaloneEntryInput) {
+    await adapter.createStandaloneEntry(input);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleUpdateScheduleEntry(input: UpdateScheduleEntryInput) {
+    await adapter.updateScheduleEntry(input);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleDeleteScheduleEntry(entryId: string) {
+    await adapter.deleteScheduleEntry(entryId);
+    await loadScheduleForTrip(activeTripId);
+  }
+
+  async function handleMoveScheduleEntry(input: MoveScheduleEntryInput) {
+    await adapter.moveScheduleEntry(input);
+    await loadScheduleForTrip(activeTripId);
+  }
 
   onMount(async () => {
     try {
@@ -82,6 +155,7 @@
           dayCount: Number(formDays),
         });
         trips = trips.map((t) => (t.id === updated.id ? updated : t));
+        await loadScheduleForTrip(updated.id);
       }
       tripModalMode = null;
     } catch (err) {
@@ -176,6 +250,16 @@
         <div class="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onclick={() => (scheduleOpen = !scheduleOpen)}
+            aria-expanded={scheduleOpen}
+            class="px-3 py-1.5 text-xs font-medium rounded-lg border transition {scheduleOpen
+              ? 'border-blue-300 bg-blue-50 text-blue-700'
+              : 'border-slate-300 text-slate-700 bg-white hover:bg-slate-50'}"
+          >
+            Schedule
+          </button>
+          <button
+            type="button"
             onclick={openEditModal}
             class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 transition"
           >
@@ -191,17 +275,37 @@
         </div>
       </header>
 
-      <section
-        class="flex-1 relative bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:20px_20px] flex items-center justify-center"
-        aria-label="Canvas"
-      >
-        <div class="px-6 py-4 rounded-xl bg-white/90 border border-slate-200 shadow-sm text-center">
-          <p class="text-sm font-medium text-slate-700">Canvas for {activeTrip.title}</p>
-          <p class="text-xs text-slate-500 mt-1">
-            {activeTrip.dayCount} Schedule {activeTrip.dayCount === 1 ? "day" : "days"} ready
-          </p>
-        </div>
-      </section>
+      <div class="flex-1 flex min-h-0 overflow-hidden">
+        <section
+          class="flex-1 relative bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:20px_20px] flex items-center justify-center min-w-0"
+          aria-label="Canvas"
+        >
+          <div class="px-6 py-4 rounded-xl bg-white/90 border border-slate-200 shadow-sm text-center">
+            <p class="text-sm font-medium text-slate-700">Canvas for {activeTrip.title}</p>
+            <p class="text-xs text-slate-500 mt-1">
+              {activeTrip.dayCount} Schedule {activeTrip.dayCount === 1 ? "day" : "days"} ready
+            </p>
+          </div>
+        </section>
+
+        {#if scheduleOpen}
+          <ScheduleDrawer
+            trip={activeTrip}
+            days={scheduleDays}
+            {activeDayId}
+            onSelectDay={(id) => (activeDayId = id)}
+            onClose={() => (scheduleOpen = false)}
+            onCreateSection={handleCreateSection}
+            onRenameSection={handleRenameSection}
+            onReorderSections={handleReorderSections}
+            onDeleteSection={handleDeleteSection}
+            onCreateStandaloneEntry={handleCreateStandaloneEntry}
+            onUpdateScheduleEntry={handleUpdateScheduleEntry}
+            onDeleteScheduleEntry={handleDeleteScheduleEntry}
+            onMoveScheduleEntry={handleMoveScheduleEntry}
+          />
+        {/if}
+      </div>
     {:else}
       <div class="flex-1 flex flex-col items-center justify-center p-8 text-center">
         <h2 class="text-lg font-semibold text-slate-800">Welcome to Trip Planner</h2>

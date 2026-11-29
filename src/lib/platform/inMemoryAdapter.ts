@@ -1,8 +1,13 @@
 import type { PlatformAdapter } from "./adapter";
 import type {
+  CreateStandaloneEntryInput,
   CreateTripInput,
+  MoveScheduleEntryInput,
   ScheduleDay,
+  ScheduleEntry,
+  Section,
   Trip,
+  UpdateScheduleEntryInput,
   UpdateTripInput,
 } from "../domain/types";
 
@@ -44,9 +49,46 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
           name: "All-Day",
           isDefaultAllDay: true,
           sortOrder: 0,
+          entries: [],
         },
       ],
     };
+  }
+
+  private findDay(dayId: string): ScheduleDay | undefined {
+    for (const days of this.daysByTrip.values()) {
+      const found = days.find((d) => d.id === dayId);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  private findSectionWithDay(
+    sectionId: string
+  ): { day: ScheduleDay; section: Section } | undefined {
+    for (const days of this.daysByTrip.values()) {
+      for (const day of days) {
+        const section = day.sections.find((s) => s.id === sectionId);
+        if (section) return { day, section };
+      }
+    }
+    return undefined;
+  }
+
+  private findEntryWithSection(
+    entryId: string
+  ): { section: Section; entryIndex: number; entry: ScheduleEntry } | undefined {
+    for (const days of this.daysByTrip.values()) {
+      for (const day of days) {
+        for (const section of day.sections) {
+          const entryIndex = section.entries.findIndex((e) => e.id === entryId);
+          if (entryIndex !== -1) {
+            return { section, entryIndex, entry: section.entries[entryIndex] };
+          }
+        }
+      }
+    }
+    return undefined;
   }
 
   async getVaultPath(): Promise<string> {
@@ -139,7 +181,180 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     }
     return days.map((d) => ({
       ...d,
-      sections: d.sections.map((s) => ({ ...s })),
+      sections: d.sections.map((s) => ({
+        ...s,
+        entries: s.entries.map((e) => ({ ...e })),
+      })),
     }));
+  }
+
+  async createSection(dayId: string, name: string): Promise<Section> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("Section name cannot be empty");
+    }
+    const day = this.findDay(dayId);
+    if (!day) {
+      throw new Error(`Schedule day ${dayId} not found`);
+    }
+    if (day.sections.some((s) => s.name.toLowerCase() === trimmed.toLowerCase())) {
+      throw new Error(`Section "${trimmed}" already exists on this day`);
+    }
+    const section: Section = {
+      id: this.genId("sec"),
+      dayId,
+      name: trimmed,
+      isDefaultAllDay: false,
+      sortOrder: day.sections.length,
+      entries: [],
+    };
+    day.sections.push(section);
+    return { ...section, entries: [] };
+  }
+
+  async renameSection(sectionId: string, name: string): Promise<Section> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("Section name cannot be empty");
+    }
+    const found = this.findSectionWithDay(sectionId);
+    if (!found) {
+      throw new Error(`Section ${sectionId} not found`);
+    }
+    if (found.section.isDefaultAllDay) {
+      throw new Error("The default All-Day Section cannot be renamed");
+    }
+    if (
+      found.day.sections.some(
+        (s) => s.id !== sectionId && s.name.toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      throw new Error(`Section "${trimmed}" already exists on this day`);
+    }
+    found.section.name = trimmed;
+    return {
+      ...found.section,
+      entries: found.section.entries.map((e) => ({ ...e })),
+    };
+  }
+
+  async reorderSections(dayId: string, sectionIds: string[]): Promise<void> {
+    const day = this.findDay(dayId);
+    if (!day) {
+      throw new Error(`Schedule day ${dayId} not found`);
+    }
+    if (sectionIds.length !== day.sections.length) {
+      throw new Error("Reorder list must include every Section on the day");
+    }
+    const allDay = day.sections.find((s) => s.isDefaultAllDay);
+    if (!allDay || sectionIds[0] !== allDay.id) {
+      throw new Error("All-Day Section must remain first");
+    }
+    const byId = new Map(day.sections.map((s) => [s.id, s]));
+    const reordered: Section[] = [];
+    for (let i = 0; i < sectionIds.length; i++) {
+      const sec = byId.get(sectionIds[i]);
+      if (!sec) {
+        throw new Error("Invalid Section ID in reorder list");
+      }
+      sec.sortOrder = i;
+      reordered.push(sec);
+    }
+    day.sections = reordered;
+  }
+
+  async deleteSection(sectionId: string): Promise<void> {
+    const found = this.findSectionWithDay(sectionId);
+    if (!found) {
+      throw new Error(`Section ${sectionId} not found`);
+    }
+    if (found.section.isDefaultAllDay) {
+      throw new Error("The default All-Day Section cannot be deleted");
+    }
+    const allDay = found.day.sections.find((s) => s.isDefaultAllDay)!;
+    for (const entry of found.section.entries) {
+      entry.sectionId = allDay.id;
+      entry.sortOrder = allDay.entries.length;
+      allDay.entries.push(entry);
+    }
+    found.day.sections = found.day.sections.filter((s) => s.id !== sectionId);
+    found.day.sections.forEach((s, idx) => {
+      s.sortOrder = idx;
+    });
+  }
+
+  async createStandaloneEntry(
+    input: CreateStandaloneEntryInput
+  ): Promise<ScheduleEntry> {
+    const title = input.title.trim();
+    if (!title) {
+      throw new Error("Schedule Entry title cannot be empty");
+    }
+    const found = this.findSectionWithDay(input.sectionId);
+    if (!found) {
+      throw new Error(`Section ${input.sectionId} not found`);
+    }
+    const notes = input.notes?.trim() || null;
+    const entry: ScheduleEntry = {
+      id: this.genId("entry"),
+      sectionId: input.sectionId,
+      cardId: null,
+      title,
+      notes,
+      sortOrder: found.section.entries.length,
+    };
+    found.section.entries.push(entry);
+    return { ...entry };
+  }
+
+  async updateScheduleEntry(
+    input: UpdateScheduleEntryInput
+  ): Promise<ScheduleEntry> {
+    const title = input.title.trim();
+    if (!title) {
+      throw new Error("Schedule Entry title cannot be empty");
+    }
+    const found = this.findEntryWithSection(input.id);
+    if (!found) {
+      throw new Error(`Schedule Entry ${input.id} not found`);
+    }
+    found.entry.title = title;
+    found.entry.notes = input.notes?.trim() || null;
+    return { ...found.entry };
+  }
+
+  async deleteScheduleEntry(entryId: string): Promise<void> {
+    const found = this.findEntryWithSection(entryId);
+    if (!found) {
+      throw new Error(`Schedule Entry ${entryId} not found`);
+    }
+    found.section.entries.splice(found.entryIndex, 1);
+    found.section.entries.forEach((e, idx) => {
+      e.sortOrder = idx;
+    });
+  }
+
+  async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> {
+    const found = this.findEntryWithSection(input.entryId);
+    if (!found) {
+      throw new Error(`Schedule Entry ${input.entryId} not found`);
+    }
+    const target = this.findSectionWithDay(input.targetSectionId);
+    if (!target) {
+      throw new Error(`Section ${input.targetSectionId} not found`);
+    }
+    const [entry] = found.section.entries.splice(found.entryIndex, 1);
+    found.section.entries.forEach((e, idx) => {
+      e.sortOrder = idx;
+    });
+    entry.sectionId = target.section.id;
+    const insertAt = Math.max(
+      0,
+      Math.min(input.targetIndex, target.section.entries.length)
+    );
+    target.section.entries.splice(insertAt, 0, entry);
+    target.section.entries.forEach((e, idx) => {
+      e.sortOrder = idx;
+    });
   }
 }

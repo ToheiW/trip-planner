@@ -15,6 +15,14 @@ pub fn run() {
             commands::update_trip,
             commands::delete_trip,
             commands::get_trip_schedule_days,
+            commands::create_section,
+            commands::rename_section,
+            commands::reorder_sections,
+            commands::delete_section,
+            commands::create_standalone_entry,
+            commands::update_schedule_entry,
+            commands::delete_schedule_entry,
+            commands::move_schedule_entry,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

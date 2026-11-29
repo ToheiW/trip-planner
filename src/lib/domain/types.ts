@@ -10,12 +10,22 @@ export interface Trip {
   updatedAt: string;
 }
 
+export interface ScheduleEntry {
+  id: string;
+  sectionId: string;
+  cardId: string | null;
+  title: string | null;
+  notes: string | null;
+  sortOrder: number;
+}
+
 export interface Section {
   id: string;
   dayId: string;
   name: string;
   isDefaultAllDay: boolean;
   sortOrder: number;
+  entries: ScheduleEntry[];
 }
 
 export interface ScheduleDay {
@@ -36,4 +46,22 @@ export interface UpdateTripInput {
   title: string;
   startDate: string | null;
   dayCount?: number;
+}
+
+export interface CreateStandaloneEntryInput {
+  sectionId: string;
+  title: string;
+  notes: string | null;
+}
+
+export interface UpdateScheduleEntryInput {
+  id: string;
+  title: string;
+  notes: string | null;
+}
+
+export interface MoveScheduleEntryInput {
+  entryId: string;
+  targetSectionId: string;
+  targetIndex: number;
 }
