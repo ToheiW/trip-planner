@@ -1,38 +1,43 @@
 import type { FrontendServices } from "../lib/platform/adapter";
-import { createScenarioData, type ScenarioData, type ScenarioSeed } from "./scenarioData";
-import { createStubServices, type VaultHandlers } from "./stubServices";
-import { canvasHandlers } from "./handlers/canvasHandlers";
-import { desktopHandlers, itineraryHandlers, type DesktopResponseLog } from "./handlers/desktopHandlers";
-import { groupHandlers } from "./handlers/groupHandlers";
-import { readScheduleDays, scheduleHandlers } from "./handlers/scheduleHandlers";
-import { tripHandlers } from "./handlers/tripHandlers";
+import { snapshotFixtures, type ScenarioSeed } from "./scenarioData";
+import { createStubServices, type DesktopHandlers, type ItineraryHandlers, type VaultHandlers } from "./stubServices";
 
-export type ScenarioPack = "trips" | "schedule" | "canvas" | "groups" | "desktop" | "itinerary";
-
-export interface WorkflowScenario {
-  services: FrontendServices;
-  data: ScenarioData;
-  log: DesktopResponseLog;
+export interface ResponseLog {
+  openedUrls: string[];
+  exportedHtmlCalls: Array<{ tripId: string; includeBackupIdeas: boolean; defaultFilename?: string }>;
+  printedPdfCalls: Array<{ tripId: string; includeBackupIdeas: boolean }>;
 }
 
-export function createWorkflowScenario(seed: ScenarioSeed, packs: ScenarioPack[]): WorkflowScenario {
-  const data = createScenarioData(seed);
-  const log: DesktopResponseLog = { openedUrls: [], exportedHtmlCalls: [], printedPdfCalls: [] };
-  const vault: VaultHandlers = {
-    ...(packs.includes("trips") ? tripHandlers(data) : {}),
-    ...(packs.includes("schedule") ? scheduleHandlers(data) : {}),
-    ...(packs.includes("canvas") ? canvasHandlers(data) : {}),
-    ...(packs.includes("groups") ? groupHandlers(data) : {}),
-    getTripSnapshot: async (tripId) => ({
-      cards: packs.includes("canvas") ? structuredClone(data.cards.filter((card) => card.tripId === tripId)) : [],
-      groups: packs.includes("groups") ? structuredClone(data.groups.filter((group) => group.tripId === tripId)) : [],
-      scheduleDays: packs.includes("schedule") ? readScheduleDays(data, tripId) : [],
+export interface WorkflowScenario { services: FrontendServices; log: ResponseLog }
+
+/** Immutable initial reads; each test opts into the exact Vault commands it uses. */
+export function createWorkflowScenario(
+  seed: ScenarioSeed = {},
+  vault: VaultHandlers = {},
+  desktop: DesktopHandlers = {},
+  itinerary: ItineraryHandlers = {},
+): WorkflowScenario {
+  const { trips, snapshots } = snapshotFixtures(seed);
+  const log: ResponseLog = { openedUrls: [], exportedHtmlCalls: [], printedPdfCalls: [] };
+  return {
+    services: createStubServices({
+      vaultPath: seed.vaultPath, trips, snapshots, vault,
+      desktop: {
+        readClipboardText: async () => seed.clipboardText ?? null,
+        readClipboardImage: async () => seed.clipboardImage ?? null,
+        pickImageFiles: async () => [...(seed.pickedImageFiles ?? [])],
+        openExternalUrl: async (url) => { log.openedUrls.push(url); },
+        ...desktop,
+      },
+      itinerary: {
+        saveItineraryHtml: async (input) => {
+          log.exportedHtmlCalls.push(input);
+          return "/tmp/itinerary.html";
+        },
+        printItineraryPdf: async (input) => { log.printedPdfCalls.push(input); },
+        ...itinerary,
+      },
     }),
+    log,
   };
-  const services = createStubServices({
-    vault,
-    desktop: packs.includes("desktop") ? desktopHandlers(data, log) : undefined,
-    itinerary: packs.includes("itinerary") ? itineraryHandlers(log) : undefined,
-  });
-  return { services, data, log };
 }

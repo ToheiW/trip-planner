@@ -4,7 +4,7 @@
 
 **Blocked by:** Completion of architecture review point 1, active Trip state consolidation.
 
-**Status:** resolved
+Status: needs-triage
 
 - [x] One Vault operation returns the active Trip's Canvas and Schedule from reads in a single SQLite transaction.
 - [x] Opening and switching Trips use the snapshot and preserve existing behavior and Vault data compatibility.

@@ -4,7 +4,7 @@
 
 **Blocked by:** Completion of architecture review point 1, active Trip state consolidation.
 
-**Status:** resolved
+Status: needs-triage
 
 - [x] Vault persistence, desktop operations, and Itinerary operations have separate interfaces; the Itinerary interface hides its use of Vault data and desktop facilities.
 - [x] Existing Vault, clipboard, file selection, external link, and Itinerary workflows preserve their behavior.
