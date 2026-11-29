@@ -32,7 +32,7 @@ import type {
   UpdateTripInput,
 } from "../domain/types";
 
-export interface PlatformAdapter {
+export interface VaultPersistence {
   getVaultPath(): Promise<string>;
   listTrips(): Promise<Trip[]>;
   createTrip(input: CreateTripInput): Promise<Trip>;
@@ -69,14 +69,26 @@ export interface PlatformAdapter {
   moveGroup(input: MoveGroupInput): Promise<Group>;
   moveCard(input: MoveCardInput): Promise<Card>;
   deleteGroup(groupId: string): Promise<void>;
+}
+
+export interface DesktopOperations {
   openExternalUrl(url: string): Promise<void>;
   readClipboardText(): Promise<string | null>;
   readClipboardImage(): Promise<ClipboardImage | null>;
   pickImageFiles(options?: { multiple?: boolean }): Promise<string[]>;
-  saveItineraryHtml(input: ExportItineraryInput): Promise<string | null>;
-  printItineraryPdf(input: ExportItineraryInput): Promise<void>;
   resolveImageSrc(imagePath: string): string;
   onNativeFileDrop?(
     handler: (paths: string[], position: { x: number; y: number }) => void
   ): () => void;
+}
+
+export interface ItineraryOperations {
+  saveItineraryHtml(input: ExportItineraryInput): Promise<string | null>;
+  printItineraryPdf(input: ExportItineraryInput): Promise<void>;
+}
+
+export interface FrontendServices {
+  vault: VaultPersistence;
+  desktop: DesktopOperations;
+  itinerary: ItineraryOperations;
 }

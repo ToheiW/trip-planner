@@ -1,4 +1,9 @@
-import type { PlatformAdapter } from "./adapter";
+import type {
+  DesktopOperations,
+  FrontendServices,
+  ItineraryOperations,
+  VaultPersistence,
+} from "./adapter";
 import type {
   AttachImageBytesInput,
   AttachImageFileInput,
@@ -33,7 +38,12 @@ import type {
   UpdateTripInput,
 } from "../domain/types";
 
-export class InMemoryPlatformAdapter implements PlatformAdapter {
+export class InMemoryPlatformAdapter
+  implements VaultPersistence, DesktopOperations, ItineraryOperations, FrontendServices
+{
+  readonly vault: VaultPersistence = this;
+  readonly desktop: DesktopOperations = this;
+  readonly itinerary: ItineraryOperations = this;
   private vaultPath: string;
   private trips: Trip[] = [];
   private daysByTrip = new Map<string, ScheduleDay[]>();

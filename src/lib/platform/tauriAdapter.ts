@@ -1,6 +1,11 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import type { PlatformAdapter } from "./adapter";
+import type {
+  DesktopOperations,
+  FrontendServices,
+  ItineraryOperations,
+  VaultPersistence,
+} from "./adapter";
 import type {
   AttachImageBytesInput,
   AttachImageFileInput,
@@ -35,10 +40,10 @@ import type {
   UpdateTripInput,
 } from "../domain/types";
 
-export function createTauriAdapter(): PlatformAdapter {
+export function createTauriServices(): FrontendServices {
   let cachedVaultPath = "";
 
-  return {
+  const vault: VaultPersistence = {
     getVaultPath: async () => {
       const path = await invoke<string>("get_vault_path");
       cachedVaultPath = path;
@@ -101,22 +106,14 @@ export function createTauriAdapter(): PlatformAdapter {
     moveGroup: (input: MoveGroupInput) => invoke<Group>("move_group", { input }),
     moveCard: (input: MoveCardInput) => invoke<Card>("move_card", { input }),
     deleteGroup: (groupId: string) => invoke<void>("delete_group", { groupId }),
+  };
+
+  const desktop: DesktopOperations = {
     openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
     readClipboardText: () => invoke<string | null>("read_clipboard_text"),
     readClipboardImage: () => invoke<ClipboardImage | null>("read_clipboard_image"),
     pickImageFiles: (options?: { multiple?: boolean }) =>
       invoke<string[]>("pick_image_files", { multiple: options?.multiple ?? true }),
-    saveItineraryHtml: (input: ExportItineraryInput) =>
-      invoke<string | null>("save_itinerary_html", {
-        tripId: input.tripId,
-        includeBackupIdeas: input.includeBackupIdeas,
-        defaultFilename: input.defaultFilename ?? "itinerary.html",
-      }),
-    printItineraryPdf: (input: ExportItineraryInput) =>
-      invoke<void>("print_itinerary_pdf", {
-        tripId: input.tripId,
-        includeBackupIdeas: input.includeBackupIdeas,
-      }),
     resolveImageSrc: (imagePath: string) => {
       if (!cachedVaultPath) return imagePath;
       const sep = cachedVaultPath.endsWith("/") ? "" : "/";
@@ -144,4 +141,20 @@ export function createTauriAdapter(): PlatformAdapter {
       };
     },
   };
+
+  const itinerary: ItineraryOperations = {
+    saveItineraryHtml: (input: ExportItineraryInput) =>
+      invoke<string | null>("save_itinerary_html", {
+        tripId: input.tripId,
+        includeBackupIdeas: input.includeBackupIdeas,
+        defaultFilename: input.defaultFilename ?? "itinerary.html",
+      }),
+    printItineraryPdf: (input: ExportItineraryInput) =>
+      invoke<void>("print_itinerary_pdf", {
+        tripId: input.tripId,
+        includeBackupIdeas: input.includeBackupIdeas,
+      }),
+  };
+
+  return { vault, desktop, itinerary };
 }

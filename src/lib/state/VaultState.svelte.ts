@@ -25,7 +25,7 @@ import type {
 } from "../domain/types";
 import { formatCardDayBadge } from "../domain/scheduleFormat";
 import { parseClipboardContent } from "../canvas/clipboard";
-import type { PlatformAdapter } from "../platform/adapter";
+import type { FrontendServices } from "../platform/adapter";
 
 export interface CardScheduleSummary {
   badge: string | null;
@@ -113,7 +113,7 @@ export class VaultState {
   private previews = new Set<{ cancel(): void }>();
   private disposed = false;
 
-  constructor(readonly adapter: PlatformAdapter) {}
+  constructor(readonly services: FrontendServices) {}
 
   get activeTrip(): Trip | null {
     return this.trips.find((trip) => trip.id === this.activeTripId) ?? null;
@@ -191,8 +191,8 @@ export class VaultState {
     this.loading = true;
     try {
       const [path, trips] = await Promise.all([
-        this.adapter.getVaultPath(),
-        this.adapter.listTrips(),
+        this.services.vault.getVaultPath(),
+        this.services.vault.listTrips(),
       ]);
       if (sequence !== this.requestSequence || this.disposed) return;
       const firstTripId = trips[0]?.id ?? null;
@@ -224,9 +224,9 @@ export class VaultState {
     let days: ScheduleDay[];
     try {
       [cards, groups, days] = await Promise.all([
-        this.adapter.listCards(tripId),
-        this.adapter.listGroups(tripId),
-        this.adapter.getTripScheduleDays(tripId),
+        this.services.vault.listCards(tripId),
+        this.services.vault.listGroups(tripId),
+        this.services.vault.getTripScheduleDays(tripId),
       ]);
     } catch (error) {
       if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== tripId) return;
@@ -251,7 +251,7 @@ export class VaultState {
   async reloadSchedule(tripId = this.activeTripId): Promise<void> {
     if (!tripId) { this.scheduleDays = []; return; }
     const sequence = this.requestSequence;
-    const days = await this.adapter.getTripScheduleDays(tripId);
+    const days = await this.services.vault.getTripScheduleDays(tripId);
     if (sequence !== this.requestSequence || tripId !== this.activeTripId) return;
     this.scheduleDays = days;
     if (!days.some((day) => day.id === this.activeDayId)) this.activeDayId = days[0]?.id ?? null;
@@ -261,7 +261,7 @@ export class VaultState {
     if (!tripId) { this.cards = []; this.groups = []; return; }
     const sequence = this.requestSequence;
     const [cards, groups] = await Promise.all([
-      this.adapter.listCards(tripId), this.adapter.listGroups(tripId),
+      this.services.vault.listCards(tripId), this.services.vault.listGroups(tripId),
     ]);
     if (sequence !== this.requestSequence || tripId !== this.activeTripId) return;
     this.cards = cards;
@@ -269,7 +269,7 @@ export class VaultState {
   }
 
   async createTrip(input: CreateTripInput): Promise<Trip> {
-    const trip = await this.adapter.createTrip(input);
+    const trip = await this.services.vault.createTrip(input);
     this.trips = [trip, ...this.trips];
     await this.selectTrip(trip.id);
     return trip;
@@ -291,33 +291,33 @@ export class VaultState {
         affectedEntryCount: affected,
       };
     }
-    const trip = await this.adapter.updateTrip({ ...input, title, dayCount });
+    const trip = await this.services.vault.updateTrip({ ...input, title, dayCount });
     this.trips = replaceById(this.trips, trip);
     if (trip.id === this.activeTripId) await this.reloadSchedule(trip.id);
     return { status: "updated", trip };
   }
 
   async deleteTrip(tripId: string): Promise<void> {
-    await this.adapter.deleteTrip(tripId);
+    await this.services.vault.deleteTrip(tripId);
     this.trips = this.trips.filter((trip) => trip.id !== tripId);
     if (this.activeTripId === tripId) await this.selectTrip(this.trips[0]?.id ?? null);
   }
 
   async updateTripCamera(input: UpdateTripCameraInput): Promise<Trip> {
-    const trip = await this.adapter.updateTripCamera(input);
+    const trip = await this.services.vault.updateTripCamera(input);
     this.trips = replaceById(this.trips, trip);
     return trip;
   }
 
   async createCard(input: CreateCardInput): Promise<Card> {
-    const card = await this.adapter.createCard(input);
+    const card = await this.services.vault.createCard(input);
     if (input.tripId === this.activeTripId) this.cards = [...this.cards, card];
     return card;
   }
 
   async updateCard(input: UpdateCardInput): Promise<Card> {
     const linked = this.cardScheduleMap.has(input.id);
-    const card = await this.adapter.updateCard(input);
+    const card = await this.services.vault.updateCard(input);
     this.cards = replaceById(this.cards, card);
     if (linked) await this.reloadSchedule();
     return card;
@@ -332,37 +332,37 @@ export class VaultState {
   }
 
   attachImageBytes(input: AttachImageBytesInput): Promise<Card> {
-    return this.replaceCardAndSync(this.adapter.attachImageBytesToCard(input), input.cardId);
+    return this.replaceCardAndSync(this.services.vault.attachImageBytesToCard(input), input.cardId);
   }
 
   attachImageFile(input: AttachImageFileInput): Promise<Card> {
-    return this.replaceCardAndSync(this.adapter.attachImageFileToCard(input), input.cardId);
+    return this.replaceCardAndSync(this.services.vault.attachImageFileToCard(input), input.cardId);
   }
 
   updateCardImageFit(input: UpdateCardImageFitInput): Promise<Card> {
-    return this.replaceCardAndSync(this.adapter.updateCardImageFit(input), input.id);
+    return this.replaceCardAndSync(this.services.vault.updateCardImageFit(input), input.id);
   }
 
   async createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card> {
-    const card = await this.adapter.createCardFromImageBytes(input);
+    const card = await this.services.vault.createCardFromImageBytes(input);
     this.cards = [...this.cards, card];
     return card;
   }
 
   async createCardFromImageFile(input: CreateCardFromImageFileInput): Promise<Card> {
-    const card = await this.adapter.createCardFromImageFile(input);
+    const card = await this.services.vault.createCardFromImageFile(input);
     this.cards = [...this.cards, card];
     return card;
   }
 
   async pasteFromClipboard(selectedCardId: string | null, position: { x: number; y: number }): Promise<Card | null> {
-    const image = await this.adapter.readClipboardImage();
+    const image = await this.services.desktop.readClipboardImage();
     if (image) {
       return selectedCardId
         ? this.attachImageBytes({ cardId: selectedCardId, bytes: image.bytes, extension: image.extension })
         : this.createCardFromImageBytes({ tripId: this.requireTripId(), bytes: image.bytes, extension: image.extension, posX: position.x, posY: position.y });
     }
-    const parsed = parseClipboardContent(await this.adapter.readClipboardText());
+    const parsed = parseClipboardContent(await this.services.desktop.readClipboardText());
     if (!parsed) return null;
     if (parsed.kind === "url" && selectedCardId) {
       const card = this.cards.find((candidate) => candidate.id === selectedCardId);
@@ -386,12 +386,12 @@ export class VaultState {
   }
 
   async pickAndImportImages(position: { x: number; y: number }): Promise<Card[]> {
-    const paths = await this.adapter.pickImageFiles({ multiple: true });
+    const paths = await this.services.desktop.pickImageFiles({ multiple: true });
     return this.importImageFiles(paths, position);
   }
 
   async pickAndAttachImage(cardId: string): Promise<Card | null> {
-    const paths = await this.adapter.pickImageFiles({ multiple: false });
+    const paths = await this.services.desktop.pickImageFiles({ multiple: false });
     if (!paths[0]) return null;
     return this.attachImageFile({ cardId, filePath: paths[0] });
   }
@@ -399,36 +399,36 @@ export class VaultState {
   async deleteCard(cardId: string, mode?: DeleteCardMode): Promise<DeleteCardResult> {
     const summary = this.cardScheduleMap.get(cardId);
     if (summary && !mode) return { status: "needs_delete_mode", linkedEntryCount: summary.entryCount };
-    await this.adapter.deleteCard(cardId, mode);
+    await this.services.vault.deleteCard(cardId, mode);
     this.cards = this.cards.filter((card) => card.id !== cardId);
     if (summary) await this.reloadSchedule();
     return { status: "deleted" };
   }
 
   async createGroup(input: CreateGroupInput): Promise<Group> {
-    const group = await this.adapter.createGroup(input);
+    const group = await this.services.vault.createGroup(input);
     this.groups = [...this.groups, group];
     return group;
   }
 
   async updateGroup(input: UpdateGroupInput): Promise<Group> {
-    const group = await this.adapter.updateGroup(input);
+    const group = await this.services.vault.updateGroup(input);
     this.groups = replaceById(this.groups, group);
     return group;
   }
 
   async moveCard(input: MoveCardInput): Promise<void> {
-    await this.adapter.moveCard(input);
+    await this.services.vault.moveCard(input);
     await this.reloadCanvas();
   }
 
   async moveGroup(input: MoveGroupInput): Promise<void> {
-    await this.adapter.moveGroup(input);
+    await this.services.vault.moveGroup(input);
     await this.reloadCanvas();
   }
 
   async deleteGroup(groupId: string): Promise<void> {
-    await this.adapter.deleteGroup(groupId);
+    await this.services.vault.deleteGroup(groupId);
     await this.reloadCanvas();
   }
 
@@ -481,28 +481,28 @@ export class VaultState {
             const card = current as Card;
             const original = baseline as Card;
             if (target.kind === "move" || target.kind === "reparent" || target.targetGroupId !== undefined) {
-              await this.adapter.moveCard({ cardId: id, targetGroupId: target.targetGroupId !== undefined ? target.targetGroupId : card.groupId, targetIndex: target.targetIndex, posX: target.posX ?? card.posX, posY: target.posY ?? card.posY });
+              await this.services.vault.moveCard({ cardId: id, targetGroupId: target.targetGroupId !== undefined ? target.targetGroupId : card.groupId, targetIndex: target.targetIndex, posX: target.posX ?? card.posX, posY: target.posY ?? card.posY });
               settle(false); await this.reloadCanvas(); return;
             }
             if (target.kind === "resize" || card.width !== original.width || card.imageHeight !== original.imageHeight) {
-              const saved = await this.adapter.updateCardSize({ id, width: card.width, imageHeight: card.imageHeight });
+              const saved = await this.services.vault.updateCardSize({ id, width: card.width, imageHeight: card.imageHeight });
               this.cards = replaceById(this.cards, saved);
             } else {
-              const saved = await this.adapter.updateCardPosition({ id, posX: card.posX, posY: card.posY });
+              const saved = await this.services.vault.updateCardPosition({ id, posX: card.posX, posY: card.posY });
               this.cards = replaceById(this.cards, saved);
             }
           } else {
             const group = current as Group;
             const original = baseline as Group;
             if (target.kind === "move" || target.kind === "reparent" || target.targetParentGroupId !== undefined) {
-              await this.adapter.moveGroup({ groupId: id, targetParentGroupId: target.targetParentGroupId !== undefined ? target.targetParentGroupId : group.parentGroupId, targetIndex: target.targetIndex, posX: target.posX ?? group.posX, posY: target.posY ?? group.posY });
+              await this.services.vault.moveGroup({ groupId: id, targetParentGroupId: target.targetParentGroupId !== undefined ? target.targetParentGroupId : group.parentGroupId, targetIndex: target.targetIndex, posX: target.posX ?? group.posX, posY: target.posY ?? group.posY });
               settle(false); await this.reloadCanvas(); return;
             }
             if (target.kind === "wrapWidth" || group.wrapWidth !== original.wrapWidth) {
-              const saved = await this.adapter.updateGroupWrapWidth({ id, wrapWidth: group.wrapWidth });
+              const saved = await this.services.vault.updateGroupWrapWidth({ id, wrapWidth: group.wrapWidth });
               this.groups = replaceById(this.groups, saved);
             } else {
-              const saved = await this.adapter.updateGroupPosition({ id, posX: group.posX, posY: group.posY });
+              const saved = await this.services.vault.updateGroupPosition({ id, posX: group.posX, posY: group.posY });
               this.groups = replaceById(this.groups, saved);
             }
           }
@@ -530,16 +530,16 @@ export class VaultState {
     for (const preview of [...this.previews]) preview.cancel();
   }
 
-  async createSection(dayId: string, name: string): Promise<void> { await this.adapter.createSection(dayId, name); await this.reloadSchedule(); }
-  async renameSection(sectionId: string, name: string): Promise<void> { await this.adapter.renameSection(sectionId, name); await this.reloadSchedule(); }
-  async reorderSections(dayId: string, sectionIds: string[]): Promise<void> { await this.adapter.reorderSections(dayId, sectionIds); await this.reloadSchedule(); }
-  async deleteSection(sectionId: string): Promise<void> { await this.adapter.deleteSection(sectionId); await this.reloadSchedule(); }
-  async createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<void> { await this.adapter.createStandaloneEntry(input); await this.reloadSchedule(); }
-  async createLinkedEntry(input: CreateLinkedEntryInput): Promise<void> { await this.adapter.createLinkedEntry(input); await this.reloadSchedule(); }
-  async updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<void> { await this.adapter.updateScheduleEntry(input); await this.reloadSchedule(); }
-  async deleteScheduleEntry(entryId: string): Promise<void> { await this.adapter.deleteScheduleEntry(entryId); await this.reloadSchedule(); }
-  async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> { await this.adapter.moveScheduleEntry(input); await this.reloadSchedule(); }
-  async reorderDays(tripId: string, dayIds: string[]): Promise<void> { await this.adapter.reorderDays(tripId, dayIds); await this.reloadSchedule(tripId); }
+  async createSection(dayId: string, name: string): Promise<void> { await this.services.vault.createSection(dayId, name); await this.reloadSchedule(); }
+  async renameSection(sectionId: string, name: string): Promise<void> { await this.services.vault.renameSection(sectionId, name); await this.reloadSchedule(); }
+  async reorderSections(dayId: string, sectionIds: string[]): Promise<void> { await this.services.vault.reorderSections(dayId, sectionIds); await this.reloadSchedule(); }
+  async deleteSection(sectionId: string): Promise<void> { await this.services.vault.deleteSection(sectionId); await this.reloadSchedule(); }
+  async createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<void> { await this.services.vault.createStandaloneEntry(input); await this.reloadSchedule(); }
+  async createLinkedEntry(input: CreateLinkedEntryInput): Promise<void> { await this.services.vault.createLinkedEntry(input); await this.reloadSchedule(); }
+  async updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<void> { await this.services.vault.updateScheduleEntry(input); await this.reloadSchedule(); }
+  async deleteScheduleEntry(entryId: string): Promise<void> { await this.services.vault.deleteScheduleEntry(entryId); await this.reloadSchedule(); }
+  async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> { await this.services.vault.moveScheduleEntry(input); await this.reloadSchedule(); }
+  async reorderDays(tripId: string, dayIds: string[]): Promise<void> { await this.services.vault.reorderDays(tripId, dayIds); await this.reloadSchedule(tripId); }
 
   showScheduleEntry(dayId: string, entryId: string | null): void {
     this.scheduleOpen = true;
@@ -573,16 +573,16 @@ export class VaultState {
 
   reportError(error: unknown): void { this.errorMessage = error instanceof Error ? error.message : String(error); }
   clearError(): void { this.errorMessage = null; }
-  resolveImageSrc(path: string): string { return this.adapter.resolveImageSrc(path); }
-  openExternalUrl(url: string): Promise<void> { return this.adapter.openExternalUrl(url); }
-  onNativeFileDrop(handler: (paths: string[], position: { x: number; y: number }) => void): () => void { return this.adapter.onNativeFileDrop?.(handler) ?? (() => {}); }
+  resolveImageSrc(path: string): string { return this.services.desktop.resolveImageSrc(path); }
+  openExternalUrl(url: string): Promise<void> { return this.services.desktop.openExternalUrl(url); }
+  onNativeFileDrop(handler: (paths: string[], position: { x: number; y: number }) => void): () => void { return this.services.desktop.onNativeFileDrop?.(handler) ?? (() => {}); }
   async saveItineraryHtml(includeBackupIdeas: boolean): Promise<string | null> {
     const trip = this.activeTrip;
     if (!trip) throw new Error("No active Trip");
     const slug = trip.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    return this.adapter.saveItineraryHtml({ tripId: trip.id, includeBackupIdeas, defaultFilename: `${slug || "itinerary"}.html` });
+    return this.services.itinerary.saveItineraryHtml({ tripId: trip.id, includeBackupIdeas, defaultFilename: `${slug || "itinerary"}.html` });
   }
-  async printItineraryPdf(includeBackupIdeas: boolean): Promise<void> { await this.adapter.printItineraryPdf({ tripId: this.requireTripId(), includeBackupIdeas }); }
+  async printItineraryPdf(includeBackupIdeas: boolean): Promise<void> { await this.services.itinerary.printItineraryPdf({ tripId: this.requireTripId(), includeBackupIdeas }); }
 
   private requireTripId(): string {
     if (!this.activeTripId) throw new Error("No active Trip");
