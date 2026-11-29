@@ -1,6 +1,6 @@
 # Visual Trip Canvas & Scheduler — MVP Specification
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
