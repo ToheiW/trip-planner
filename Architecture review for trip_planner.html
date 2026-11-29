@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<!-- saved from url=(0102)file:///private/var/folders/lt/h83tnhfn3517q3bh69jrmq780000gn/T/architecture-review-20261129-1648.html -->
+<html lang="en"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Architecture review for trip_planner</title>
+    <script src="./Architecture review for trip_planner_files/saved_resource"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "neutral",
+        securityLevel: "loose",
+        themeVariables: {
+          fontFamily: "ui-sans-serif, system-ui, sans-serif",
+          fontSize: "12px",
+          primaryColor: "#f8fafc",
+          primaryBorderColor: "#475569",
+          lineColor: "#475569",
+        },
+      });
+    </script>
+    <style>
+      .seam {
+        stroke-dasharray: 5 4;
+      }
+      .seam-box {
+        border-style: dashed;
+      }
+      .leak {
+        stroke: #dc2626;
+      }
+      .deep {
+        background: linear-gradient(135deg, #0f172a, #1e293b);
+      }
+      .diagram-panel {
+        min-height: 320px;
+      }
+      .mermaid {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        margin: 0;
+      }
+      .mermaid svg {
+        max-height: 280px;
+        width: auto;
+      }
+    </style>
+  <style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0px}.z-10{z-index:10}.col-span-5{grid-column:span 5 / span 5}.col-span-7{grid-column:span 7 / span 7}.-my-1{margin-top:-0.25rem;margin-bottom:-0.25rem}.mx-auto{margin-left:auto;margin-right:auto}.my-2{margin-top:0.5rem;margin-bottom:0.5rem}.my-auto{margin-top:auto;margin-bottom:auto}.mb-1{margin-bottom:0.25rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.ml-2{margin-left:0.5rem}.mt-1{margin-top:0.25rem}.mt-2{margin-top:0.5rem}.mt-3{margin-top:0.75rem}.inline-block{display:inline-block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.h-10{height:2.5rem}.h-3{height:0.75rem}.h-full{height:100%}.w-3\/4{width:75%}.w-4{width:1rem}.w-5{width:1.25rem}.w-56{width:14rem}.w-72{width:18rem}.w-full{width:100%}.max-w-2xl{max-width:42rem}.max-w-5xl{max-width:64rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.list-inside{list-style-position:inside}.list-disc{list-style-type:disc}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.items-stretch{align-items:stretch}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-5{gap:1.25rem}.gap-x-4{column-gap:1rem}.gap-x-5{column-gap:1.25rem}.gap-y-1{row-gap:0.25rem}.gap-y-2{row-gap:0.5rem}.space-y-1 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.25rem * var(--tw-space-y-reverse))}.space-y-1\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.375rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.375rem * var(--tw-space-y-reverse))}.space-y-10 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(2.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(2.5rem * var(--tw-space-y-reverse))}.space-y-12 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(3rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(3rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.space-y-6 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5rem * var(--tw-space-y-reverse))}.overflow-visible{overflow:visible}.rounded{border-radius:0.25rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-sm{border-radius:0.125rem}.rounded-xl{border-radius:0.75rem}.rounded-b-lg{border-bottom-right-radius:0.5rem;border-bottom-left-radius:0.5rem}.rounded-r{border-top-right-radius:0.25rem;border-bottom-right-radius:0.25rem}.rounded-t-lg{border-top-left-radius:0.5rem;border-top-right-radius:0.5rem}.border{border-width:1px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-t-2{border-top-width:2px}.border-dashed{border-style:dashed}.border-amber-200{--tw-border-opacity:1;border-color:rgb(253 230 138 / var(--tw-border-opacity, 1))}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77 / var(--tw-border-opacity, 1))}.border-emerald-200{--tw-border-opacity:1;border-color:rgb(167 243 208 / var(--tw-border-opacity, 1))}.border-emerald-500\/40{border-color:rgb(16 185 129 / 0.4)}.border-emerald-600{--tw-border-opacity:1;border-color:rgb(5 150 105 / var(--tw-border-opacity, 1))}.border-red-200{--tw-border-opacity:1;border-color:rgb(254 202 202 / var(--tw-border-opacity, 1))}.border-red-300{--tw-border-opacity:1;border-color:rgb(252 165 165 / var(--tw-border-opacity, 1))}.border-red-400{--tw-border-opacity:1;border-color:rgb(248 113 113 / var(--tw-border-opacity, 1))}.border-red-500{--tw-border-opacity:1;border-color:rgb(239 68 68 / var(--tw-border-opacity, 1))}.border-red-600{--tw-border-opacity:1;border-color:rgb(220 38 38 / var(--tw-border-opacity, 1))}.border-slate-400{--tw-border-opacity:1;border-color:rgb(148 163 184 / var(--tw-border-opacity, 1))}.border-slate-500{--tw-border-opacity:1;border-color:rgb(100 116 139 / var(--tw-border-opacity, 1))}.border-slate-600{--tw-border-opacity:1;border-color:rgb(71 85 105 / var(--tw-border-opacity, 1))}.border-slate-700{--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.border-slate-800{--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.border-slate-900{--tw-border-opacity:1;border-color:rgb(15 23 42 / var(--tw-border-opacity, 1))}.border-stone-100{--tw-border-opacity:1;border-color:rgb(245 245 244 / var(--tw-border-opacity, 1))}.border-stone-200{--tw-border-opacity:1;border-color:rgb(231 229 228 / var(--tw-border-opacity, 1))}.border-stone-200\/80{border-color:rgb(231 229 228 / 0.8)}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235 / var(--tw-bg-opacity, 1))}.bg-amber-50\/70{background-color:rgb(255 251 235 / 0.7)}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.bg-emerald-50\/60{background-color:rgb(236 253 245 / 0.6)}.bg-emerald-500{--tw-bg-opacity:1;background-color:rgb(16 185 129 / var(--tw-bg-opacity, 1))}.bg-emerald-900\/80{background-color:rgb(6 78 59 / 0.8)}.bg-red-50{--tw-bg-opacity:1;background-color:rgb(254 242 242 / var(--tw-bg-opacity, 1))}.bg-red-50\/40{background-color:rgb(254 242 242 / 0.4)}.bg-red-50\/60{background-color:rgb(254 242 242 / 0.6)}.bg-red-50\/70{background-color:rgb(254 242 242 / 0.7)}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-800\/70{background-color:rgb(30 41 59 / 0.7)}.bg-slate-800\/80{background-color:rgb(30 41 59 / 0.8)}.bg-slate-800\/90{background-color:rgb(30 41 59 / 0.9)}.bg-stone-100{--tw-bg-opacity:1;background-color:rgb(245 245 244 / var(--tw-bg-opacity, 1))}.bg-stone-50{--tw-bg-opacity:1;background-color:rgb(250 250 249 / var(--tw-bg-opacity, 1))}.bg-stone-50\/70{background-color:rgb(250 250 249 / 0.7)}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.p-2{padding:0.5rem}.p-2\.5{padding:0.625rem}.p-3{padding:0.75rem}.p-3\.5{padding:0.875rem}.p-4{padding:1rem}.p-7{padding:1.75rem}.p-8{padding:2rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-4{padding-left:1rem;padding-right:1rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-12{padding-top:3rem;padding-bottom:3rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.pb-6{padding-bottom:1.5rem}.pt-1{padding-top:0.25rem}.pt-2{padding-top:0.5rem}.text-center{text-align:center}.font-mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace}.font-sans{font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"}.font-serif{font-family:ui-serif, Georgia, Cambria, "Times New Roman", Times, serif}.text-2xl{font-size:1.5rem;line-height:2rem}.text-3xl{font-size:1.875rem;line-height:2.25rem}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-relaxed{line-height:1.625}.leading-snug{line-height:1.375}.tracking-tight{letter-spacing:-0.025em}.tracking-wider{letter-spacing:0.05em}.tracking-widest{letter-spacing:0.1em}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14 / var(--tw-text-opacity, 1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15 / var(--tw-text-opacity, 1))}.text-emerald-200{--tw-text-opacity:1;color:rgb(167 243 208 / var(--tw-text-opacity, 1))}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183 / var(--tw-text-opacity, 1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-emerald-800{--tw-text-opacity:1;color:rgb(6 95 70 / var(--tw-text-opacity, 1))}.text-emerald-900{--tw-text-opacity:1;color:rgb(6 78 59 / var(--tw-text-opacity, 1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28 / var(--tw-text-opacity, 1))}.text-red-800{--tw-text-opacity:1;color:rgb(153 27 27 / var(--tw-text-opacity, 1))}.text-red-900{--tw-text-opacity:1;color:rgb(127 29 29 / var(--tw-text-opacity, 1))}.text-slate-200{--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-slate-950{--tw-text-opacity:1;color:rgb(2 6 23 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.hover\:bg-emerald-400:hover{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}@media (min-width: 640px){.sm\:flex-row{flex-direction:row}.sm\:items-start{align-items:flex-start}.sm\:items-end{align-items:flex-end}.sm\:items-center{align-items:center}.sm\:justify-between{justify-content:space-between}}@media (min-width: 768px){.md\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.md\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}}</style></head>
+  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+      <!-- Header -->
+      <header class="border-b border-stone-200 pb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p class="text-xs font-mono uppercase tracking-widest text-slate-500">Architecture Review</p>
+          <h1 class="font-serif text-3xl font-semibold tracking-tight text-slate-900 mt-1">trip_planner</h1>
+          <p class="text-xs font-mono text-slate-500 mt-1">2026-11-29</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
+          <span class="inline-flex items-center gap-2">
+            <span class="inline-block w-4 h-3 rounded-sm border border-slate-700 bg-white"></span>
+            module
+          </span>
+          <span class="inline-flex items-center gap-2">
+            <span class="inline-block w-5 border-t-2 border-dashed border-slate-500"></span>
+            seam
+          </span>
+          <span class="inline-flex items-center gap-2">
+            <svg width="22" height="10" viewBox="0 0 22 10" class="overflow-visible">
+              <line x1="0" y1="5" x2="16" y2="5" stroke="#dc2626" stroke-width="2"></line>
+              <polygon points="15,1.5 21,5 15,8.5" fill="#dc2626"></polygon>
+            </svg>
+            leakage
+          </span>
+          <span class="inline-flex items-center gap-2">
+            <span class="inline-block w-4 h-3 rounded-sm deep border border-slate-900"></span>
+            deep module
+          </span>
+        </div>
+      </header>
+
+      <!-- Candidates -->
+      <section id="candidates" class="space-y-10">
+        <!-- Candidate 1 -->
+        <article id="candidate-1" class="bg-white rounded-xl border border-stone-200 shadow-sm p-7 space-y-6">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <h2 class="font-serif text-2xl font-semibold text-slate-900">
+              1. Unify active Trip state behind one context seam
+            </h2>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
+                Strong
+              </span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-slate-700 border border-stone-200">
+                in-process
+              </span>
+            </div>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 rounded-lg px-4 py-2.5 border border-stone-200/80 flex flex-wrap gap-x-4 gap-y-1">
+            <span>src/App.svelte</span>
+            <span>src/lib/components/Canvas.svelte</span>
+            <span>src/lib/components/GroupContainer.svelte</span>
+            <span>src/lib/components/CardItem.svelte</span>
+            <span>src/lib/components/SchedulePanel.svelte</span>
+          </div>
+
+          <!-- Before / After: Hand-built boxes-and-arrows -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <!-- Before -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-stone-50/70 p-4 flex flex-col">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-3">Before — split state &amp; 46-prop cascade</p>
+              <div class="relative flex-1 flex flex-col justify-between py-1">
+                <svg class="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 400 260" preserveAspectRatio="none">
+                  <defs>
+                    <marker id="arrow-slate-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"></path>
+                    </marker>
+                    <marker id="arrow-red-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"></path>
+                    </marker>
+                  </defs>
+                  <!-- App to Schedule (22 props + 10 relays) -->
+                  <line x1="275" y1="48" x2="310" y2="105" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate-1)"></line>
+                  <!-- App to Canvas -->
+                  <line x1="130" y1="48" x2="105" y2="95" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate-1)"></line>
+                  <!-- Red leak: Canvas forgets Schedule sync on paste -->
+                  <path d="M 185 118 Q 235 90 260 122" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-red-1)"></path>
+                  <!-- Canvas to Group (46 props) -->
+                  <line x1="105" y1="145" x2="105" y2="176" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red-1)"></line>
+                  <!-- Group to Card (32 props) -->
+                  <line x1="105" y1="212" x2="105" y2="232" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red-1)"></line>
+                </svg>
+
+                <div class="relative z-10 mx-auto w-72 rounded border border-slate-700 bg-white px-3 py-2 text-center shadow-xs">
+                  <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">App Shell</div>
+                  <div class="text-[11px] text-slate-500">Schedule state · 10 relay handlers</div>
+                </div>
+
+                <div class="relative z-10 grid grid-cols-2 gap-4 items-center">
+                  <div class="rounded border border-slate-700 bg-white px-3 py-2 text-center shadow-xs">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">Canvas</div>
+                    <div class="text-[11px] text-slate-500">Cards · Groups · form drafts</div>
+                  </div>
+                  <div class="rounded border border-slate-700 bg-white px-3 py-2 text-center shadow-xs">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">Schedule</div>
+                    <div class="text-[11px] text-slate-500">22 props relayed via App</div>
+                  </div>
+                </div>
+
+                <div class="relative z-10 text-center -my-1">
+                  <span class="inline-block text-[10px] font-mono text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5">
+                    paste skips Schedule refresh · 46 props drilled ↓
+                  </span>
+                </div>
+
+                <div class="relative z-10 w-56 ml-2 space-y-2">
+                  <div class="rounded border border-red-400 bg-white px-3 py-1.5 flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-semibold text-slate-800">Group</span>
+                    <span class="text-[10px] font-mono text-red-700">46 props (52% wiring)</span>
+                  </div>
+                  <div class="rounded border border-red-400 bg-white px-3 py-1.5 flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-semibold text-slate-800">Card</span>
+                    <span class="text-[10px] font-mono text-red-700">32 props · scans all days</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- After -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-stone-50/70 p-4 flex flex-col">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-3">After — one deep Trip state module</p>
+              <div class="flex-1 flex flex-col justify-between py-1">
+                <div class="deep text-white rounded-lg border-2 border-slate-900 px-4 py-3.5 shadow-sm">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-semibold text-emerald-300">Active Trip State</span>
+                    <span class="text-[10px] font-mono text-slate-300">deep module</span>
+                  </div>
+                  <div class="mt-2 grid grid-cols-3 gap-1.5 text-[10px] font-mono text-slate-300">
+                    <div class="rounded bg-slate-800/80 px-2 py-1 text-center">Cards &amp; Groups</div>
+                    <div class="rounded bg-slate-800/80 px-2 py-1 text-center">Schedule Days</div>
+                    <div class="rounded bg-slate-800/80 px-2 py-1 text-center">Badge Index</div>
+                  </div>
+                  <div class="mt-2 text-[11px] text-slate-300">
+                    All Vault mutations &amp; Card↔Schedule sync kept internal
+                  </div>
+                </div>
+
+                <!-- Context seam -->
+                <div class="relative my-2 flex items-center justify-center">
+                  <div class="w-full border-t-2 border-dashed border-slate-400"></div>
+                  <span class="absolute bg-stone-50 px-2 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                    Svelte context seam
+                  </span>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div class="rounded border border-slate-700 bg-white px-3 py-2">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">App Shell</div>
+                    <div class="text-[11px] text-slate-500">0 Schedule relays</div>
+                  </div>
+                  <div class="rounded border border-slate-700 bg-white px-3 py-2">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">Schedule</div>
+                    <div class="text-[11px] text-slate-500">Reads context directly</div>
+                  </div>
+                  <div class="rounded border border-slate-700 bg-white px-3 py-2">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">Group</div>
+                    <div class="text-[11px] text-emerald-700 font-mono">~2 props · local draft</div>
+                  </div>
+                  <div class="rounded border border-slate-700 bg-white px-3 py-2">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">Card</div>
+                    <div class="text-[11px] text-emerald-700 font-mono">~2 props · O(1) badge</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2 border-t border-stone-100 text-sm">
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Active Trip state is split across the App shell and Canvas, leaking 46 props down recursive Groups and causing clipboard paste to leave linked Schedule Entries stale.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Consolidate Trip Cards, Groups, Schedule days, badge lookups, and Vault mutations into one reactive module exposed across a Svelte context seam, and localize edit drafts inside Card and Group.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Wins</h3>
+              <ul class="space-y-1 text-slate-700 list-disc list-inside">
+                <li>Locality: Card-Schedule sync stays internal</li>
+                <li>Group interface drops 46 props to 2</li>
+                <li>Delete 10 shallow App relay handlers</li>
+                <li>One persistence caller across frontend</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 2 -->
+        <article id="candidate-2" class="bg-white rounded-xl border border-stone-200 shadow-sm p-7 space-y-6">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <h2 class="font-serif text-2xl font-semibold text-slate-900">
+              2. Split OS adapters from Vault persistence and retire the drifting fake
+            </h2>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
+                Strong
+              </span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-slate-700 border border-stone-200">
+                ports &amp; adapters + local-substitutable
+              </span>
+            </div>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 rounded-lg px-4 py-2.5 border border-stone-200/80 flex flex-wrap gap-x-4 gap-y-1">
+            <span>src/lib/platform/adapter.ts</span>
+            <span>src/lib/platform/tauriAdapter.ts</span>
+            <span>src/lib/platform/inMemoryAdapter.ts</span>
+            <span>src/lib/domain/types.ts</span>
+            <span>src-tauri/src/commands.rs</span>
+            <span>src-tauri/src/lib.rs</span>
+          </div>
+
+          <!-- Before / After: Cross-section bands -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <!-- Before -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-stone-50/70 p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-3">Before — 44-method seam &amp; 1,089-line fake</p>
+              <div class="space-y-2 my-auto">
+                <div class="h-10 border-l-4 border-slate-600 bg-white rounded-r border border-stone-200 px-3 flex items-center justify-between">
+                  <span class="text-xs uppercase tracking-wider font-semibold text-slate-800">Platform Interface</span>
+                  <span class="text-[11px] font-mono text-slate-500">44 methods (36 Vault + 8 OS)</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div class="space-y-1.5">
+                    <div class="h-10 border-l-4 border-slate-500 bg-white rounded-r border border-stone-200 px-2.5 flex items-center justify-between">
+                      <span class="text-[11px] uppercase tracking-wider font-semibold text-slate-700">Tauri Adapter</span>
+                      <span class="text-[10px] font-mono text-red-700">0 tests</span>
+                    </div>
+                    <div class="h-10 border-l-4 border-slate-500 bg-white rounded-r border border-stone-200 px-2.5 flex items-center justify-between">
+                      <span class="text-[11px] uppercase tracking-wider font-semibold text-slate-700">Rust Commands</span>
+                      <span class="text-[10px] font-mono text-slate-500">36 pass-throughs</span>
+                    </div>
+                    <div class="h-10 border-l-4 border-slate-800 bg-white rounded-r border border-stone-200 px-2.5 flex items-center justify-between">
+                      <span class="text-[11px] uppercase tracking-wider font-semibold text-slate-800">SQLite Vault</span>
+                      <span class="text-[10px] font-mono text-slate-500">real rules</span>
+                    </div>
+                  </div>
+                  <div class="border-l-4 border-red-600 bg-red-50/60 rounded-r border border-red-200 p-2.5 flex flex-col justify-between">
+                    <div class="text-[11px] uppercase tracking-wider font-semibold text-red-900">In-Memory Fake</div>
+                    <div class="text-[11px] text-red-800 leading-snug">
+                      1,089 lines reimplementing SQLite rules
+                    </div>
+                    <div class="text-[10px] font-mono text-red-700">
+                      7 observed rule drifts
+                    </div>
+                  </div>
+                </div>
+                <div class="text-[11px] font-mono text-red-700 text-center pt-1">
+                  Every feature edits 7 mirrored files · IPC wire contract untested
+                </div>
+              </div>
+            </div>
+
+            <!-- After -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-stone-50/70 p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-3">After — real OS seam + local SQLite Vault</p>
+              <div class="grid grid-cols-12 gap-3 my-auto items-stretch">
+                <!-- Narrow OS seam -->
+                <div class="col-span-5 flex flex-col gap-2">
+                  <div class="rounded border-2 seam-box border-slate-500 bg-white p-2.5 text-center">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">OS Seam</div>
+                    <div class="text-[10px] font-mono text-slate-500">8 desktop ops</div>
+                  </div>
+                  <div class="rounded border border-slate-700 bg-white p-2 text-center">
+                    <div class="text-[11px] uppercase tracking-wider font-semibold text-slate-800">macOS Adapter</div>
+                    <div class="text-[10px] text-slate-500">clipboard · dialogs · open</div>
+                  </div>
+                  <div class="rounded border border-emerald-600 bg-emerald-50/60 p-2 text-center">
+                    <div class="text-[11px] uppercase tracking-wider font-semibold text-emerald-900">Test Adapter</div>
+                    <div class="text-[10px] text-emerald-800">tiny stub (2nd adapter)</div>
+                  </div>
+                </div>
+
+                <!-- Deep Vault seam -->
+                <div class="col-span-7 flex flex-col gap-2">
+                  <div class="rounded border-2 seam-box border-slate-500 bg-white p-2.5 text-center">
+                    <div class="text-xs uppercase tracking-wider font-semibold text-slate-800">Coarse Vault Seam</div>
+                    <div class="text-[10px] font-mono text-emerald-700">~13 domain ops (down from 36)</div>
+                  </div>
+                  <div class="deep text-white rounded-lg border-2 border-slate-900 p-3.5 flex-1 flex flex-col justify-between">
+                    <div>
+                      <div class="text-xs uppercase tracking-wider font-semibold text-emerald-300">Real SQLite Vault</div>
+                      <div class="text-[11px] text-slate-300 mt-1">
+                        Single source of domain invariants
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-1.5 mt-3 text-[10px] font-mono">
+                      <div class="rounded bg-slate-800 px-2 py-1 text-center text-slate-200">Prod: Tauri IPC</div>
+                      <div class="rounded bg-emerald-900/80 border border-emerald-500/40 px-2 py-1 text-center text-emerald-200">Test: temp SQLite</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="text-[11px] font-mono text-emerald-800 text-center pt-2">
+                Two real OS adapters · tests exercise real Rust + SQLite
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2 border-t border-stone-100 text-sm">
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-slate-700 leading-relaxed">
+                A shallow 44-method seam forces 7-file edits per feature while frontend tests run against a 1,089-line fake that already drifts from SQLite Vault rules in seven places.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Separate the 8 macOS desktop operations behind a small adapter seam, collapse the 36 granular Vault operations into coarse domain commands, and back tests with a local temp SQLite Vault.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Wins</h3>
+              <ul class="space-y-1 text-slate-700 list-disc list-inside">
+                <li>Two adapters justify the OS seam</li>
+                <li>Tests cross the real Vault interface</li>
+                <li>Retire 1,089 lines of drifting fake</li>
+                <li>Leverage: fewer commands, richer returns</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 3 -->
+        <article id="candidate-3" class="bg-white rounded-xl border border-stone-200 shadow-sm p-7 space-y-6">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <h2 class="font-serif text-2xl font-semibold text-slate-900">
+              3. Consolidate Vault internals around atomic Trip snapshots
+            </h2>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
+                Strong
+              </span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-slate-700 border border-stone-200">
+                in-process
+              </span>
+            </div>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 rounded-lg px-4 py-2.5 border border-stone-200/80 flex flex-wrap gap-x-4 gap-y-1">
+            <span>src-tauri/src/vault.rs</span>
+            <span>src-tauri/src/itinerary.rs</span>
+          </div>
+
+          <!-- Before / After: Mass diagram -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <!-- Before -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-stone-50/70 p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-3">Before — wide interface, flat duplicated internals</p>
+              <div class="flex-1 flex flex-col justify-center gap-2">
+                <!-- Wide interface bar -->
+                <div class="rounded-t-lg border-2 border-red-500 bg-red-50/70 px-3 py-3 text-center">
+                  <div class="text-xs uppercase tracking-wider font-semibold text-red-900">Wide Public Interface (36 methods)</div>
+                  <div class="text-[11px] font-mono text-red-700 mt-1">
+                    12 Card · 7 Group · 10 Schedule · 5 Trip · 2 Vault
+                  </div>
+                </div>
+                <!-- Shallow/repetitive implementation -->
+                <div class="rounded-b-lg border border-slate-600 bg-white p-3 space-y-2">
+                  <div class="text-xs uppercase tracking-wider font-semibold text-slate-700">Flat 4,338-line vault.rs</div>
+                  <div class="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+                    <div class="rounded bg-stone-100 px-2 py-1 text-slate-700">33 manual DB locks</div>
+                    <div class="rounded bg-red-50 border border-red-200 px-2 py-1 text-red-700">N+1 Schedule (~52 SQL)</div>
+                    <div class="rounded bg-stone-100 px-2 py-1 text-slate-700">90-line move clone</div>
+                    <div class="rounded bg-red-50 border border-red-200 px-2 py-1 text-red-700">Asset rm before commit</div>
+                  </div>
+                  <div class="rounded border border-dashed border-red-400 bg-red-50/40 px-2.5 py-1.5 flex items-center justify-between text-[10px] font-mono text-red-800">
+                    <span>Itinerary module</span>
+                    <span>4 locks · diverged fallback title</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- After -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-stone-50/70 p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-3">After — short interface atop deep internals</p>
+              <div class="flex-1 flex flex-col justify-center items-center">
+                <!-- Short narrow interface -->
+                <div class="w-3/4 rounded-t-lg border-2 border-emerald-600 bg-emerald-50 px-3 py-2 text-center">
+                  <div class="text-xs uppercase tracking-wider font-semibold text-emerald-900">Narrow Interface (~13 ops)</div>
+                  <div class="text-[10px] font-mono text-emerald-800">Atomic Trip snapshot · unified mutations</div>
+                </div>
+                <!-- Tall deep implementation -->
+                <div class="w-full deep text-white rounded-lg border-2 border-slate-900 p-4 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs uppercase tracking-wider font-semibold text-emerald-300">Vault Implementation</span>
+                    <span class="text-[10px] font-mono text-slate-400">private submodules</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-1.5 text-[10px] font-mono text-slate-300">
+                    <div class="rounded bg-slate-800/90 px-2 py-1.5">db · single tx helper</div>
+                    <div class="rounded bg-slate-800/90 px-2 py-1.5">assets · post-commit rm</div>
+                    <div class="rounded bg-slate-800/90 px-2 py-1.5">canvas · shared reparent</div>
+                    <div class="rounded bg-slate-800/90 px-2 py-1.5">schedule · flat 4-query read</div>
+                  </div>
+                  <div class="rounded bg-slate-800/70 border border-slate-700 px-2.5 py-1.5 text-[10px] font-mono text-emerald-300 flex items-center justify-between">
+                    <span>Itinerary reads 1 Trip snapshot</span>
+                    <span>shared Card title rule</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2 border-t border-stone-100 text-sm">
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Vault internals scatter 33 lock blocks, N+1 Schedule reads, duplicated Card/Group reparenting, pre-commit asset deletion, and a diverged untitled-Card fallback in Itinerary rendering.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Organize the Vault module into private submodules behind one narrow facade that serves atomic single-transaction Trip snapshots, shares reparenting and title rules, and defers asset removal until after commit.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Wins</h3>
+              <ul class="space-y-1 text-slate-700 list-disc list-inside">
+                <li>Locality: one Card title fallback</li>
+                <li>Post-commit asset cleanup prevents loss</li>
+                <li>Schedule read drops ~52 queries to 4</li>
+                <li>Depth: narrow interface, rich snapshot</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 4 -->
+        <article id="candidate-4" class="bg-white rounded-xl border border-stone-200 shadow-sm p-7 space-y-6">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <h2 class="font-serif text-2xl font-semibold text-slate-900">
+              4. Isolate Canvas camera and pointer gestures in one deep module
+            </h2>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
+                Strong
+              </span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-slate-700 border border-stone-200">
+                in-process
+              </span>
+            </div>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 rounded-lg px-4 py-2.5 border border-stone-200/80 flex flex-wrap gap-x-4 gap-y-1">
+            <span>src/lib/components/Canvas.svelte</span>
+            <span>src/lib/canvas/groups.ts</span>
+            <span>src/lib/canvas/clipboard.ts</span>
+          </div>
+
+          <!-- Before / After: Call-graph collapse + Mermaid stateDiagram-v2 -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <!-- Before: tangled nested boxes -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-stone-50/70 p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-3">Before — 1,337-line Canvas mixing 7 concerns</p>
+              <div class="rounded-lg border border-slate-700 bg-white p-3 space-y-2 my-auto">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs uppercase tracking-wider font-semibold text-slate-800">Canvas.svelte</span>
+                  <span class="text-[10px] font-mono text-red-700">3.5× ADR-0002 budget</span>
+                </div>
+                <div class="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+                  <div class="rounded border border-red-300 bg-red-50/70 p-2 text-red-900">
+                    4 overlapping pointer states
+                  </div>
+                  <div class="rounded border border-red-300 bg-red-50/70 p-2 text-red-900">
+                    No rollback on save error
+                  </div>
+                  <div class="rounded border border-amber-300 bg-amber-50/70 p-2 text-amber-900">
+                    Fragile camera flush order
+                  </div>
+                  <div class="rounded border border-amber-300 bg-amber-50/70 p-2 text-amber-900">
+                    Mismatched wrap bounds
+                  </div>
+                </div>
+                <div class="rounded border border-dashed border-slate-400 bg-stone-50 px-2.5 py-1.5 text-[10px] font-mono text-slate-600 flex items-center justify-between">
+                  <span>groups.ts</span>
+                  <span>pure tree math + raw DOM queries</span>
+                </div>
+                <div class="text-[10px] font-mono text-slate-500 text-center">
+                  + paste/drop ingest · toolbar · lightbox · delete dialog
+                </div>
+              </div>
+            </div>
+
+            <!-- After: Mermaid state machine inside deep Canvas controller -->
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-white p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-2">After — exclusive gesture machine with rollback</p>
+              <div class="flex-1 flex items-center justify-center">
+                <pre class="mermaid" data-processed="true"><svg id="mermaid-1795942254193" width="100%" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" class="statediagram" style="max-width: 441.03125px;" viewBox="0 0 441.03125 420" role="graphics-document document" aria-roledescription="stateDiagram"><style>#mermaid-1795942254193{font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;fill:#000000;}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#mermaid-1795942254193 .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#mermaid-1795942254193 .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#mermaid-1795942254193 .error-icon{fill:#552222;}#mermaid-1795942254193 .error-text{fill:#552222;stroke:#552222;}#mermaid-1795942254193 .edge-thickness-normal{stroke-width:1px;}#mermaid-1795942254193 .edge-thickness-thick{stroke-width:3.5px;}#mermaid-1795942254193 .edge-pattern-solid{stroke-dasharray:0;}#mermaid-1795942254193 .edge-thickness-invisible{stroke-width:0;fill:none;}#mermaid-1795942254193 .edge-pattern-dashed{stroke-dasharray:3;}#mermaid-1795942254193 .edge-pattern-dotted{stroke-dasharray:2;}#mermaid-1795942254193 .marker{fill:#475569;stroke:#475569;}#mermaid-1795942254193 .marker.cross{stroke:#475569;}#mermaid-1795942254193 svg{font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;}#mermaid-1795942254193 p{margin:0;}#mermaid-1795942254193 defs [id$="-barbEnd"]{fill:#000;stroke:#000;}#mermaid-1795942254193 g.stateGroup text{fill:#999;stroke:none;font-size:10px;}#mermaid-1795942254193 g.stateGroup text{fill:#000000;stroke:none;font-size:10px;}#mermaid-1795942254193 g.stateGroup .state-title{font-weight:bolder;fill:#111111;}#mermaid-1795942254193 g.stateGroup rect{fill:#eee;stroke:#999;}#mermaid-1795942254193 g.stateGroup line{stroke:#475569;stroke-width:1;}#mermaid-1795942254193 .transition{stroke:#000;stroke-width:1;fill:none;}#mermaid-1795942254193 .stateGroup .composit{fill:#ffffff;border-bottom:1px;}#mermaid-1795942254193 .stateGroup .alt-composit{fill:#e0e0e0;border-bottom:1px;}#mermaid-1795942254193 .state-note{stroke:#999;fill:#666;}#mermaid-1795942254193 .state-note text{fill:#fff;stroke:none;font-size:10px;}#mermaid-1795942254193 .stateLabel .box{stroke:none;stroke-width:0;fill:#eee;opacity:0.5;}#mermaid-1795942254193 .edgeLabel .label rect{fill:#eee;opacity:0.5;}#mermaid-1795942254193 .edgeLabel{background-color:white;text-align:center;}#mermaid-1795942254193 .edgeLabel p{background-color:white;}#mermaid-1795942254193 .edgeLabel rect{opacity:0.5;background-color:white;fill:white;}#mermaid-1795942254193 .edgeLabel .label text{fill:#000000;}#mermaid-1795942254193 .label div .edgeLabel{color:#000000;}#mermaid-1795942254193 .stateLabel text{fill:#111111;font-size:10px;font-weight:bold;}#mermaid-1795942254193 .node circle.state-start{fill:#222;stroke:#222;}#mermaid-1795942254193 .node .fork-join{fill:#222;stroke:#222;}#mermaid-1795942254193 .node circle.state-end{fill:#475569;stroke:#ffffff;stroke-width:1.5;}#mermaid-1795942254193 .end-state-inner{fill:#ffffff;stroke-width:1.5;}#mermaid-1795942254193 .node rect{fill:#eee;stroke:#000;stroke-width:1px;}#mermaid-1795942254193 .node polygon{fill:#eee;stroke:#000;stroke-width:1px;}#mermaid-1795942254193 [id$="-barbEnd"]{fill:#475569;}#mermaid-1795942254193 .statediagram-cluster rect{fill:#eee;stroke:#000;stroke-width:1px;}#mermaid-1795942254193 .cluster-label,#mermaid-1795942254193 .nodeLabel{color:#111111;}#mermaid-1795942254193 .statediagram-cluster rect.outer{rx:5px;ry:5px;}#mermaid-1795942254193 .statediagram-state .divider{stroke:#000;}#mermaid-1795942254193 .statediagram-state .title-state{rx:5px;ry:5px;}#mermaid-1795942254193 .statediagram-cluster.statediagram-cluster .inner{fill:#ffffff;}#mermaid-1795942254193 .statediagram-cluster.statediagram-cluster-alt .inner{fill:#f4f4f4;}#mermaid-1795942254193 .statediagram-cluster .inner{rx:0;ry:0;}#mermaid-1795942254193 .statediagram-state rect.basic{rx:5px;ry:5px;}#mermaid-1795942254193 .statediagram-state rect.divider{stroke-dasharray:10,10;fill:#f4f4f4;}#mermaid-1795942254193 .note-edge{stroke-dasharray:5;}#mermaid-1795942254193 .statediagram-note rect{fill:#666;stroke:#999;stroke-width:1px;rx:0;ry:0;}#mermaid-1795942254193 .statediagram-note rect{fill:#666;stroke:#999;stroke-width:1px;rx:0;ry:0;}#mermaid-1795942254193 .statediagram-note text{fill:#fff;}#mermaid-1795942254193 .statediagram-note .nodeLabel{color:#fff;}#mermaid-1795942254193 .statediagram .edgeLabel{color:red;}#mermaid-1795942254193 [id$="-dependencyStart"],#mermaid-1795942254193 [id$="-dependencyEnd"]{fill:#475569;stroke:#475569;stroke-width:1;}#mermaid-1795942254193 .statediagramTitleText{text-anchor:middle;font-size:18px;fill:#000000;}#mermaid-1795942254193 [data-look="neo"].statediagram-cluster rect{fill:#eee;stroke:url(#mermaid-1795942254193-gradient);stroke-width:1;}#mermaid-1795942254193 [data-look="neo"].statediagram-cluster rect.outer{rx:5px;ry:5px;filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942254193 .node .neo-node{stroke:#999;}#mermaid-1795942254193 [data-look="neo"].node rect,#mermaid-1795942254193 [data-look="neo"].cluster rect,#mermaid-1795942254193 [data-look="neo"].node polygon{stroke:url(#mermaid-1795942254193-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942254193 [data-look="neo"].swimlane.cluster rect{filter:none;}#mermaid-1795942254193 [data-look="neo"].node path{stroke:url(#mermaid-1795942254193-gradient);stroke-width:1px;}#mermaid-1795942254193 [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942254193 [data-look="neo"].node .neo-line path{stroke:#999;filter:none;}#mermaid-1795942254193 [data-look="neo"].node circle{stroke:url(#mermaid-1795942254193-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942254193 [data-look="neo"].node circle .state-start{fill:#000000;}#mermaid-1795942254193 [data-look="neo"].icon-shape .icon{fill:url(#mermaid-1795942254193-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942254193 [data-look="neo"].icon-shape .icon-neo path{stroke:url(#mermaid-1795942254193-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942254193 :root{--mermaid-font-family:"trebuchet ms",verdana,arial,sans-serif;}</style><g><defs><marker id="mermaid-1795942254193_stateDiagram-barbEnd" refX="19" refY="7" markerWidth="20" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M 19,7 L9,13 L14,7 L9,1 Z"></path></marker></defs><g class="root"><g class="clusters"></g><g class="edgePaths"><path d="M255.994,22L255.994,26.167C255.994,30.333,255.994,38.667,255.994,47C255.994,55.333,255.994,63.667,255.994,67.833L255.994,72" id="mermaid-1795942254193-edge0" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge0" data-points="W3sieCI6MjU1Ljk5NDE0MDYyNSwieSI6MjJ9LHsieCI6MjU1Ljk5NDE0MDYyNSwieSI6NDd9LHsieCI6MjU1Ljk5NDE0MDYyNSwieSI6NzJ9XQ==" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M237.756,93.443L205.905,101.203C174.055,108.962,110.354,124.481,78.503,137.907C46.652,151.333,46.652,162.667,46.652,168.333L46.652,174" id="mermaid-1795942254193-edge1" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge1" data-points="W3sieCI6MjM3Ljc1NTg1OTM3NSwieSI6OTMuNDQzMjIzMjcyMzQ3M30seyJ4Ijo0Ni42NTIzNDM3NSwieSI6MTQwfSx7IngiOjQ2LjY1MjM0Mzc1LCJ5IjoxNzR9XQ==" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M237.756,97.707L222.991,104.756C208.225,111.805,178.695,125.902,163.929,138.618C149.164,151.333,149.164,162.667,149.164,168.333L149.164,174" id="mermaid-1795942254193-edge2" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge2" data-points="W3sieCI6MjM3Ljc1NTg1OTM3NSwieSI6OTcuNzA2ODM5NDk3NTk1ODV9LHsieCI6MTQ5LjE2NDA2MjUsInkiOjE0MH0seyJ4IjoxNDkuMTY0MDYyNSwieSI6MTc0fV0=" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M257.204,106L257.608,111.667C258.011,117.333,258.818,128.667,259.222,140C259.625,151.333,259.625,162.667,259.625,168.333L259.625,174" id="mermaid-1795942254193-edge3" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge3" data-points="W3sieCI6MjU3LjIwNDQyNzA4MzMzMzMsInkiOjEwNn0seyJ4IjoyNTkuNjI1LCJ5IjoxNDB9LHsieCI6MjU5LjYyNSwieSI6MTc0fV0=" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M46.652,208L46.652,213.667C46.652,219.333,46.652,230.667,67.952,243.22C89.251,255.773,131.85,269.546,153.15,276.432L174.449,283.318" id="mermaid-1795942254193-edge4" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge4" data-points="W3sieCI6NDYuNjUyMzQzNzUsInkiOjIwOH0seyJ4Ijo0Ni42NTIzNDM3NSwieSI6MjQyfSx7IngiOjE3NC40NDkyMTg3NSwieSI6MjgzLjMxODMxMDEzODE4MDR9XQ==" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M149.164,208L149.164,213.667C149.164,219.333,149.164,230.667,155.301,242C161.438,253.333,173.711,264.667,179.848,270.333L185.984,276" id="mermaid-1795942254193-edge5" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge5" data-points="W3sieCI6MTQ5LjE2NDA2MjUsInkiOjIwOH0seyJ4IjoxNDkuMTY0MDYyNSwieSI6MjQyfSx7IngiOjE4NS45ODQzNzUsInkiOjI3Nn1d" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M259.625,208L259.625,213.667C259.625,219.333,259.625,230.667,253.488,242C247.352,253.333,235.078,264.667,228.941,270.333L222.805,276" id="mermaid-1795942254193-edge6" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge6" data-points="W3sieCI6MjU5LjYyNSwieSI6MjA4fSx7IngiOjI1OS42MjUsInkiOjI0Mn0seyJ4IjoyMjIuODA0Njg3NSwieSI6Mjc2fV0=" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M234.34,281.54L251.561,274.95C268.781,268.36,303.223,255.18,320.443,240.09C337.664,225,337.664,208,337.664,191C337.664,174,337.664,157,327.092,141.898C316.52,126.796,295.376,113.593,284.804,106.991L274.232,100.389" id="mermaid-1795942254193-edge7" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge7" data-points="W3sieCI6MjM0LjMzOTg0Mzc1LCJ5IjoyODEuNTQwNDM0Mzg3NTQ4N30seyJ4IjozMzcuNjY0MDYyNSwieSI6MjQyfSx7IngiOjMzNy42NjQwNjI1LCJ5IjoxOTF9LHsieCI6MzM3LjY2NDA2MjUsInkiOjE0MH0seyJ4IjoyNzQuMjMyNDIxODc1LCJ5IjoxMDAuMzg5MTY2NTY3MDIxNH1d" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M204.395,310L204.395,315.667C204.395,321.333,204.395,332.667,211.935,344C219.475,355.333,234.555,366.667,242.095,372.333L249.635,378" id="mermaid-1795942254193-edge8" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge8" data-points="W3sieCI6MjA0LjM5NDUzMTI1LCJ5IjozMTB9LHsieCI6MjA0LjM5NDUzMTI1LCJ5IjozNDR9LHsieCI6MjQ5LjYzNTQxNjY2NjY2NjY2LCJ5IjozNzh9XQ==" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path><path d="M304.279,381.732L319.457,375.443C334.635,369.155,364.992,356.577,380.17,341.789C395.348,327,395.348,310,395.348,293C395.348,276,395.348,259,395.348,242C395.348,225,395.348,208,395.348,191C395.348,174,395.348,157,375.162,141.112C354.976,125.225,314.604,110.45,294.418,103.062L274.232,95.675" id="mermaid-1795942254193-edge9" class=" edge-thickness-normal edge-pattern-solid transition" style="fill:none;;;fill:none" data-edge="true" data-et="edge" data-id="edge9" data-points="W3sieCI6MzA0LjI3OTI5Njg3NSwieSI6MzgxLjczMTg5MTUzMTY2MzA1fSx7IngiOjM5NS4zNDc2NTYyNSwieSI6MzQ0fSx7IngiOjM5NS4zNDc2NTYyNSwieSI6MjkzfSx7IngiOjM5NS4zNDc2NTYyNSwieSI6MjQyfSx7IngiOjM5NS4zNDc2NTYyNSwieSI6MTkxfSx7IngiOjM5NS4zNDc2NTYyNSwieSI6MTQwfSx7IngiOjI3NC4yMzI0MjE4NzUsInkiOjk1LjY3NDc2NzY5MTIwOH1d" data-look="classic" marker-end="url(#mermaid-1795942254193_stateDiagram-barbEnd)"></path></g><g class="edgeLabels"><g class="edgeLabel"><g class="label" data-id="edge0" transform="translate(0, 0)"><foreignobject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(46.65234375, 140)"><g class="label" data-id="edge1" transform="translate(-38.65234375, -9)"><foreignobject width="77.3046875" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>space / wheel</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(149.1640625, 140)"><g class="label" data-id="edge2" transform="translate(-38.3203125, -9)"><foreignobject width="76.640625" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>card or group</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(259.625, 140)"><g class="label" data-id="edge3" transform="translate(-18.97265625, -9)"><foreignobject width="37.9453125" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>handle</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(46.65234375, 242)"><g class="label" data-id="edge4" transform="translate(-28.890625, -9)"><foreignobject width="57.78125" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>pointer up</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(149.1640625, 242)"><g class="label" data-id="edge5" transform="translate(-28.890625, -9)"><foreignobject width="57.78125" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>pointer up</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(259.625, 242)"><g class="label" data-id="edge6" transform="translate(-28.890625, -9)"><foreignobject width="57.78125" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>pointer up</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(337.6640625, 191)"><g class="label" data-id="edge7" transform="translate(-16.58203125, -9)"><foreignobject width="33.1640625" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>saved</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(204.39453125, 344)"><g class="label" data-id="edge8" transform="translate(-29.74609375, -9)"><foreignobject width="59.4921875" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>Vault error</p></span></div></foreignobject></g></g><g class="edgeLabel" transform="translate(395.34765625, 242)"><g class="label" data-id="edge9" transform="translate(-37.68359375, -9)"><foreignobject width="75.3671875" height="18"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel "><p>restore origin</p></span></div></foreignobject></g></g></g><g class="nodes"><g class="node default" id="mermaid-1795942254193-state-root_start-0" data-look="classic" transform="translate(255.994140625, 15)"><circle class="state-start" r="7" width="14" height="14"></circle></g><g class="node  statediagram-state " id="mermaid-1795942254193-state-Idle-9" data-look="classic" transform="translate(255.994140625, 89)"><rect class="basic label-container" style="" rx="5" ry="5" x="-18.23828125" y="-17" width="36.4765625" height="34"></rect><g class="label" style="" transform="translate(-10.23828125, -9)"><rect></rect><foreignobject width="20.4765625" height="18"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel markdown-node-label"><p>Idle</p></span></div></foreignobject></g></g><g class="node  statediagram-state " id="mermaid-1795942254193-state-Pan-4" data-look="classic" transform="translate(46.65234375, 191)"><rect class="basic label-container" style="" rx="5" ry="5" x="-18.5078125" y="-17" width="37.015625" height="34"></rect><g class="label" style="" transform="translate(-10.5078125, -9)"><rect></rect><foreignobject width="21.015625" height="18"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel markdown-node-label"><p>Pan</p></span></div></foreignobject></g></g><g class="node  statediagram-state " id="mermaid-1795942254193-state-DragItem-5" data-look="classic" transform="translate(149.1640625, 191)"><rect class="basic label-container" style="" rx="5" ry="5" x="-34.00390625" y="-17" width="68.0078125" height="34"></rect><g class="label" style="" transform="translate(-26.00390625, -9)"><rect></rect><foreignobject width="52.0078125" height="18"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel markdown-node-label"><p>DragItem</p></span></div></foreignobject></g></g><g class="node  statediagram-state " id="mermaid-1795942254193-state-Resize-6" data-look="classic" transform="translate(259.625, 191)"><rect class="basic label-container" style="" rx="5" ry="5" x="-26.45703125" y="-17" width="52.9140625" height="34"></rect><g class="label" style="" transform="translate(-18.45703125, -9)"><rect></rect><foreignobject width="36.9140625" height="18"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel markdown-node-label"><p>Resize</p></span></div></foreignobject></g></g><g class="node  statediagram-state " id="mermaid-1795942254193-state-Commit-8" data-look="classic" transform="translate(204.39453125, 293)"><rect class="basic label-container" style="" rx="5" ry="5" x="-29.9453125" y="-17" width="59.890625" height="34"></rect><g class="label" style="" transform="translate(-21.9453125, -9)"><rect></rect><foreignobject width="43.890625" height="18"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel markdown-node-label"><p>Commit</p></span></div></foreignobject></g></g><g class="node  statediagram-state " id="mermaid-1795942254193-state-Rollback-9" data-look="classic" transform="translate(272.255859375, 395)"><rect class="basic label-container" style="" rx="5" ry="5" x="-32.0234375" y="-17" width="64.046875" height="34"></rect><g class="label" style="" transform="translate(-24.0234375, -9)"><rect></rect><foreignobject width="48.046875" height="18"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel markdown-node-label"><p>Rollback</p></span></div></foreignobject></g></g></g></g></g><defs><filter id="mermaid-1795942254193-drop-shadow" height="130%" width="130%"><fedropshadow dx="4" dy="4" stdDeviation="0" flood-opacity="0.06" flood-color="#000000"></fedropshadow></filter></defs><defs><filter id="mermaid-1795942254193-drop-shadow-small" height="150%" width="150%"><fedropshadow dx="2" dy="2" stdDeviation="0" flood-opacity="0.06" flood-color="#000000"></fedropshadow></filter></defs><lineargradient id="mermaid-1795942254193-gradient" gradientUnits="objectBoundingBox" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="hsl(0, 0%, 83.3333333333%)" stop-opacity="1"></stop><stop offset="100%" stop-color="hsl(0, 0%, 88.9215686275%)" stop-opacity="1"></stop></lineargradient></svg></pre>
+              </div>
+              <div class="text-[10px] font-mono text-emerald-800 text-center pt-1">
+                Deep Canvas interaction module · declarative view ~250 lines
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2 border-t border-stone-100 text-sm">
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Canvas has swelled to 1,337 lines with four concurrent pointer flags, no error rollback on failed drags or resizes, fragile camera flush timing, and raw DOM queries inside helper functions.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Extract camera math, snapshot-safe debounced saves, shared size bounds, and a mutually exclusive gesture state machine with error rollback into one deep Canvas interaction module.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Wins</h3>
+              <ul class="space-y-1 text-slate-700 list-disc list-inside">
+                <li>Impossible gesture states become unrepresentable</li>
+                <li>Failed saves roll back cleanly</li>
+                <li>Test gestures without mounting App</li>
+                <li>Restores ADR-0002 engine footprint</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <!-- Candidate 5 -->
+        <article id="candidate-5" class="bg-white rounded-xl border border-stone-200 shadow-sm p-7 space-y-6">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <h2 class="font-serif text-2xl font-semibold text-slate-900">
+              5. Unify Card-to-Schedule drag and isolate Itinerary generation
+            </h2>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200">
+                Worth exploring
+              </span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono bg-stone-100 text-slate-700 border border-stone-200">
+                in-process
+              </span>
+            </div>
+          </div>
+
+          <div class="font-mono text-sm text-slate-600 bg-stone-50 rounded-lg px-4 py-2.5 border border-stone-200/80 flex flex-wrap gap-x-4 gap-y-1">
+            <span>src/App.svelte</span>
+            <span>src/lib/components/SchedulePanel.svelte</span>
+            <span>src-tauri/src/commands.rs</span>
+            <span>src-tauri/src/itinerary.rs</span>
+          </div>
+
+          <!-- Before / After: Mermaid Sequence Diagrams -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-white p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-2">Before — dual racing hit-test paths</p>
+              <div class="flex-1 flex items-center justify-center">
+                <pre class="mermaid" data-processed="true"><svg id="mermaid-1795942255314" width="100%" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" style="max-width: 845px;" viewBox="-50 -10 845 520" role="graphics-document document" aria-roledescription="sequence"><g><rect x="595" y="434" fill="#eaeaea" stroke="#666" width="150" height="65" name="S" rx="3" ry="3" class="actor actor-bottom"></rect><text x="670" y="466.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="670" dy="0">Schedule</tspan></text></g><g><rect x="315" y="434" fill="#eaeaea" stroke="#666" width="150" height="65" name="A" rx="3" ry="3" class="actor actor-bottom"></rect><text x="390" y="466.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="390" dy="0">App Shell</tspan></text></g><g><rect x="0" y="434" fill="#eaeaea" stroke="#666" width="150" height="65" name="C" rx="3" ry="3" class="actor actor-bottom"></rect><text x="75" y="466.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="75" dy="0">Card</tspan></text></g><g><line id="actor2" x1="670" y1="65" x2="670" y2="434" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="S" data-et="life-line" data-id="S"></line><g id="root-2" data-et="participant" data-type="participant" data-id="S"><rect x="595" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="S" rx="3" ry="3" class="actor actor-top"></rect><text x="670" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="670" dy="0">Schedule</tspan></text></g></g><g><line id="actor1" x1="390" y1="65" x2="390" y2="434" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="A" data-et="life-line" data-id="A"></line><g id="root-1" data-et="participant" data-type="participant" data-id="A"><rect x="315" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="A" rx="3" ry="3" class="actor actor-top"></rect><text x="390" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="390" dy="0">App Shell</tspan></text></g></g><g><line id="actor0" x1="75" y1="65" x2="75" y2="434" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="C" data-et="life-line" data-id="C"></line><g id="root-0" data-et="participant" data-type="participant" data-id="C"><rect x="0" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="C" rx="3" ry="3" class="actor actor-top"></rect><text x="75" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="75" dy="0">Card</tspan></text></g></g><style>#mermaid-1795942255314{font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;fill:#000000;}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#mermaid-1795942255314 .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#mermaid-1795942255314 .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#mermaid-1795942255314 .error-icon{fill:#552222;}#mermaid-1795942255314 .error-text{fill:#552222;stroke:#552222;}#mermaid-1795942255314 .edge-thickness-normal{stroke-width:1px;}#mermaid-1795942255314 .edge-thickness-thick{stroke-width:3.5px;}#mermaid-1795942255314 .edge-pattern-solid{stroke-dasharray:0;}#mermaid-1795942255314 .edge-thickness-invisible{stroke-width:0;fill:none;}#mermaid-1795942255314 .edge-pattern-dashed{stroke-dasharray:3;}#mermaid-1795942255314 .edge-pattern-dotted{stroke-dasharray:2;}#mermaid-1795942255314 .marker{fill:#475569;stroke:#475569;}#mermaid-1795942255314 .marker.cross{stroke:#475569;}#mermaid-1795942255314 svg{font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;}#mermaid-1795942255314 p{margin:0;}#mermaid-1795942255314 .actor{stroke:hsl(0, 0%, 83%);fill:#eee;stroke-width:1;}#mermaid-1795942255314 rect.actor.outer-path[data-look="neo"]{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255314 rect.note[data-look="neo"]{stroke:#999;fill:#666;filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255314 text.actor&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255314 .actor-line{stroke:hsl(0, 0%, 83%);}#mermaid-1795942255314 .innerArc{stroke-width:1.5;stroke-dasharray:none;}#mermaid-1795942255314 .messageLine0{stroke-width:1.5;stroke-dasharray:none;stroke:#333;}#mermaid-1795942255314 .messageLine1{stroke-width:1.5;stroke-dasharray:2,2;stroke:#333;}#mermaid-1795942255314 [id$="-arrowhead"] path{fill:#333;stroke:#333;}#mermaid-1795942255314 .sequenceNumber{fill:white;}#mermaid-1795942255314 [id$="-sequencenumber"]{fill:#333;}#mermaid-1795942255314 [id$="-crosshead"] path{fill:#333;stroke:#333;}#mermaid-1795942255314 .messageText{fill:#333;stroke:none;}#mermaid-1795942255314 .labelBox{stroke:hsl(0, 0%, 83%);fill:#eee;filter:none;}#mermaid-1795942255314 .labelText,#mermaid-1795942255314 .labelText&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255314 .loopText,#mermaid-1795942255314 .loopText&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255314 .sectionTitle,#mermaid-1795942255314 .sectionTitle&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255314 .loopLine{stroke-width:2px;stroke-dasharray:2,2;stroke:hsl(0, 0%, 83%);fill:hsl(0, 0%, 83%);}#mermaid-1795942255314 .note{stroke:#999;fill:#666;}#mermaid-1795942255314 .noteText,#mermaid-1795942255314 .noteText&gt;tspan{fill:#fff;stroke:none;font-weight:normal;}#mermaid-1795942255314 .activation0{fill:#f4f4f4;stroke:#666;}#mermaid-1795942255314 .activation1{fill:#f4f4f4;stroke:#666;}#mermaid-1795942255314 .activation2{fill:#f4f4f4;stroke:#666;}#mermaid-1795942255314 .actorPopupMenu{position:absolute;}#mermaid-1795942255314 .actorPopupMenuPanel{position:absolute;fill:#eee;box-shadow:0px 8px 16px 0px rgba(0,0,0,0.2);filter:drop-shadow(3px 5px 2px rgb(0 0 0 / 0.4));}#mermaid-1795942255314 .actor-man circle,#mermaid-1795942255314 line{fill:#eee;stroke-width:2px;}#mermaid-1795942255314 g rect.rect{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));stroke:#999;}#mermaid-1795942255314 .node .neo-node{stroke:#999;}#mermaid-1795942255314 [data-look="neo"].node rect,#mermaid-1795942255314 [data-look="neo"].cluster rect,#mermaid-1795942255314 [data-look="neo"].node polygon{stroke:url(#mermaid-1795942255314-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255314 [data-look="neo"].swimlane.cluster rect{filter:none;}#mermaid-1795942255314 [data-look="neo"].node path{stroke:url(#mermaid-1795942255314-gradient);stroke-width:1px;}#mermaid-1795942255314 [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255314 [data-look="neo"].node .neo-line path{stroke:#999;filter:none;}#mermaid-1795942255314 [data-look="neo"].node circle{stroke:url(#mermaid-1795942255314-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255314 [data-look="neo"].node circle .state-start{fill:#000000;}#mermaid-1795942255314 [data-look="neo"].icon-shape .icon{fill:url(#mermaid-1795942255314-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255314 [data-look="neo"].icon-shape .icon-neo path{stroke:url(#mermaid-1795942255314-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255314 :root{--mermaid-font-family:"trebuchet ms",verdana,arial,sans-serif;}</style><g></g><defs><symbol id="mermaid-1795942255314-computer" width="24" height="24"><path transform="scale(.5)" d="M2 2v13h20v-13h-20zm18 11h-16v-9h16v9zm-10.228 6l.466-1h3.524l.467 1h-4.457zm14.228 3h-24l2-6h2.104l-1.33 4h18.45l-1.297-4h2.073l2 6zm-5-10h-14v-7h14v7z"></path></symbol></defs><defs><symbol id="mermaid-1795942255314-database" fill-rule="evenodd" clip-rule="evenodd"><path transform="scale(.5)" d="M12.258.001l.256.004.255.005.253.008.251.01.249.012.247.015.246.016.242.019.241.02.239.023.236.024.233.027.231.028.229.031.225.032.223.034.22.036.217.038.214.04.211.041.208.043.205.045.201.046.198.048.194.05.191.051.187.053.183.054.18.056.175.057.172.059.168.06.163.061.16.063.155.064.15.066.074.033.073.033.071.034.07.034.069.035.068.035.067.035.066.035.064.036.064.036.062.036.06.036.06.037.058.037.058.037.055.038.055.038.053.038.052.038.051.039.05.039.048.039.047.039.045.04.044.04.043.04.041.04.04.041.039.041.037.041.036.041.034.041.033.042.032.042.03.042.029.042.027.042.026.043.024.043.023.043.021.043.02.043.018.044.017.043.015.044.013.044.012.044.011.045.009.044.007.045.006.045.004.045.002.045.001.045v17l-.001.045-.002.045-.004.045-.006.045-.007.045-.009.044-.011.045-.012.044-.013.044-.015.044-.017.043-.018.044-.02.043-.021.043-.023.043-.024.043-.026.043-.027.042-.029.042-.03.042-.032.042-.033.042-.034.041-.036.041-.037.041-.039.041-.04.041-.041.04-.043.04-.044.04-.045.04-.047.039-.048.039-.05.039-.051.039-.052.038-.053.038-.055.038-.055.038-.058.037-.058.037-.06.037-.06.036-.062.036-.064.036-.064.036-.066.035-.067.035-.068.035-.069.035-.07.034-.071.034-.073.033-.074.033-.15.066-.155.064-.16.063-.163.061-.168.06-.172.059-.175.057-.18.056-.183.054-.187.053-.191.051-.194.05-.198.048-.201.046-.205.045-.208.043-.211.041-.214.04-.217.038-.22.036-.223.034-.225.032-.229.031-.231.028-.233.027-.236.024-.239.023-.241.02-.242.019-.246.016-.247.015-.249.012-.251.01-.253.008-.255.005-.256.004-.258.001-.258-.001-.256-.004-.255-.005-.253-.008-.251-.01-.249-.012-.247-.015-.245-.016-.243-.019-.241-.02-.238-.023-.236-.024-.234-.027-.231-.028-.228-.031-.226-.032-.223-.034-.22-.036-.217-.038-.214-.04-.211-.041-.208-.043-.204-.045-.201-.046-.198-.048-.195-.05-.19-.051-.187-.053-.184-.054-.179-.056-.176-.057-.172-.059-.167-.06-.164-.061-.159-.063-.155-.064-.151-.066-.074-.033-.072-.033-.072-.034-.07-.034-.069-.035-.068-.035-.067-.035-.066-.035-.064-.036-.063-.036-.062-.036-.061-.036-.06-.037-.058-.037-.057-.037-.056-.038-.055-.038-.053-.038-.052-.038-.051-.039-.049-.039-.049-.039-.046-.039-.046-.04-.044-.04-.043-.04-.041-.04-.04-.041-.039-.041-.037-.041-.036-.041-.034-.041-.033-.042-.032-.042-.03-.042-.029-.042-.027-.042-.026-.043-.024-.043-.023-.043-.021-.043-.02-.043-.018-.044-.017-.043-.015-.044-.013-.044-.012-.044-.011-.045-.009-.044-.007-.045-.006-.045-.004-.045-.002-.045-.001-.045v-17l.001-.045.002-.045.004-.045.006-.045.007-.045.009-.044.011-.045.012-.044.013-.044.015-.044.017-.043.018-.044.02-.043.021-.043.023-.043.024-.043.026-.043.027-.042.029-.042.03-.042.032-.042.033-.042.034-.041.036-.041.037-.041.039-.041.04-.041.041-.04.043-.04.044-.04.046-.04.046-.039.049-.039.049-.039.051-.039.052-.038.053-.038.055-.038.056-.038.057-.037.058-.037.06-.037.061-.036.062-.036.063-.036.064-.036.066-.035.067-.035.068-.035.069-.035.07-.034.072-.034.072-.033.074-.033.151-.066.155-.064.159-.063.164-.061.167-.06.172-.059.176-.057.179-.056.184-.054.187-.053.19-.051.195-.05.198-.048.201-.046.204-.045.208-.043.211-.041.214-.04.217-.038.22-.036.223-.034.226-.032.228-.031.231-.028.234-.027.236-.024.238-.023.241-.02.243-.019.245-.016.247-.015.249-.012.251-.01.253-.008.255-.005.256-.004.258-.001.258.001zm-9.258 20.499v.01l.001.021.003.021.004.022.005.021.006.022.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.023.018.024.019.024.021.024.022.025.023.024.024.025.052.049.056.05.061.051.066.051.07.051.075.051.079.052.084.052.088.052.092.052.097.052.102.051.105.052.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.048.144.049.147.047.152.047.155.047.16.045.163.045.167.043.171.043.176.041.178.041.183.039.187.039.19.037.194.035.197.035.202.033.204.031.209.03.212.029.216.027.219.025.222.024.226.021.23.02.233.018.236.016.24.015.243.012.246.01.249.008.253.005.256.004.259.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.021.224-.024.22-.026.216-.027.212-.028.21-.031.205-.031.202-.034.198-.034.194-.036.191-.037.187-.039.183-.04.179-.04.175-.042.172-.043.168-.044.163-.045.16-.046.155-.046.152-.047.148-.048.143-.049.139-.049.136-.05.131-.05.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.053.083-.051.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.05.023-.024.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.023.01-.022.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.127l-.077.055-.08.053-.083.054-.085.053-.087.052-.09.052-.093.051-.095.05-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.045-.118.044-.12.043-.122.042-.124.042-.126.041-.128.04-.13.04-.132.038-.134.038-.135.037-.138.037-.139.035-.142.035-.143.034-.144.033-.147.032-.148.031-.15.03-.151.03-.153.029-.154.027-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.01-.179.008-.179.008-.181.006-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.006-.179-.008-.179-.008-.178-.01-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.027-.153-.029-.151-.03-.15-.03-.148-.031-.146-.032-.145-.033-.143-.034-.141-.035-.14-.035-.137-.037-.136-.037-.134-.038-.132-.038-.13-.04-.128-.04-.126-.041-.124-.042-.122-.042-.12-.044-.117-.043-.116-.045-.113-.045-.112-.046-.109-.047-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.05-.093-.052-.09-.051-.087-.052-.085-.053-.083-.054-.08-.054-.077-.054v4.127zm0-5.654v.011l.001.021.003.021.004.021.005.022.006.022.007.022.009.022.01.022.011.023.012.023.013.023.015.024.016.023.017.024.018.024.019.024.021.024.022.024.023.025.024.024.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.052.11.051.114.051.119.052.123.05.127.051.131.05.135.049.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.044.171.042.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.022.23.02.233.018.236.016.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.012.241-.015.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.048.139-.05.136-.049.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.051.051-.049.023-.025.023-.024.021-.025.02-.024.019-.024.018-.024.017-.024.015-.023.014-.023.013-.024.012-.022.01-.023.01-.023.008-.022.006-.022.006-.022.004-.021.004-.022.001-.021.001-.021v-4.139l-.077.054-.08.054-.083.054-.085.052-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.044-.118.044-.12.044-.122.042-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.035-.143.033-.144.033-.147.033-.148.031-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.009-.179.009-.179.007-.181.007-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.007-.179-.007-.179-.009-.178-.009-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.031-.146-.033-.145-.033-.143-.033-.141-.035-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.04-.126-.041-.124-.042-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.051-.093-.051-.09-.051-.087-.053-.085-.052-.083-.054-.08-.054-.077-.054v4.139zm0-5.666v.011l.001.02.003.022.004.021.005.022.006.021.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.024.018.023.019.024.021.025.022.024.023.024.024.025.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.051.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.043.171.043.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.021.23.02.233.018.236.017.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.013.241-.014.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.049.139-.049.136-.049.131-.051.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.049.023-.025.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.022.01-.023.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.153l-.077.054-.08.054-.083.053-.085.053-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.048-.105.048-.106.048-.109.046-.111.046-.114.046-.115.044-.118.044-.12.043-.122.043-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.034-.143.034-.144.033-.147.032-.148.032-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.024-.161.024-.162.023-.163.023-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.01-.178.01-.179.009-.179.007-.181.006-.182.006-.182.004-.184.003-.184.001-.185.001-.185-.001-.184-.001-.184-.003-.182-.004-.182-.006-.181-.006-.179-.007-.179-.009-.178-.01-.176-.01-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.023-.162-.023-.161-.024-.159-.024-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.032-.146-.032-.145-.033-.143-.034-.141-.034-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.041-.126-.041-.124-.041-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.048-.105-.048-.102-.048-.1-.05-.097-.049-.095-.051-.093-.051-.09-.052-.087-.052-.085-.053-.083-.053-.08-.054-.077-.054v4.153zm8.74-8.179l-.257.004-.254.005-.25.008-.247.011-.244.012-.241.014-.237.016-.233.018-.231.021-.226.022-.224.023-.22.026-.216.027-.212.028-.21.031-.205.032-.202.033-.198.034-.194.036-.191.038-.187.038-.183.04-.179.041-.175.042-.172.043-.168.043-.163.045-.16.046-.155.046-.152.048-.148.048-.143.048-.139.049-.136.05-.131.05-.126.051-.123.051-.118.051-.114.052-.11.052-.106.052-.101.052-.096.052-.092.052-.088.052-.083.052-.079.052-.074.051-.07.052-.065.051-.06.05-.056.05-.051.05-.023.025-.023.024-.021.024-.02.025-.019.024-.018.024-.017.023-.015.024-.014.023-.013.023-.012.023-.01.023-.01.022-.008.022-.006.023-.006.021-.004.022-.004.021-.001.021-.001.021.001.021.001.021.004.021.004.022.006.021.006.023.008.022.01.022.01.023.012.023.013.023.014.023.015.024.017.023.018.024.019.024.02.025.021.024.023.024.023.025.051.05.056.05.06.05.065.051.07.052.074.051.079.052.083.052.088.052.092.052.096.052.101.052.106.052.11.052.114.052.118.051.123.051.126.051.131.05.136.05.139.049.143.048.148.048.152.048.155.046.16.046.163.045.168.043.172.043.175.042.179.041.183.04.187.038.191.038.194.036.198.034.202.033.205.032.21.031.212.028.216.027.22.026.224.023.226.022.231.021.233.018.237.016.241.014.244.012.247.011.25.008.254.005.257.004.26.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.022.224-.023.22-.026.216-.027.212-.028.21-.031.205-.032.202-.033.198-.034.194-.036.191-.038.187-.038.183-.04.179-.041.175-.042.172-.043.168-.043.163-.045.16-.046.155-.046.152-.048.148-.048.143-.048.139-.049.136-.05.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.05.051-.05.023-.025.023-.024.021-.024.02-.025.019-.024.018-.024.017-.023.015-.024.014-.023.013-.023.012-.023.01-.023.01-.022.008-.022.006-.023.006-.021.004-.022.004-.021.001-.021.001-.021-.001-.021-.001-.021-.004-.021-.004-.022-.006-.021-.006-.023-.008-.022-.01-.022-.01-.023-.012-.023-.013-.023-.014-.023-.015-.024-.017-.023-.018-.024-.019-.024-.02-.025-.021-.024-.023-.024-.023-.025-.051-.05-.056-.05-.06-.05-.065-.051-.07-.052-.074-.051-.079-.052-.083-.052-.088-.052-.092-.052-.096-.052-.101-.052-.106-.052-.11-.052-.114-.052-.118-.051-.123-.051-.126-.051-.131-.05-.136-.05-.139-.049-.143-.048-.148-.048-.152-.048-.155-.046-.16-.046-.163-.045-.168-.043-.172-.043-.175-.042-.179-.041-.183-.04-.187-.038-.191-.038-.194-.036-.198-.034-.202-.033-.205-.032-.21-.031-.212-.028-.216-.027-.22-.026-.224-.023-.226-.022-.231-.021-.233-.018-.237-.016-.241-.014-.244-.012-.247-.011-.25-.008-.254-.005-.257-.004-.26-.001-.26.001z"></path></symbol></defs><defs><symbol id="mermaid-1795942255314-clock" width="24" height="24"><path transform="scale(.5)" d="M12 2c5.514 0 10 4.486 10 10s-4.486 10-10 10-10-4.486-10-10 4.486-10 10-10zm0-2c-6.627 0-12 5.373-12 12s5.373 12 12 12 12-5.373 12-12-5.373-12-12-12zm5.848 12.459c.202.038.202.333.001.372-1.907.361-6.045 1.111-6.547 1.111-.719 0-1.301-.582-1.301-1.301 0-.512.77-5.447 1.125-7.445.034-.192.312-.181.343.014l.985 6.238 5.394 1.011z"></path></symbol></defs><defs><marker id="mermaid-1795942255314-arrowhead" refX="7.9" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M -1 0 L 10 5 L 0 10 z"></path></marker></defs><defs><marker id="mermaid-1795942255314-crosshead" markerWidth="15" markerHeight="8" orient="auto" refX="4" refY="4.5"><path fill="none" stroke="#000000" stroke-width="1pt" d="M 1,2 L 6,7 M 6,2 L 1,7" style="stroke-dasharray: 0, 0;"></path></marker></defs><defs><marker id="mermaid-1795942255314-filled-head" refX="15.5" refY="7" markerWidth="20" markerHeight="28" orient="auto"><path d="M 18,7 L9,13 L14,7 L9,1 Z"></path></marker></defs><defs><marker id="mermaid-1795942255314-sequencenumber" refX="15" refY="15" markerWidth="60" markerHeight="40" orient="auto"><circle cx="15" cy="15" r="6"></circle></marker></defs><defs><marker id="mermaid-1795942255314-solidTopArrowHead" refX="7.9" refY="7.25" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 10 8 L 0 8 z"></path></marker></defs><defs><marker id="mermaid-1795942255314-solidBottomArrowHead" refX="7.9" refY="0.75" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 10 0 L 0 8 z"></path></marker></defs><defs><marker id="mermaid-1795942255314-stickTopArrowHead" refX="7.5" refY="7" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 7 7" stroke="black" stroke-width="1.5" fill="none"></path></marker></defs><defs><marker id="mermaid-1795942255314-stickBottomArrowHead" refX="7.5" refY="0" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 7 L 7 0" stroke="black" stroke-width="1.5" fill="none"></path></marker></defs><g data-et="note" data-id="i3"><rect x="256.5" y="249" fill="#EDF2AE" stroke="#666" width="267" height="39" class="note"></rect><text x="390" y="254" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="noteText" dy="1em" style="font-size: 16px; font-weight: 400;"><tspan x="390">leaving Section never clears hover</tspan></text></g><text x="231" y="80" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">start drag (via Group and Canvas)</text><line x1="76" y1="113" x2="386" y2="113" class="messageLine0" data-et="message" data-id="i0" data-from="C" data-to="A" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255314-arrowhead)" style="fill: none;"></line><text x="391" y="128" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">window elementsFromPoint</text><path d="M 391,161 C 451,151 451,191 391,181" class="messageLine0" data-et="message" data-id="i1" data-from="A" data-to="A" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255314-arrowhead)" style="fill: none;"></path><text x="532" y="206" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">pointerenter (jsdom fallback)</text><line x1="669" y1="239" x2="394" y2="239" class="messageLine0" data-et="message" data-id="i2" data-from="S" data-to="A" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255314-arrowhead)" style="fill: none;"></line><text x="532" y="303" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">pointerup creates Entry</text><line x1="669" y1="336" x2="394" y2="336" class="messageLine0" data-et="message" data-id="i4" data-from="S" data-to="A" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255314-arrowhead)" style="fill: none;"></line><text x="391" y="351" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">window pointerup races</text><path d="M 391,384 C 451,374 451,414 391,404" class="messageLine0" data-et="message" data-id="i5" data-from="A" data-to="A" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255314-arrowhead)" style="fill: none;"></path></svg></pre>
+              </div>
+              <div class="text-[10px] font-mono text-red-700 text-center pt-1">
+                Sticky Section hover bug · duplicated Itinerary filename logic
+              </div>
+            </div>
+
+            <div class="diagram-panel rounded-lg border border-stone-200 bg-white p-4 flex flex-col justify-between">
+              <p class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-2">After — one drag path + standalone Itinerary</p>
+              <div class="flex-1 flex items-center justify-center">
+                <pre class="mermaid" data-processed="true"><svg id="mermaid-1795942255863" width="100%" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" style="max-width: 832px;" viewBox="-50 -10 832 423" role="graphics-document document" aria-roledescription="sequence"><g><rect x="582" y="337" fill="#eaeaea" stroke="#666" width="150" height="65" name="S" rx="3" ry="3" class="actor actor-bottom"></rect><text x="657" y="369.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="657" dy="0">Schedule</tspan></text></g><g><rect x="283" y="337" fill="#eaeaea" stroke="#666" width="150" height="65" name="T" rx="3" ry="3" class="actor actor-bottom"></rect><text x="358" y="369.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="358" dy="0">Active Trip State</tspan></text></g><g><rect x="0" y="337" fill="#eaeaea" stroke="#666" width="150" height="65" name="C" rx="3" ry="3" class="actor actor-bottom"></rect><text x="75" y="369.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="75" dy="0">Card</tspan></text></g><g><line id="actor5" x1="657" y1="65" x2="657" y2="337" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="S" data-et="life-line" data-id="S"></line><g id="root-5" data-et="participant" data-type="participant" data-id="S"><rect x="582" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="S" rx="3" ry="3" class="actor actor-top"></rect><text x="657" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="657" dy="0">Schedule</tspan></text></g></g><g><line id="actor4" x1="358" y1="65" x2="358" y2="337" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="T" data-et="life-line" data-id="T"></line><g id="root-4" data-et="participant" data-type="participant" data-id="T"><rect x="283" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="T" rx="3" ry="3" class="actor actor-top"></rect><text x="358" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="358" dy="0">Active Trip State</tspan></text></g></g><g><line id="actor3" x1="75" y1="65" x2="75" y2="337" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="C" data-et="life-line" data-id="C"></line><g id="root-3" data-et="participant" data-type="participant" data-id="C"><rect x="0" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="C" rx="3" ry="3" class="actor actor-top"></rect><text x="75" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400;"><tspan x="75" dy="0">Card</tspan></text></g></g><style>#mermaid-1795942255863{font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;fill:#000000;}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#mermaid-1795942255863 .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#mermaid-1795942255863 .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#mermaid-1795942255863 .error-icon{fill:#552222;}#mermaid-1795942255863 .error-text{fill:#552222;stroke:#552222;}#mermaid-1795942255863 .edge-thickness-normal{stroke-width:1px;}#mermaid-1795942255863 .edge-thickness-thick{stroke-width:3.5px;}#mermaid-1795942255863 .edge-pattern-solid{stroke-dasharray:0;}#mermaid-1795942255863 .edge-thickness-invisible{stroke-width:0;fill:none;}#mermaid-1795942255863 .edge-pattern-dashed{stroke-dasharray:3;}#mermaid-1795942255863 .edge-pattern-dotted{stroke-dasharray:2;}#mermaid-1795942255863 .marker{fill:#475569;stroke:#475569;}#mermaid-1795942255863 .marker.cross{stroke:#475569;}#mermaid-1795942255863 svg{font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;}#mermaid-1795942255863 p{margin:0;}#mermaid-1795942255863 .actor{stroke:hsl(0, 0%, 83%);fill:#eee;stroke-width:1;}#mermaid-1795942255863 rect.actor.outer-path[data-look="neo"]{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255863 rect.note[data-look="neo"]{stroke:#999;fill:#666;filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255863 text.actor&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255863 .actor-line{stroke:hsl(0, 0%, 83%);}#mermaid-1795942255863 .innerArc{stroke-width:1.5;stroke-dasharray:none;}#mermaid-1795942255863 .messageLine0{stroke-width:1.5;stroke-dasharray:none;stroke:#333;}#mermaid-1795942255863 .messageLine1{stroke-width:1.5;stroke-dasharray:2,2;stroke:#333;}#mermaid-1795942255863 [id$="-arrowhead"] path{fill:#333;stroke:#333;}#mermaid-1795942255863 .sequenceNumber{fill:white;}#mermaid-1795942255863 [id$="-sequencenumber"]{fill:#333;}#mermaid-1795942255863 [id$="-crosshead"] path{fill:#333;stroke:#333;}#mermaid-1795942255863 .messageText{fill:#333;stroke:none;}#mermaid-1795942255863 .labelBox{stroke:hsl(0, 0%, 83%);fill:#eee;filter:none;}#mermaid-1795942255863 .labelText,#mermaid-1795942255863 .labelText&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255863 .loopText,#mermaid-1795942255863 .loopText&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255863 .sectionTitle,#mermaid-1795942255863 .sectionTitle&gt;tspan{fill:#333;stroke:none;}#mermaid-1795942255863 .loopLine{stroke-width:2px;stroke-dasharray:2,2;stroke:hsl(0, 0%, 83%);fill:hsl(0, 0%, 83%);}#mermaid-1795942255863 .note{stroke:#999;fill:#666;}#mermaid-1795942255863 .noteText,#mermaid-1795942255863 .noteText&gt;tspan{fill:#fff;stroke:none;font-weight:normal;}#mermaid-1795942255863 .activation0{fill:#f4f4f4;stroke:#666;}#mermaid-1795942255863 .activation1{fill:#f4f4f4;stroke:#666;}#mermaid-1795942255863 .activation2{fill:#f4f4f4;stroke:#666;}#mermaid-1795942255863 .actorPopupMenu{position:absolute;}#mermaid-1795942255863 .actorPopupMenuPanel{position:absolute;fill:#eee;box-shadow:0px 8px 16px 0px rgba(0,0,0,0.2);filter:drop-shadow(3px 5px 2px rgb(0 0 0 / 0.4));}#mermaid-1795942255863 .actor-man circle,#mermaid-1795942255863 line{fill:#eee;stroke-width:2px;}#mermaid-1795942255863 g rect.rect{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));stroke:#999;}#mermaid-1795942255863 .node .neo-node{stroke:#999;}#mermaid-1795942255863 [data-look="neo"].node rect,#mermaid-1795942255863 [data-look="neo"].cluster rect,#mermaid-1795942255863 [data-look="neo"].node polygon{stroke:url(#mermaid-1795942255863-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255863 [data-look="neo"].swimlane.cluster rect{filter:none;}#mermaid-1795942255863 [data-look="neo"].node path{stroke:url(#mermaid-1795942255863-gradient);stroke-width:1px;}#mermaid-1795942255863 [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255863 [data-look="neo"].node .neo-line path{stroke:#999;filter:none;}#mermaid-1795942255863 [data-look="neo"].node circle{stroke:url(#mermaid-1795942255863-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255863 [data-look="neo"].node circle .state-start{fill:#000000;}#mermaid-1795942255863 [data-look="neo"].icon-shape .icon{fill:url(#mermaid-1795942255863-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255863 [data-look="neo"].icon-shape .icon-neo path{stroke:url(#mermaid-1795942255863-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mermaid-1795942255863 :root{--mermaid-font-family:"trebuchet ms",verdana,arial,sans-serif;}</style><g></g><defs><symbol id="mermaid-1795942255863-computer" width="24" height="24"><path transform="scale(.5)" d="M2 2v13h20v-13h-20zm18 11h-16v-9h16v9zm-10.228 6l.466-1h3.524l.467 1h-4.457zm14.228 3h-24l2-6h2.104l-1.33 4h18.45l-1.297-4h2.073l2 6zm-5-10h-14v-7h14v7z"></path></symbol></defs><defs><symbol id="mermaid-1795942255863-database" fill-rule="evenodd" clip-rule="evenodd"><path transform="scale(.5)" d="M12.258.001l.256.004.255.005.253.008.251.01.249.012.247.015.246.016.242.019.241.02.239.023.236.024.233.027.231.028.229.031.225.032.223.034.22.036.217.038.214.04.211.041.208.043.205.045.201.046.198.048.194.05.191.051.187.053.183.054.18.056.175.057.172.059.168.06.163.061.16.063.155.064.15.066.074.033.073.033.071.034.07.034.069.035.068.035.067.035.066.035.064.036.064.036.062.036.06.036.06.037.058.037.058.037.055.038.055.038.053.038.052.038.051.039.05.039.048.039.047.039.045.04.044.04.043.04.041.04.04.041.039.041.037.041.036.041.034.041.033.042.032.042.03.042.029.042.027.042.026.043.024.043.023.043.021.043.02.043.018.044.017.043.015.044.013.044.012.044.011.045.009.044.007.045.006.045.004.045.002.045.001.045v17l-.001.045-.002.045-.004.045-.006.045-.007.045-.009.044-.011.045-.012.044-.013.044-.015.044-.017.043-.018.044-.02.043-.021.043-.023.043-.024.043-.026.043-.027.042-.029.042-.03.042-.032.042-.033.042-.034.041-.036.041-.037.041-.039.041-.04.041-.041.04-.043.04-.044.04-.045.04-.047.039-.048.039-.05.039-.051.039-.052.038-.053.038-.055.038-.055.038-.058.037-.058.037-.06.037-.06.036-.062.036-.064.036-.064.036-.066.035-.067.035-.068.035-.069.035-.07.034-.071.034-.073.033-.074.033-.15.066-.155.064-.16.063-.163.061-.168.06-.172.059-.175.057-.18.056-.183.054-.187.053-.191.051-.194.05-.198.048-.201.046-.205.045-.208.043-.211.041-.214.04-.217.038-.22.036-.223.034-.225.032-.229.031-.231.028-.233.027-.236.024-.239.023-.241.02-.242.019-.246.016-.247.015-.249.012-.251.01-.253.008-.255.005-.256.004-.258.001-.258-.001-.256-.004-.255-.005-.253-.008-.251-.01-.249-.012-.247-.015-.245-.016-.243-.019-.241-.02-.238-.023-.236-.024-.234-.027-.231-.028-.228-.031-.226-.032-.223-.034-.22-.036-.217-.038-.214-.04-.211-.041-.208-.043-.204-.045-.201-.046-.198-.048-.195-.05-.19-.051-.187-.053-.184-.054-.179-.056-.176-.057-.172-.059-.167-.06-.164-.061-.159-.063-.155-.064-.151-.066-.074-.033-.072-.033-.072-.034-.07-.034-.069-.035-.068-.035-.067-.035-.066-.035-.064-.036-.063-.036-.062-.036-.061-.036-.06-.037-.058-.037-.057-.037-.056-.038-.055-.038-.053-.038-.052-.038-.051-.039-.049-.039-.049-.039-.046-.039-.046-.04-.044-.04-.043-.04-.041-.04-.04-.041-.039-.041-.037-.041-.036-.041-.034-.041-.033-.042-.032-.042-.03-.042-.029-.042-.027-.042-.026-.043-.024-.043-.023-.043-.021-.043-.02-.043-.018-.044-.017-.043-.015-.044-.013-.044-.012-.044-.011-.045-.009-.044-.007-.045-.006-.045-.004-.045-.002-.045-.001-.045v-17l.001-.045.002-.045.004-.045.006-.045.007-.045.009-.044.011-.045.012-.044.013-.044.015-.044.017-.043.018-.044.02-.043.021-.043.023-.043.024-.043.026-.043.027-.042.029-.042.03-.042.032-.042.033-.042.034-.041.036-.041.037-.041.039-.041.04-.041.041-.04.043-.04.044-.04.046-.04.046-.039.049-.039.049-.039.051-.039.052-.038.053-.038.055-.038.056-.038.057-.037.058-.037.06-.037.061-.036.062-.036.063-.036.064-.036.066-.035.067-.035.068-.035.069-.035.07-.034.072-.034.072-.033.074-.033.151-.066.155-.064.159-.063.164-.061.167-.06.172-.059.176-.057.179-.056.184-.054.187-.053.19-.051.195-.05.198-.048.201-.046.204-.045.208-.043.211-.041.214-.04.217-.038.22-.036.223-.034.226-.032.228-.031.231-.028.234-.027.236-.024.238-.023.241-.02.243-.019.245-.016.247-.015.249-.012.251-.01.253-.008.255-.005.256-.004.258-.001.258.001zm-9.258 20.499v.01l.001.021.003.021.004.022.005.021.006.022.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.023.018.024.019.024.021.024.022.025.023.024.024.025.052.049.056.05.061.051.066.051.07.051.075.051.079.052.084.052.088.052.092.052.097.052.102.051.105.052.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.048.144.049.147.047.152.047.155.047.16.045.163.045.167.043.171.043.176.041.178.041.183.039.187.039.19.037.194.035.197.035.202.033.204.031.209.03.212.029.216.027.219.025.222.024.226.021.23.02.233.018.236.016.24.015.243.012.246.01.249.008.253.005.256.004.259.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.021.224-.024.22-.026.216-.027.212-.028.21-.031.205-.031.202-.034.198-.034.194-.036.191-.037.187-.039.183-.04.179-.04.175-.042.172-.043.168-.044.163-.045.16-.046.155-.046.152-.047.148-.048.143-.049.139-.049.136-.05.131-.05.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.053.083-.051.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.05.023-.024.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.023.01-.022.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.127l-.077.055-.08.053-.083.054-.085.053-.087.052-.09.052-.093.051-.095.05-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.045-.118.044-.12.043-.122.042-.124.042-.126.041-.128.04-.13.04-.132.038-.134.038-.135.037-.138.037-.139.035-.142.035-.143.034-.144.033-.147.032-.148.031-.15.03-.151.03-.153.029-.154.027-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.01-.179.008-.179.008-.181.006-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.006-.179-.008-.179-.008-.178-.01-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.027-.153-.029-.151-.03-.15-.03-.148-.031-.146-.032-.145-.033-.143-.034-.141-.035-.14-.035-.137-.037-.136-.037-.134-.038-.132-.038-.13-.04-.128-.04-.126-.041-.124-.042-.122-.042-.12-.044-.117-.043-.116-.045-.113-.045-.112-.046-.109-.047-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.05-.093-.052-.09-.051-.087-.052-.085-.053-.083-.054-.08-.054-.077-.054v4.127zm0-5.654v.011l.001.021.003.021.004.021.005.022.006.022.007.022.009.022.01.022.011.023.012.023.013.023.015.024.016.023.017.024.018.024.019.024.021.024.022.024.023.025.024.024.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.052.11.051.114.051.119.052.123.05.127.051.131.05.135.049.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.044.171.042.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.022.23.02.233.018.236.016.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.012.241-.015.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.048.139-.05.136-.049.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.051.051-.049.023-.025.023-.024.021-.025.02-.024.019-.024.018-.024.017-.024.015-.023.014-.023.013-.024.012-.022.01-.023.01-.023.008-.022.006-.022.006-.022.004-.021.004-.022.001-.021.001-.021v-4.139l-.077.054-.08.054-.083.054-.085.052-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.044-.118.044-.12.044-.122.042-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.035-.143.033-.144.033-.147.033-.148.031-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.009-.179.009-.179.007-.181.007-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.007-.179-.007-.179-.009-.178-.009-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.031-.146-.033-.145-.033-.143-.033-.141-.035-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.04-.126-.041-.124-.042-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.051-.093-.051-.09-.051-.087-.053-.085-.052-.083-.054-.08-.054-.077-.054v4.139zm0-5.666v.011l.001.02.003.022.004.021.005.022.006.021.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.024.018.023.019.024.021.025.022.024.023.024.024.025.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.051.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.043.171.043.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.021.23.02.233.018.236.017.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.013.241-.014.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.049.139-.049.136-.049.131-.051.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.049.023-.025.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.022.01-.023.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.153l-.077.054-.08.054-.083.053-.085.053-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.048-.105.048-.106.048-.109.046-.111.046-.114.046-.115.044-.118.044-.12.043-.122.043-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.034-.143.034-.144.033-.147.032-.148.032-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.024-.161.024-.162.023-.163.023-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.01-.178.01-.179.009-.179.007-.181.006-.182.006-.182.004-.184.003-.184.001-.185.001-.185-.001-.184-.001-.184-.003-.182-.004-.182-.006-.181-.006-.179-.007-.179-.009-.178-.01-.176-.01-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.023-.162-.023-.161-.024-.159-.024-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.032-.146-.032-.145-.033-.143-.034-.141-.034-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.041-.126-.041-.124-.041-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.048-.105-.048-.102-.048-.1-.05-.097-.049-.095-.051-.093-.051-.09-.052-.087-.052-.085-.053-.083-.053-.08-.054-.077-.054v4.153zm8.74-8.179l-.257.004-.254.005-.25.008-.247.011-.244.012-.241.014-.237.016-.233.018-.231.021-.226.022-.224.023-.22.026-.216.027-.212.028-.21.031-.205.032-.202.033-.198.034-.194.036-.191.038-.187.038-.183.04-.179.041-.175.042-.172.043-.168.043-.163.045-.16.046-.155.046-.152.048-.148.048-.143.048-.139.049-.136.05-.131.05-.126.051-.123.051-.118.051-.114.052-.11.052-.106.052-.101.052-.096.052-.092.052-.088.052-.083.052-.079.052-.074.051-.07.052-.065.051-.06.05-.056.05-.051.05-.023.025-.023.024-.021.024-.02.025-.019.024-.018.024-.017.023-.015.024-.014.023-.013.023-.012.023-.01.023-.01.022-.008.022-.006.023-.006.021-.004.022-.004.021-.001.021-.001.021.001.021.001.021.004.021.004.022.006.021.006.023.008.022.01.022.01.023.012.023.013.023.014.023.015.024.017.023.018.024.019.024.02.025.021.024.023.024.023.025.051.05.056.05.06.05.065.051.07.052.074.051.079.052.083.052.088.052.092.052.096.052.101.052.106.052.11.052.114.052.118.051.123.051.126.051.131.05.136.05.139.049.143.048.148.048.152.048.155.046.16.046.163.045.168.043.172.043.175.042.179.041.183.04.187.038.191.038.194.036.198.034.202.033.205.032.21.031.212.028.216.027.22.026.224.023.226.022.231.021.233.018.237.016.241.014.244.012.247.011.25.008.254.005.257.004.26.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.022.224-.023.22-.026.216-.027.212-.028.21-.031.205-.032.202-.033.198-.034.194-.036.191-.038.187-.038.183-.04.179-.041.175-.042.172-.043.168-.043.163-.045.16-.046.155-.046.152-.048.148-.048.143-.048.139-.049.136-.05.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.05.051-.05.023-.025.023-.024.021-.024.02-.025.019-.024.018-.024.017-.023.015-.024.014-.023.013-.023.012-.023.01-.023.01-.022.008-.022.006-.023.006-.021.004-.022.004-.021.001-.021.001-.021-.001-.021-.001-.021-.004-.021-.004-.022-.006-.021-.006-.023-.008-.022-.01-.022-.01-.023-.012-.023-.013-.023-.014-.023-.015-.024-.017-.023-.018-.024-.019-.024-.02-.025-.021-.024-.023-.024-.023-.025-.051-.05-.056-.05-.06-.05-.065-.051-.07-.052-.074-.051-.079-.052-.083-.052-.088-.052-.092-.052-.096-.052-.101-.052-.106-.052-.11-.052-.114-.052-.118-.051-.123-.051-.126-.051-.131-.05-.136-.05-.139-.049-.143-.048-.148-.048-.152-.048-.155-.046-.16-.046-.163-.045-.168-.043-.172-.043-.175-.042-.179-.041-.183-.04-.187-.038-.191-.038-.194-.036-.198-.034-.202-.033-.205-.032-.21-.031-.212-.028-.216-.027-.22-.026-.224-.023-.226-.022-.231-.021-.233-.018-.237-.016-.241-.014-.244-.012-.247-.011-.25-.008-.254-.005-.257-.004-.26-.001-.26.001z"></path></symbol></defs><defs><symbol id="mermaid-1795942255863-clock" width="24" height="24"><path transform="scale(.5)" d="M12 2c5.514 0 10 4.486 10 10s-4.486 10-10 10-10-4.486-10-10 4.486-10 10-10zm0-2c-6.627 0-12 5.373-12 12s5.373 12 12 12 12-5.373 12-12-5.373-12-12-12zm5.848 12.459c.202.038.202.333.001.372-1.907.361-6.045 1.111-6.547 1.111-.719 0-1.301-.582-1.301-1.301 0-.512.77-5.447 1.125-7.445.034-.192.312-.181.343.014l.985 6.238 5.394 1.011z"></path></symbol></defs><defs><marker id="mermaid-1795942255863-arrowhead" refX="7.9" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M -1 0 L 10 5 L 0 10 z"></path></marker></defs><defs><marker id="mermaid-1795942255863-crosshead" markerWidth="15" markerHeight="8" orient="auto" refX="4" refY="4.5"><path fill="none" stroke="#000000" stroke-width="1pt" d="M 1,2 L 6,7 M 6,2 L 1,7" style="stroke-dasharray: 0, 0;"></path></marker></defs><defs><marker id="mermaid-1795942255863-filled-head" refX="15.5" refY="7" markerWidth="20" markerHeight="28" orient="auto"><path d="M 18,7 L9,13 L14,7 L9,1 Z"></path></marker></defs><defs><marker id="mermaid-1795942255863-sequencenumber" refX="15" refY="15" markerWidth="60" markerHeight="40" orient="auto"><circle cx="15" cy="15" r="6"></circle></marker></defs><defs><marker id="mermaid-1795942255863-solidTopArrowHead" refX="7.9" refY="7.25" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 10 8 L 0 8 z"></path></marker></defs><defs><marker id="mermaid-1795942255863-solidBottomArrowHead" refX="7.9" refY="0.75" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 10 0 L 0 8 z"></path></marker></defs><defs><marker id="mermaid-1795942255863-stickTopArrowHead" refX="7.5" refY="7" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 7 7" stroke="black" stroke-width="1.5" fill="none"></path></marker></defs><defs><marker id="mermaid-1795942255863-stickBottomArrowHead" refX="7.5" refY="0" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 7 L 7 0" stroke="black" stroke-width="1.5" fill="none"></path></marker></defs><text x="215" y="80" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">begin Card-to-Schedule drag</text><line x1="76" y1="113" x2="354" y2="113" class="messageLine0" data-et="message" data-id="i0" data-from="C" data-to="T" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255863-arrowhead)" style="fill: none;"></line><text x="359" y="128" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">single rect / point hit-test</text><path d="M 359,161 C 419,151 419,191 359,181" class="messageLine0" data-et="message" data-id="i1" data-from="T" data-to="T" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255863-arrowhead)" style="fill: none;"></path><text x="506" y="206" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">highlight active Section (or null)</text><line x1="359" y1="239" x2="653" y2="239" class="messageLine0" data-et="message" data-id="i2" data-from="T" data-to="S" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255863-arrowhead)" style="fill: none;"></line><text x="359" y="254" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-size: 16px; font-weight: 400;">commit linked Schedule Entry</text><path d="M 359,287 C 419,277 419,317 359,307" class="messageLine0" data-et="message" data-id="i3" data-from="T" data-to="T" stroke-width="2" stroke="none" marker-end="url(#mermaid-1795942255863-arrowhead)" style="fill: none;"></path></svg></pre>
+              </div>
+              <div class="text-[10px] font-mono text-emerald-800 text-center pt-1">
+                Zero Schedule pointer callbacks · temp print files cleaned
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2 border-t border-stone-100 text-sm">
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Problem</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Cross-pane Card-to-Schedule drag runs two racing hit-test paths with a sticky-hover bug, while Itinerary controls, filename sanitization, and uncleaned print temp files leak across three modules.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Solution</h3>
+              <p class="text-slate-700 leading-relaxed">
+                Move cross-pane drag onto one hit-testing path inside active Trip state, pull Itinerary UI into its own module, derive safe filenames once in Rust, and delete print temp files when the window closes.
+              </p>
+            </div>
+            <div>
+              <h3 class="text-xs font-mono uppercase tracking-wider text-slate-500 mb-1">Wins</h3>
+              <ul class="space-y-1 text-slate-700 list-disc list-inside">
+                <li>Fixes sticky Section drop bug</li>
+                <li>Removes jsdom-only pointer callbacks</li>
+                <li>Locality: one Itinerary filename rule</li>
+                <li>Stops leaking temporary print files</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- Top Recommendation -->
+      <section id="top-recommendation" class="deep text-white rounded-xl border-2 border-slate-900 p-8 shadow-md">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div class="space-y-2 max-w-2xl">
+            <p class="text-xs font-mono uppercase tracking-widest text-emerald-300">Top Recommendation</p>
+            <h2 class="font-serif text-2xl font-semibold text-white">
+              Start with #1: Unify active Trip state behind one context seam
+            </h2>
+            <p class="text-sm text-slate-300 leading-relaxed">
+              It is a pure in-process change verified by all 31 existing frontend tests, fixes the paste sync bug and 46-prop drilling immediately, and funnels every persistence call through one module so narrowing the Vault seam (#2 &amp; #3) hits a single frontend caller.
+            </p>
+          </div>
+          <a href="file:///private/var/folders/lt/h83tnhfn3517q3bh69jrmq780000gn/T/architecture-review-20261129-1648.html#candidate-1" class="inline-flex items-center justify-center rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-medium text-sm px-4 py-2.5 shrink-0 transition-colors">
+            Jump to #1 →
+          </a>
+        </div>
+      </section>
+    </main>
+  
+
+<div class="mermaidTooltip" style="opacity: 0; position: absolute; text-align: center; max-width: 200px; padding: 2px; font-size: 12px; background: rgb(255, 255, 222); border: 1px solid rgb(51, 51, 51); border-radius: 2px; pointer-events: none; z-index: 100;"></div></body></html>
