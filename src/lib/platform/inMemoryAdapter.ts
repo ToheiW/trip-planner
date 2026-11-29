@@ -7,8 +7,12 @@ import type {
   CreateCardFromImageBytesInput,
   CreateCardFromImageFileInput,
   CreateCardInput,
+  CreateGroupInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  Group,
+  MoveCardInput,
+  MoveGroupInput,
   MoveScheduleEntryInput,
   ScheduleDay,
   ScheduleEntry,
@@ -18,6 +22,9 @@ import type {
   UpdateCardInput,
   UpdateCardPositionInput,
   UpdateCardSizeInput,
+  UpdateGroupInput,
+  UpdateGroupPositionInput,
+  UpdateGroupWrapWidthInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
@@ -28,6 +35,7 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
   private trips: Trip[] = [];
   private daysByTrip = new Map<string, ScheduleDay[]>();
   private cards: Card[] = [];
+  private groups: Group[] = [];
   private clipboardText: string | null = null;
   private clipboardImage: ClipboardImage | null = null;
   private pickedImageFiles: string[] = [];
@@ -39,6 +47,7 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     vaultPath?: string;
     initialTrips?: Trip[];
     initialCards?: Card[];
+    initialGroups?: Group[];
     clipboardText?: string | null;
     clipboardImage?: ClipboardImage | null;
     pickedImageFiles?: string[];
@@ -64,6 +73,11 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
         if (card.imagePath) {
           this.storedAssets.set(card.imagePath, [1, 2, 3]);
         }
+      }
+    }
+    if (options?.initialGroups) {
+      for (const group of options.initialGroups) {
+        this.groups.push({ ...group });
       }
     }
   }
@@ -254,6 +268,7 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     this.trips.splice(idx, 1);
     this.daysByTrip.delete(tripId);
     this.cards = this.cards.filter((c) => c.tripId !== tripId);
+    this.groups = this.groups.filter((g) => g.tripId !== tripId);
   }
 
   async getTripScheduleDays(tripId: string): Promise<ScheduleDay[]> {
@@ -669,6 +684,287 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
     };
     this.cards[idx] = updated;
     return { ...updated };
+  }
+
+  private getGroupChildrenOrdered(
+    groupId: string
+  ): Array<{ kind: "group"; item: Group } | { kind: "card"; item: Card }> {
+    const childGroups = this.groups
+      .filter((g) => g.parentGroupId === groupId)
+      .map((item) => ({ kind: "group" as const, item }));
+    const childCards = this.cards
+      .filter((c) => c.groupId === groupId)
+      .map((item) => ({ kind: "card" as const, item }));
+    return [...childGroups, ...childCards].sort((a, b) => {
+      if (a.item.sortOrder !== b.item.sortOrder) {
+        return a.item.sortOrder - b.item.sortOrder;
+      }
+      if (a.item.createdAt !== b.item.createdAt) {
+        return a.item.createdAt.localeCompare(b.item.createdAt);
+      }
+      return a.item.id.localeCompare(b.item.id);
+    });
+  }
+
+  private writeGroupChildrenOrder(
+    children: Array<{ kind: "group"; item: Group } | { kind: "card"; item: Card }>
+  ): void {
+    children.forEach((child, idx) => {
+      child.item.sortOrder = idx;
+    });
+  }
+
+  private reindexGroupChildren(groupId: string): void {
+    this.writeGroupChildrenOrder(this.getGroupChildrenOrdered(groupId));
+  }
+
+  async listGroups(tripId: string): Promise<Group[]> {
+    if (!this.trips.some((t) => t.id === tripId)) {
+      throw new Error(`Trip ${tripId} not found`);
+    }
+    return this.groups
+      .filter((g) => g.tripId === tripId)
+      .sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        if (a.createdAt !== b.createdAt) return a.createdAt.localeCompare(b.createdAt);
+        return a.id.localeCompare(b.id);
+      })
+      .map((g) => ({ ...g }));
+  }
+
+  async createGroup(input: CreateGroupInput): Promise<Group> {
+    if (!this.trips.some((t) => t.id === input.tripId)) {
+      throw new Error(`Trip ${input.tripId} not found`);
+    }
+    const title = input.title.trim();
+    if (!title) {
+      throw new Error("Group title cannot be empty");
+    }
+    let sortOrder = 0;
+    if (input.parentGroupId) {
+      const parent = this.groups.find((g) => g.id === input.parentGroupId);
+      if (!parent) {
+        throw new Error(`Parent group ${input.parentGroupId} not found`);
+      }
+      if (parent.tripId !== input.tripId) {
+        throw new Error("Parent group belongs to a different trip");
+      }
+      sortOrder = this.getGroupChildrenOrdered(input.parentGroupId).length;
+    }
+    const now = new Date().toISOString();
+    const color = input.color?.trim().toLowerCase() || "sky";
+    const group: Group = {
+      id: this.genId("group"),
+      tripId: input.tripId,
+      parentGroupId: input.parentGroupId ?? null,
+      title,
+      color,
+      sortOrder,
+      posX: input.posX,
+      posY: input.posY,
+      wrapWidth: input.wrapWidth ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.groups.push(group);
+    return { ...group };
+  }
+
+  async updateGroup(input: UpdateGroupInput): Promise<Group> {
+    const idx = this.groups.findIndex((g) => g.id === input.id);
+    if (idx === -1) {
+      throw new Error(`Group ${input.id} not found`);
+    }
+    const title = input.title.trim();
+    if (!title) {
+      throw new Error("Group title cannot be empty");
+    }
+    const updated: Group = {
+      ...this.groups[idx],
+      title,
+      color: input.color.trim().toLowerCase() || "sky",
+      updatedAt: new Date().toISOString(),
+    };
+    this.groups[idx] = updated;
+    return { ...updated };
+  }
+
+  async updateGroupPosition(input: UpdateGroupPositionInput): Promise<Group> {
+    const idx = this.groups.findIndex((g) => g.id === input.id);
+    if (idx === -1) {
+      throw new Error(`Group ${input.id} not found`);
+    }
+    const updated: Group = {
+      ...this.groups[idx],
+      posX: input.posX,
+      posY: input.posY,
+      updatedAt: new Date().toISOString(),
+    };
+    this.groups[idx] = updated;
+    return { ...updated };
+  }
+
+  async updateGroupWrapWidth(input: UpdateGroupWrapWidthInput): Promise<Group> {
+    const idx = this.groups.findIndex((g) => g.id === input.id);
+    if (idx === -1) {
+      throw new Error(`Group ${input.id} not found`);
+    }
+    if (input.wrapWidth !== null && input.wrapWidth < 120) {
+      throw new Error("Group wrap width must be at least 120px");
+    }
+    const updated: Group = {
+      ...this.groups[idx],
+      wrapWidth: input.wrapWidth,
+      updatedAt: new Date().toISOString(),
+    };
+    this.groups[idx] = updated;
+    return { ...updated };
+  }
+
+  async moveGroup(input: MoveGroupInput): Promise<Group> {
+    const group = this.groups.find((g) => g.id === input.groupId);
+    if (!group) {
+      throw new Error(`Group ${input.groupId} not found`);
+    }
+    const now = new Date().toISOString();
+    if (input.targetParentGroupId) {
+      const targetParent = this.groups.find((g) => g.id === input.targetParentGroupId);
+      if (!targetParent) {
+        throw new Error(`Target parent group ${input.targetParentGroupId} not found`);
+      }
+      if (targetParent.tripId !== group.tripId) {
+        throw new Error("Cannot move group to a different trip");
+      }
+      let cursor: string | null = input.targetParentGroupId;
+      while (cursor) {
+        if (cursor === group.id) {
+          throw new Error("Cannot move a group into itself or its descendants");
+        }
+        const curr = this.groups.find((g) => g.id === cursor);
+        cursor = curr?.parentGroupId ?? null;
+      }
+      const oldParentId = group.parentGroupId;
+      group.parentGroupId = input.targetParentGroupId;
+      group.updatedAt = now;
+      if (oldParentId && oldParentId !== input.targetParentGroupId) {
+        this.reindexGroupChildren(oldParentId);
+      }
+      const targetChildren = this.getGroupChildrenOrdered(input.targetParentGroupId).filter(
+        (c) => !(c.kind === "group" && c.item.id === group.id)
+      );
+      const insertIdx = Math.min(
+        input.targetIndex ?? targetChildren.length,
+        targetChildren.length
+      );
+      targetChildren.splice(insertIdx, 0, { kind: "group", item: group });
+      this.writeGroupChildrenOrder(targetChildren);
+    } else {
+      const oldParentId = group.parentGroupId;
+      group.parentGroupId = null;
+      group.sortOrder = 0;
+      if (input.posX !== undefined && input.posX !== null) group.posX = input.posX;
+      if (input.posY !== undefined && input.posY !== null) group.posY = input.posY;
+      group.updatedAt = now;
+      if (oldParentId) {
+        this.reindexGroupChildren(oldParentId);
+      }
+    }
+    return { ...group };
+  }
+
+  async moveCard(input: MoveCardInput): Promise<Card> {
+    const card = this.cards.find((c) => c.id === input.cardId);
+    if (!card) {
+      throw new Error(`Card ${input.cardId} not found`);
+    }
+    const now = new Date().toISOString();
+    if (input.targetGroupId) {
+      const targetGroup = this.groups.find((g) => g.id === input.targetGroupId);
+      if (!targetGroup) {
+        throw new Error(`Target group ${input.targetGroupId} not found`);
+      }
+      if (targetGroup.tripId !== card.tripId) {
+        throw new Error("Cannot move card to a different trip");
+      }
+      const oldGroupId = card.groupId;
+      card.groupId = input.targetGroupId;
+      card.updatedAt = now;
+      if (oldGroupId && oldGroupId !== input.targetGroupId) {
+        this.reindexGroupChildren(oldGroupId);
+      }
+      const targetChildren = this.getGroupChildrenOrdered(input.targetGroupId).filter(
+        (c) => !(c.kind === "card" && c.item.id === card.id)
+      );
+      const insertIdx = Math.min(
+        input.targetIndex ?? targetChildren.length,
+        targetChildren.length
+      );
+      targetChildren.splice(insertIdx, 0, { kind: "card", item: card });
+      this.writeGroupChildrenOrder(targetChildren);
+    } else {
+      const oldGroupId = card.groupId;
+      card.groupId = null;
+      card.sortOrder = 0;
+      if (input.posX !== undefined && input.posX !== null) card.posX = input.posX;
+      if (input.posY !== undefined && input.posY !== null) card.posY = input.posY;
+      card.updatedAt = now;
+      if (oldGroupId) {
+        this.reindexGroupChildren(oldGroupId);
+      }
+    }
+    return { ...card };
+  }
+
+  async deleteGroup(groupId: string): Promise<void> {
+    const idx = this.groups.findIndex((g) => g.id === groupId);
+    if (idx === -1) {
+      throw new Error(`Group ${groupId} not found`);
+    }
+    const existing = this.groups[idx];
+    const directChildren = this.getGroupChildrenOrdered(existing.id);
+    const now = new Date().toISOString();
+
+    if (existing.parentGroupId) {
+      const parentChildren = this.getGroupChildrenOrdered(existing.parentGroupId);
+      const insertPos = parentChildren.findIndex(
+        (c) => c.kind === "group" && c.item.id === existing.id
+      );
+      const filteredParentChildren = parentChildren.filter(
+        (c) => !(c.kind === "group" && c.item.id === existing.id)
+      );
+      for (const child of directChildren) {
+        if (child.kind === "group") {
+          child.item.parentGroupId = existing.parentGroupId;
+        } else {
+          child.item.groupId = existing.parentGroupId;
+        }
+        child.item.updatedAt = now;
+      }
+      this.groups.splice(idx, 1);
+      const pos = insertPos === -1 ? filteredParentChildren.length : insertPos;
+      filteredParentChildren.splice(pos, 0, ...directChildren);
+      this.writeGroupChildrenOrder(filteredParentChildren);
+    } else {
+      directChildren.forEach((child, i) => {
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const nextX = existing.posX + col * 280;
+        const nextY = existing.posY + row * 240;
+        if (child.kind === "group") {
+          child.item.parentGroupId = null;
+          child.item.sortOrder = 0;
+          child.item.posX = nextX;
+          child.item.posY = nextY;
+        } else {
+          child.item.groupId = null;
+          child.item.sortOrder = 0;
+          child.item.posX = nextX;
+          child.item.posY = nextY;
+        }
+        child.item.updatedAt = now;
+      });
+      this.groups.splice(idx, 1);
+    }
   }
 
   async openExternalUrl(url: string): Promise<void> {

@@ -6,8 +6,12 @@ import type {
   CreateCardFromImageBytesInput,
   CreateCardFromImageFileInput,
   CreateCardInput,
+  CreateGroupInput,
   CreateStandaloneEntryInput,
   CreateTripInput,
+  Group,
+  MoveCardInput,
+  MoveGroupInput,
   MoveScheduleEntryInput,
   ScheduleDay,
   ScheduleEntry,
@@ -17,6 +21,9 @@ import type {
   UpdateCardInput,
   UpdateCardPositionInput,
   UpdateCardSizeInput,
+  UpdateGroupInput,
+  UpdateGroupPositionInput,
+  UpdateGroupWrapWidthInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
@@ -50,6 +57,14 @@ export interface PlatformAdapter {
   attachImageFileToCard(input: AttachImageFileInput): Promise<Card>;
   updateCardImageFit(input: UpdateCardImageFitInput): Promise<Card>;
   updateCardSize(input: UpdateCardSizeInput): Promise<Card>;
+  listGroups(tripId: string): Promise<Group[]>;
+  createGroup(input: CreateGroupInput): Promise<Group>;
+  updateGroup(input: UpdateGroupInput): Promise<Group>;
+  updateGroupPosition(input: UpdateGroupPositionInput): Promise<Group>;
+  updateGroupWrapWidth(input: UpdateGroupWrapWidthInput): Promise<Group>;
+  moveGroup(input: MoveGroupInput): Promise<Group>;
+  moveCard(input: MoveCardInput): Promise<Card>;
+  deleteGroup(groupId: string): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
   readClipboardText(): Promise<string | null>;
   readClipboardImage(): Promise<ClipboardImage | null>;

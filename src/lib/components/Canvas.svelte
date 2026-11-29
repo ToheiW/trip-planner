@@ -1,8 +1,16 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Card, Trip } from "../domain/types";
+  import type { Card, Group, Trip } from "../domain/types";
   import type { PlatformAdapter } from "../platform/adapter";
   import { isEditableTarget, parseClipboardContent } from "../canvas/clipboard";
+  import {
+    GROUP_COLORS,
+    computeDropTargetIndex,
+    findDropTargetGroupId,
+    isGroupDescendant,
+  } from "../canvas/groups";
+  import CardNode from "./CardNode.svelte";
+  import GroupNode from "./GroupNode.svelte";
 
   let {
     trip,
@@ -17,11 +25,22 @@
   } = $props();
 
   let cards = $state<Card[]>([]);
+  let groups = $state<Group[]>([]);
   let selectedCardId = $state<string | null>(null);
+  let selectedGroupId = $state<string | null>(null);
+
   let editingCardId = $state<string | null>(null);
   let editTitle = $state("");
   let editNotes = $state("");
   let editSourceUrl = $state("");
+
+  let editingGroupId = $state<string | null>(null);
+  let editGroupTitle = $state("");
+  let editGroupColor = $state("sky");
+
+  let dropTargetGroupId = $state<string | null>(null);
+  let dropRejectedGroupId = $state<string | null>(null);
+
   let panX = $state(0);
   let panY = $state(0);
   let zoom = $state(1);
@@ -29,14 +48,36 @@
   let viewportEl = $state<HTMLElement | null>(null);
   let loadedTripId = $state<string | null>(null);
 
-  let dragState = $state<{
-    cardId: string;
-    startClientX: number;
-    startClientY: number;
-    origPosX: number;
-    origPosY: number;
-    moved: boolean;
-  } | null>(null);
+  type DragState =
+    | {
+        kind: "card";
+        cardId: string;
+        startClientX: number;
+        startClientY: number;
+        origPosX: number;
+        origPosY: number;
+        origGroupId: string | null;
+        moved: boolean;
+      }
+    | {
+        kind: "group";
+        groupId: string;
+        startClientX: number;
+        startClientY: number;
+        origPosX: number;
+        origPosY: number;
+        origParentGroupId: string | null;
+        moved: boolean;
+      }
+    | {
+        kind: "wrapWidth";
+        groupId: string;
+        startClientX: number;
+        origWidth: number;
+        moved: boolean;
+      };
+
+  let dragState = $state<DragState | null>(null);
 
   let panDragState = $state<{
     startClientX: number;
@@ -69,13 +110,19 @@
   const MIN_CARD_IMAGE_HEIGHT = 100;
   const MAX_CARD_IMAGE_HEIGHT = 600;
 
+  let rootCards = $derived(cards.filter((c) => c.groupId === null));
+  let rootGroups = $derived(groups.filter((g) => g.parentGroupId === null));
+  let hasSelection = $derived(selectedCardId !== null || selectedGroupId !== null);
+
   $effect(() => {
     const currentTripId = trip.id;
     if (loadedTripId === currentTripId) return;
     flushPendingCameraSave();
     loadedTripId = currentTripId;
     selectedCardId = null;
+    selectedGroupId = null;
     editingCardId = null;
+    editingGroupId = null;
 
     if (trip.cameraInitialized) {
       panX = trip.cameraX;
@@ -87,13 +134,17 @@
       zoom = 1;
     }
 
-    adapter
-      .listCards(currentTripId)
-      .then((loadedCards) => {
+    Promise.all([adapter.listCards(currentTripId), adapter.listGroups(currentTripId)])
+      .then(([loadedCards, loadedGroups]) => {
         if (loadedTripId !== currentTripId) return;
         cards = loadedCards;
-        if (!trip.cameraInitialized && loadedCards.length > 0) {
-          applyFitAll(loadedCards, false);
+        groups = loadedGroups;
+        if (
+          !trip.cameraInitialized &&
+          (loadedCards.some((c) => c.groupId === null) ||
+            loadedGroups.some((g) => g.parentGroupId === null))
+        ) {
+          applyFitAll(loadedCards, loadedGroups, false);
         }
       })
       .catch((err) => {
@@ -119,6 +170,27 @@
       x: Math.round((width / 2 - panX) / zoom - 120),
       y: Math.round((height / 2 - panY) / zoom - 60),
     };
+  }
+
+  function clientToWorld(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = viewportEl?.getBoundingClientRect();
+    const localX = rect ? clientX - rect.left : clientX;
+    const localY = rect ? clientY - rect.top : clientY;
+    return {
+      x: Math.round(((localX - panX) / zoom) * 100) / 100,
+      y: Math.round(((localY - panY) / zoom) * 100) / 100,
+    };
+  }
+
+  async function refreshCanvasItems(targetTripId: string = trip.id) {
+    const [loadedCards, loadedGroups] = await Promise.all([
+      adapter.listCards(targetTripId),
+      adapter.listGroups(targetTripId),
+    ]);
+    if (loadedTripId === targetTripId) {
+      cards = loadedCards;
+      groups = loadedGroups;
+    }
   }
 
   async function persistCamera(targetTripId: string = trip.id) {
@@ -163,8 +235,15 @@
     }
   }
 
-  function applyFitAll(targetCards: Card[] = cards, shouldPersist = true) {
-    if (targetCards.length === 0) {
+  function applyFitAll(
+    targetCards: Card[] = cards,
+    targetGroups: Group[] = groups,
+    shouldPersist = true
+  ) {
+    const looseCards = targetCards.filter((c) => c.groupId === null);
+    const topGroups = targetGroups.filter((g) => g.parentGroupId === null);
+
+    if (looseCards.length === 0 && topGroups.length === 0) {
       panX = 0;
       panY = 0;
       zoom = 1;
@@ -177,11 +256,17 @@
     let maxX = -Infinity;
     let maxY = -Infinity;
 
-    for (const c of targetCards) {
+    for (const c of looseCards) {
       minX = Math.min(minX, c.posX);
       minY = Math.min(minY, c.posY);
       maxX = Math.max(maxX, c.posX + c.width);
       maxY = Math.max(maxY, c.posY + (c.imagePath ? c.imageHeight + 80 : 140));
+    }
+    for (const g of topGroups) {
+      minX = Math.min(minX, g.posX);
+      minY = Math.min(minY, g.posY);
+      maxX = Math.max(maxX, g.posX + (g.wrapWidth ?? 420));
+      maxY = Math.max(maxY, g.posY + 240);
     }
 
     const { width: vw, height: vh } = getViewportSize();
@@ -215,6 +300,29 @@
       });
       cards = [...cards, created];
       selectedCardId = created.id;
+      selectedGroupId = null;
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleAddGroup() {
+    const center = getViewportCenterWorld();
+    const offset = (groups.length % 5) * 24;
+    const color = GROUP_COLORS[groups.length % GROUP_COLORS.length].key;
+    try {
+      const created = await adapter.createGroup({
+        tripId: trip.id,
+        parentGroupId: null,
+        title: "New Group",
+        color,
+        posX: center.x + offset,
+        posY: center.y + offset,
+        wrapWidth: null,
+      });
+      groups = [...groups, created];
+      selectedGroupId = created.id;
+      selectedCardId = null;
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -222,6 +330,8 @@
 
   function startEditingCard(card: Card) {
     selectedCardId = card.id;
+    selectedGroupId = null;
+    editingGroupId = null;
     editingCardId = card.id;
     editTitle = card.title ?? "";
     editNotes = card.notes ?? "";
@@ -249,12 +359,32 @@
     }
   }
 
-  function formatDisplayUrl(url: string): string {
+  function startEditingGroup(group: Group) {
+    selectedGroupId = group.id;
+    selectedCardId = null;
+    editingCardId = null;
+    editingGroupId = group.id;
+    editGroupTitle = group.title;
+    editGroupColor = group.color;
+  }
+
+  function cancelEditingGroup() {
+    editingGroupId = null;
+  }
+
+  async function saveEditingGroup(event: SubmitEvent) {
+    event.preventDefault();
+    if (!editingGroupId) return;
     try {
-      const parsed = new URL(url);
-      return parsed.hostname.replace(/^www\./i, "") + (parsed.pathname === "/" ? "" : parsed.pathname);
-    } catch {
-      return url;
+      const updated = await adapter.updateGroup({
+        id: editingGroupId,
+        title: editGroupTitle,
+        color: editGroupColor,
+      });
+      groups = groups.map((g) => (g.id === updated.id ? updated : g));
+      editingGroupId = null;
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -326,6 +456,7 @@
       );
       cards = [...cards, created];
       selectedCardId = created.id;
+      selectedGroupId = null;
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -351,16 +482,6 @@
     return IMAGE_EXTENSIONS.has(ext);
   }
 
-  function clientToWorld(clientX: number, clientY: number): { x: number; y: number } {
-    const rect = viewportEl?.getBoundingClientRect();
-    const vx = rect ? clientX - rect.left : clientX;
-    const vy = rect ? clientY - rect.top : clientY;
-    return {
-      x: Math.round((vx - panX) / zoom),
-      y: Math.round((vy - panY) / zoom),
-    };
-  }
-
   async function importImageFilesAt(paths: string[], baseWorld: { x: number; y: number }) {
     const imagePaths = paths.filter(isSupportedImagePath);
     if (imagePaths.length === 0) return;
@@ -378,6 +499,7 @@
       }
       cards = [...cards, ...createdCards];
       selectedCardId = createdCards[createdCards.length - 1].id;
+      selectedGroupId = null;
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
@@ -408,6 +530,14 @@
     }
   }
 
+  function handleOpenLightbox(cardId: string) {
+    if (suppressNextImageClick) {
+      suppressNextImageClick = false;
+      return;
+    }
+    lightboxCardId = cardId;
+  }
+
   async function handleViewportDrop(event: DragEvent) {
     event.preventDefault();
     const files = Array.from(event.dataTransfer?.files ?? []);
@@ -433,24 +563,41 @@
       if (createdCards.length > 0) {
         cards = [...cards, ...createdCards];
         selectedCardId = createdCards[createdCards.length - 1].id;
+        selectedGroupId = null;
       }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
   }
 
-  async function handleDeleteSelectedCard() {
-    if (!selectedCardId) return;
-    const idToDelete = selectedCardId;
-    try {
-      await adapter.deleteCard(idToDelete);
-      cards = cards.filter((c) => c.id !== idToDelete);
-      selectedCardId = null;
-      if (editingCardId === idToDelete) {
-        editingCardId = null;
+  async function handleDeleteSelected() {
+    if (selectedCardId) {
+      const idToDelete = selectedCardId;
+      try {
+        await adapter.deleteCard(idToDelete);
+        cards = cards.filter((c) => c.id !== idToDelete);
+        selectedCardId = null;
+        if (editingCardId === idToDelete) {
+          editingCardId = null;
+        }
+      } catch (err) {
+        onError(err instanceof Error ? err.message : String(err));
       }
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    if (selectedGroupId) {
+      const idToDelete = selectedGroupId;
+      try {
+        await adapter.deleteGroup(idToDelete);
+        selectedGroupId = null;
+        if (editingGroupId === idToDelete) {
+          editingGroupId = null;
+        }
+        await refreshCanvasItems(trip.id);
+      } catch (err) {
+        onError(err instanceof Error ? err.message : String(err));
+      }
     }
   }
 
@@ -477,7 +624,9 @@
   function handleViewportPointerDown(event: PointerEvent) {
     if (event.button !== 0) return;
     selectedCardId = null;
+    selectedGroupId = null;
     editingCardId = null;
+    editingGroupId = null;
     panDragState = {
       startClientX: event.clientX,
       startClientY: event.clientY,
@@ -495,12 +644,53 @@
     event.stopPropagation();
     selectedCardId = card.id;
     suppressNextImageClick = false;
+    selectedGroupId = null;
     dragState = {
+      kind: "card",
       cardId: card.id,
       startClientX: event.clientX,
       startClientY: event.clientY,
       origPosX: card.posX,
       origPosY: card.posY,
+      origGroupId: card.groupId,
+      moved: false,
+    };
+  }
+
+  function handleGroupPointerDown(event: PointerEvent, group: Group) {
+    if (event.button !== 0 || editingGroupId === group.id) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select, [role='separator']")) return;
+
+    event.stopPropagation();
+    selectedGroupId = group.id;
+    selectedCardId = null;
+    dragState = {
+      kind: "group",
+      groupId: group.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origPosX: group.posX,
+      origPosY: group.posY,
+      origParentGroupId: group.parentGroupId,
+      moved: false,
+    };
+  }
+
+  function handleWrapWidthPointerDown(event: PointerEvent, group: Group) {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    const el = document.querySelector<HTMLElement>(`[data-group-id="${group.id}"]`);
+    const measuredWidth = el?.getBoundingClientRect().width ?? 0;
+    const origWidth = group.wrapWidth ?? (measuredWidth > 0 ? measuredWidth : 480);
+
+    selectedGroupId = group.id;
+    selectedCardId = null;
+    dragState = {
+      kind: "wrapWidth",
+      groupId: group.id,
+      startClientX: event.clientX,
+      origWidth,
       moved: false,
     };
   }
@@ -550,9 +740,9 @@
         void handlePasteFromClipboard();
         return;
       }
-      if ((event.key === "Delete" || event.key === "Backspace") && selectedCardId) {
+      if ((event.key === "Delete" || event.key === "Backspace") && hasSelection) {
         event.preventDefault();
-        void handleDeleteSelectedCard();
+        void handleDeleteSelected();
       }
     };
 
@@ -587,19 +777,64 @@
         return;
       }
       if (!dragState) return;
+
+      if (dragState.kind === "wrapWidth") {
+        const dx = (event.clientX - dragState.startClientX) / zoom;
+        if (!dragState.moved && Math.abs(dx) < 1) return;
+        dragState.moved = true;
+        const activeGroupId = dragState.groupId;
+        const nextWidth = Math.max(280, Math.min(1400, Math.round(dragState.origWidth + dx)));
+        groups = groups.map((g) =>
+          g.id === activeGroupId ? { ...g, wrapWidth: nextWidth } : g
+        );
+        return;
+      }
+
       const dx = (event.clientX - dragState.startClientX) / zoom;
       const dy = (event.clientY - dragState.startClientY) / zoom;
       if (!dragState.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-
       dragState.moved = true;
-      const nextX = Math.round((dragState.origPosX + dx) * 100) / 100;
-      const nextY = Math.round((dragState.origPosY + dy) * 100) / 100;
-      cards = cards.map((c) =>
-        c.id === dragState!.cardId ? { ...c, posX: nextX, posY: nextY } : c
+
+      if (dragState.kind === "card") {
+        dropTargetGroupId = findDropTargetGroupId(event.clientX, event.clientY);
+        dropRejectedGroupId = null;
+
+        if (dragState.origGroupId === null) {
+          const activeCardId = dragState.cardId;
+          const nextX = Math.round((dragState.origPosX + dx) * 100) / 100;
+          const nextY = Math.round((dragState.origPosY + dy) * 100) / 100;
+          cards = cards.map((c) =>
+            c.id === activeCardId ? { ...c, posX: nextX, posY: nextY } : c
+          );
+        }
+        return;
+      }
+
+      // Group drag
+      const activeGroupId = dragState.groupId;
+      const targetGid = findDropTargetGroupId(
+        event.clientX,
+        event.clientY,
+        activeGroupId
       );
+      if (targetGid && isGroupDescendant(groups, activeGroupId, targetGid)) {
+        dropRejectedGroupId = targetGid;
+        dropTargetGroupId = null;
+      } else {
+        dropRejectedGroupId = null;
+        dropTargetGroupId = targetGid;
+      }
+
+      if (dragState.origParentGroupId === null) {
+        const nextX = Math.round((dragState.origPosX + dx) * 100) / 100;
+        const nextY = Math.round((dragState.origPosY + dy) * 100) / 100;
+        groups = groups.map((g) =>
+          g.id === activeGroupId ? { ...g, posX: nextX, posY: nextY } : g
+        );
+      }
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (event: PointerEvent) => {
       if (resizeState) {
         const finishedResize = resizeState;
         resizeState = null;
@@ -629,16 +864,130 @@
       }
       if (!dragState) return;
       const finished = dragState;
+      const hoveredTargetGroupId = dropTargetGroupId;
+      const hoveredRejectedGroupId = dropRejectedGroupId;
       dragState = null;
-      if (finished.moved) {
+      dropTargetGroupId = null;
+      dropRejectedGroupId = null;
+
+      if (!finished.moved) return;
+
+      if (finished.kind === "card") {
         suppressNextImageClick = true;
-        const movedCard = cards.find((c) => c.id === finished.cardId);
-        if (movedCard) {
+      }
+
+      if (finished.kind === "wrapWidth") {
+        const resizedGroup = groups.find((g) => g.id === finished.groupId);
+        if (resizedGroup) {
           void adapter
-            .updateCardPosition({
-              id: movedCard.id,
-              posX: movedCard.posX,
-              posY: movedCard.posY,
+            .updateGroupWrapWidth({
+              id: resizedGroup.id,
+              wrapWidth: resizedGroup.wrapWidth,
+            })
+            .catch((err) => {
+              onError(err instanceof Error ? err.message : String(err));
+            });
+        }
+        return;
+      }
+
+      if (finished.kind === "card") {
+        if (hoveredTargetGroupId) {
+          const targetIndex = computeDropTargetIndex(
+            hoveredTargetGroupId,
+            event.clientX,
+            event.clientY,
+            finished.cardId
+          );
+          void adapter
+            .moveCard({
+              cardId: finished.cardId,
+              targetGroupId: hoveredTargetGroupId,
+              targetIndex,
+            })
+            .then(() => refreshCanvasItems(trip.id))
+            .catch((err) => {
+              onError(err instanceof Error ? err.message : String(err));
+            });
+        } else if (finished.origGroupId !== null) {
+          const world = clientToWorld(event.clientX, event.clientY);
+          void adapter
+            .moveCard({
+              cardId: finished.cardId,
+              targetGroupId: null,
+              posX: world.x,
+              posY: world.y,
+            })
+            .then(() => refreshCanvasItems(trip.id))
+            .catch((err) => {
+              onError(err instanceof Error ? err.message : String(err));
+            });
+        } else {
+          const movedCard = cards.find((c) => c.id === finished.cardId);
+          if (movedCard) {
+            void adapter
+              .updateCardPosition({
+                id: movedCard.id,
+                posX: movedCard.posX,
+                posY: movedCard.posY,
+              })
+              .catch((err) => {
+                onError(err instanceof Error ? err.message : String(err));
+              });
+          }
+        }
+        return;
+      }
+
+      // Group pointerup
+      if (hoveredRejectedGroupId) {
+        onError("Cannot move a group into itself or its descendants");
+        groups = groups.map((g) =>
+          g.id === finished.groupId
+            ? { ...g, posX: finished.origPosX, posY: finished.origPosY }
+            : g
+        );
+        return;
+      }
+
+      if (hoveredTargetGroupId) {
+        const targetIndex = computeDropTargetIndex(
+          hoveredTargetGroupId,
+          event.clientX,
+          event.clientY,
+          finished.groupId
+        );
+        void adapter
+          .moveGroup({
+            groupId: finished.groupId,
+            targetParentGroupId: hoveredTargetGroupId,
+            targetIndex,
+          })
+          .then(() => refreshCanvasItems(trip.id))
+          .catch((err) => {
+            onError(err instanceof Error ? err.message : String(err));
+          });
+      } else if (finished.origParentGroupId !== null) {
+        const world = clientToWorld(event.clientX, event.clientY);
+        void adapter
+          .moveGroup({
+            groupId: finished.groupId,
+            targetParentGroupId: null,
+            posX: world.x,
+            posY: world.y,
+          })
+          .then(() => refreshCanvasItems(trip.id))
+          .catch((err) => {
+            onError(err instanceof Error ? err.message : String(err));
+          });
+      } else {
+        const movedGroup = groups.find((g) => g.id === finished.groupId);
+        if (movedGroup) {
+          void adapter
+            .updateGroupPosition({
+              id: movedGroup.id,
+              posX: movedGroup.posX,
+              posY: movedGroup.posY,
             })
             .catch((err) => {
               onError(err instanceof Error ? err.message : String(err));
@@ -676,6 +1025,13 @@
         class="px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition"
       >
         + Add Card
+      </button>
+      <button
+        type="button"
+        onclick={handleAddGroup}
+        class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition"
+      >
+        + Add Group
       </button>
       <button
         type="button"
@@ -725,8 +1081,8 @@
       <div class="w-px h-4 bg-slate-200 mx-1"></div>
       <button
         type="button"
-        disabled={!selectedCardId}
-        onclick={handleDeleteSelectedCard}
+        disabled={!hasSelection}
+        onclick={handleDeleteSelected}
         class="px-2.5 py-1 text-xs font-medium rounded-md border border-red-200 text-red-600 bg-white hover:bg-red-50 disabled:opacity-40 disabled:pointer-events-none transition"
       >
         Delete
@@ -750,171 +1106,68 @@
       class="absolute top-0 left-0 will-change-transform"
       style="transform: translate3d({panX}px, {panY}px, 0) scale({zoom}); transform-origin: 0 0;"
     >
-      {#each cards as card (card.id)}
-        <article
-          data-testid="canvas-card"
-          onpointerdown={(e) => handleCardPointerDown(e, card)}
-          ondblclick={(e) => {
-            e.stopPropagation();
-            startEditingCard(card);
-          }}
-          style="left: {card.posX}px; top: {card.posY}px; width: {card.width}px;"
-          class="absolute rounded-xl bg-white border shadow-sm p-3 transition-shadow cursor-grab active:cursor-grabbing {selectedCardId === card.id
-            ? 'border-blue-500 ring-2 ring-blue-500/20 shadow-md'
-            : 'border-slate-200 hover:shadow'}"
-        >
-          {#if editingCardId === card.id}
-            <form
-              onsubmit={saveEditingCard}
-              class="space-y-2"
-            >
-              <div>
-                <label for="card-title-{card.id}" class="sr-only">Card Title</label>
-                <input
-                  id="card-title-{card.id}"
-                  type="text"
-                  bind:value={editTitle}
-                  placeholder="Title"
-                  class="w-full px-2 py-1 text-xs font-medium rounded border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              <div>
-                <label for="card-notes-{card.id}" class="sr-only">Card Notes</label>
-                <textarea
-                  id="card-notes-{card.id}"
-                  rows="3"
-                  bind:value={editNotes}
-                  placeholder="Notes"
-                  class="w-full px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                ></textarea>
-              </div>
-              <div>
-                <label for="card-url-{card.id}" class="sr-only">Source URL</label>
-                <input
-                  id="card-url-{card.id}"
-                  type="url"
-                  bind:value={editSourceUrl}
-                  placeholder="https://..."
-                  class="w-full px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              <div class="flex items-center justify-between gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onclick={() => handlePickImageForCard(card.id)}
-                  class="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
-                >
-                  {card.imagePath ? "Replace Image" : "Attach Image"}
-                </button>
-                <div class="flex gap-1.5">
-                  <button
-                    type="button"
-                    onclick={cancelEditingCard}
-                    class="px-2 py-1 text-[11px] rounded border border-slate-300 text-slate-600 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    class="px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600 text-white hover:bg-blue-700"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-            </form>
-          {:else}
-            {#if card.imagePath}
-              <div
-                class="relative mb-2 rounded-lg overflow-hidden bg-slate-100 group"
-                style="height: {card.imageHeight}px;"
-              >
-                <button
-                  type="button"
-                  aria-label="Open image lightbox"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    if (suppressNextImageClick) {
-                      suppressNextImageClick = false;
-                      return;
-                    }
-                    lightboxCardId = card.id;
-                  }}
-                  class="block w-full h-full p-0 border-0 bg-transparent cursor-zoom-in"
-                >
-                  <img
-                    src={adapter.resolveImageSrc(card.imagePath)}
-                    alt={card.title ?? "Trip inspiration"}
-                    class="w-full h-full {card.imageFit === 'fit' ? 'object-contain' : 'object-cover'}"
-                    draggable="false"
-                  />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Toggle image fit"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    void toggleCardImageFit(card);
-                  }}
-                  class="absolute top-1.5 right-1.5 px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-900/70 text-white hover:bg-slate-900 transition"
-                >
-                  {card.imageFit === "fit" ? "Fit" : "Fill"}
-                </button>
-              </div>
-            {/if}
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                {#if card.title}
-                  <h3 class="text-sm font-semibold text-slate-900 break-words">{card.title}</h3>
-                {/if}
-              </div>
-              <button
-                type="button"
-                aria-label="Edit card"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  startEditingCard(card);
-                }}
-                class="shrink-0 px-1.5 py-0.5 text-[11px] font-medium rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
-              >
-                Edit
-              </button>
-            </div>
-            {#if card.notes}
-              <p class="text-xs text-slate-600 whitespace-pre-wrap break-words {card.title ? 'mt-1.5' : ''}">
-                {card.notes}
-              </p>
-            {/if}
-            {#if card.sourceUrl}
-              <button
-                type="button"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  if (card.sourceUrl) void adapter.openExternalUrl(card.sourceUrl);
-                }}
-                class="mt-2 inline-flex items-center gap-1 max-w-full text-[11px] font-medium text-blue-600 hover:text-blue-800 hover:underline truncate"
-                title={card.sourceUrl}
-              >
-                {formatDisplayUrl(card.sourceUrl)}
-              </button>
-            {/if}
-            {#if !card.imagePath && !card.title && !card.notes && !card.sourceUrl}
-              <p class="text-xs italic text-slate-400 mt-1">Empty Card — double-click to edit</p>
-            {/if}
-          {/if}
-          <div
-            data-testid="card-resize-handle"
-            role="separator"
-            aria-label="Resize card"
-            onpointerdown={(e) => handleResizePointerDown(e, card)}
-            class="absolute bottom-1 right-1 w-3.5 h-3.5 cursor-nwse-resize rounded-sm flex items-end justify-end p-0.5 text-slate-300 hover:text-blue-500 transition"
-            title="Drag to resize"
-          >
-            <svg viewBox="0 0 10 10" class="w-2.5 h-2.5 fill-current">
-              <path d="M9 1v8H1L9 1z" />
-            </svg>
-          </div>
-        </article>
+      {#each rootGroups as group (group.id)}
+        <GroupNode
+          {group}
+          allGroups={groups}
+          allCards={cards}
+          {selectedGroupId}
+          {selectedCardId}
+          {editingGroupId}
+          {editingCardId}
+          {dropTargetGroupId}
+          {dropRejectedGroupId}
+          {editGroupTitle}
+          {editGroupColor}
+          editCardTitle={editTitle}
+          editCardNotes={editNotes}
+          editCardSourceUrl={editSourceUrl}
+          onEditGroupTitleChange={(v) => (editGroupTitle = v)}
+          onEditGroupColorChange={(v) => (editGroupColor = v)}
+          onEditCardTitleChange={(v) => (editTitle = v)}
+          onEditCardNotesChange={(v) => (editNotes = v)}
+          onEditCardSourceUrlChange={(v) => (editSourceUrl = v)}
+          onGroupPointerDown={handleGroupPointerDown}
+          onWrapWidthPointerDown={handleWrapWidthPointerDown}
+          onStartEditGroup={startEditingGroup}
+          onSaveEditGroup={saveEditingGroup}
+          onCancelEditGroup={cancelEditingGroup}
+          onCardPointerDown={handleCardPointerDown}
+          onStartEditCard={startEditingCard}
+          onSaveEditCard={saveEditingCard}
+          onCancelEditCard={cancelEditingCard}
+          onOpenUrl={(url) => void adapter.openExternalUrl(url)}
+          resolveImageSrc={(path) => adapter.resolveImageSrc(path)}
+          onPickImageCard={(cardId) => void handlePickImageForCard(cardId)}
+          onOpenLightbox={handleOpenLightbox}
+          onToggleImageFit={(card) => void toggleCardImageFit(card)}
+          onResizeCardPointerDown={handleResizePointerDown}
+        />
+      {/each}
+
+      {#each rootCards as card (card.id)}
+        <CardNode
+          {card}
+          nested={false}
+          selected={selectedCardId === card.id}
+          editing={editingCardId === card.id}
+          {editTitle}
+          {editNotes}
+          {editSourceUrl}
+          onEditTitleChange={(v) => (editTitle = v)}
+          onEditNotesChange={(v) => (editNotes = v)}
+          onEditSourceUrlChange={(v) => (editSourceUrl = v)}
+          onPointerDown={handleCardPointerDown}
+          onStartEdit={startEditingCard}
+          onSaveEdit={saveEditingCard}
+          onCancelEdit={cancelEditingCard}
+          onOpenUrl={(url) => void adapter.openExternalUrl(url)}
+          resolveImageSrc={(path) => adapter.resolveImageSrc(path)}
+          onPickImage={(cardId) => void handlePickImageForCard(cardId)}
+          onOpenLightbox={handleOpenLightbox}
+          onToggleImageFit={(c) => void toggleCardImageFit(c)}
+          onResizePointerDown={handleResizePointerDown}
+        />
       {/each}
     </div>
   </section>
