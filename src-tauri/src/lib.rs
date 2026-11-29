@@ -3,11 +3,17 @@ pub mod itinerary;
 pub mod vault;
 
 pub fn run() {
-    let vault_root =
-        vault::VaultService::default_vault_root().expect("Failed to resolve ~/TripVault");
+    let vault_root = boundary_vault_root().unwrap_or_else(|| {
+        vault::VaultService::default_vault_root().expect("Failed to resolve ~/TripVault")
+    });
     let service = vault::VaultService::open(vault_root).expect("Failed to initialize Vault");
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    #[cfg(feature = "boundary-tests")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+
+    builder
         .manage(service)
         .invoke_handler(tauri::generate_handler![
             commands::get_vault_path,
@@ -56,4 +62,14 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+fn boundary_vault_root() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "boundary-tests")]
+    {
+        return std::env::var_os("TRIP_PLANNER_BOUNDARY_VAULT_ROOT").map(std::path::PathBuf::from);
+    }
+
+    #[cfg(not(feature = "boundary-tests"))]
+    None
 }
