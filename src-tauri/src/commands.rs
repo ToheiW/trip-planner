@@ -47,6 +47,17 @@ pub fn get_trip_schedule_days(
 }
 
 #[tauri::command]
+pub fn reorder_days(
+    vault: State<'_, VaultService>,
+    trip_id: String,
+    day_ids: Vec<String>,
+) -> Result<(), String> {
+    vault
+        .reorder_days(&trip_id, &day_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn create_section(
     vault: State<'_, VaultService>,
     day_id: String,

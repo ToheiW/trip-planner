@@ -376,4 +376,156 @@ describe("Trip Planner App Shell", () => {
       expect(screen.queryByText("Flight arrives 11:15am")).not.toBeInTheDocument();
     });
   });
+
+  it("drags Day tabs to reorder whole days atomically and updates date labels", async () => {
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [
+        makeTrip({ id: "t1", title: "Siquijor", startDate: "2026-06-12", dayCount: 3 }),
+      ],
+    });
+    const days = await adapter.getTripScheduleDays("t1");
+    const d1Morning = await adapter.createSection(days[0].id, "Morning");
+    await adapter.createStandaloneEntry({
+      sectionId: d1Morning.id,
+      title: "Ferry to Siquijor",
+      notes: null,
+    });
+    const d2Evening = await adapter.createSection(days[1].id, "Evening");
+    await adapter.createStandaloneEntry({
+      sectionId: d2Evening.id,
+      title: "Sunset at Paliton",
+      notes: null,
+    });
+    await adapter.createStandaloneEntry({
+      sectionId: days[2].sections[0].id,
+      title: "Cambugahay Falls",
+      notes: null,
+    });
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Siquijor" })).toBeInTheDocument();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    await screen.findByRole("complementary", { name: /Schedule/i });
+
+    const day1Tab = screen.getByRole("tab", { name: "Day 1 · Fri Jun 12" });
+    const day3Tab = screen.getByRole("tab", { name: "Day 3 · Sun Jun 14" });
+    expect(day1Tab).toHaveAttribute("aria-selected", "true");
+
+    // Drag Day 3 tab onto Day 1 tab -> Day 3 becomes Day 1 (Fri Jun 12), old Day 1 becomes Day 2 (Sat Jun 13)
+    await fireEvent.dragStart(day3Tab);
+    await fireEvent.dragOver(day1Tab);
+    await fireEvent.drop(day1Tab);
+
+    await waitFor(() => {
+      const tabs = screen.getAllByRole("tab").map((t) => t.textContent?.trim());
+      expect(tabs).toEqual([
+        "Day 1 · Fri Jun 12",
+        "Day 2 · Sat Jun 13",
+        "Day 3 · Sun Jun 14",
+      ]);
+    });
+
+    // Old Day 1 (now Day 2) should still be selected and still have Morning -> Ferry to Siquijor
+    const newDay2Tab = screen.getByRole("tab", { name: "Day 2 · Sat Jun 13" });
+    expect(newDay2Tab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("region", { name: "Morning" })).toHaveTextContent(
+      "Ferry to Siquijor"
+    );
+
+    // New Day 1 (old Day 3) should have Cambugahay Falls in All-Day
+    await fireEvent.click(screen.getByRole("tab", { name: "Day 1 · Fri Jun 12" }));
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "All-Day" })).toHaveTextContent(
+        "Cambugahay Falls"
+      );
+    });
+
+    // New Day 3 (old Day 2) should have Evening -> Sunset at Paliton
+    await fireEvent.click(screen.getByRole("tab", { name: "Day 3 · Sun Jun 14" }));
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Evening" })).toHaveTextContent(
+        "Sunset at Paliton"
+      );
+    });
+  });
+
+  it("trims empty trailing days directly and prompts with rescue or delete when trimmed days have Schedule Entries", async () => {
+    const adapter = new InMemoryPlatformAdapter({
+      initialTrips: [makeTrip({ id: "t1", title: "Siquijor", dayCount: 4 })],
+    });
+    const days = await adapter.getTripScheduleDays("t1");
+    await adapter.createStandaloneEntry({
+      sectionId: days[1].sections[0].id,
+      title: "Day 2 Stay",
+      notes: null,
+    });
+    const d3Morning = await adapter.createSection(days[2].id, "Morning");
+    await adapter.createStandaloneEntry({
+      sectionId: d3Morning.id,
+      title: "Day 3 Dive",
+      notes: null,
+    });
+    // Day 4 is empty
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Siquijor" })).toBeInTheDocument();
+    });
+
+    // 1. Trimming empty Day 4 (4 -> 3) saves directly without confirmation prompt
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    await fireEvent.input(screen.getByLabelText(/Days/i), { target: { value: "3" } });
+    await fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/3 days · Starts/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("dialog", { name: /Trim Trip Days/i })).not.toBeInTheDocument();
+
+    // 2. Trimming non-empty Day 3 (3 -> 2) opens confirmation prompt; choose "Move to Last Day's All-Day"
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    await fireEvent.input(screen.getByLabelText(/Days/i), { target: { value: "2" } });
+    await fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+
+    const trimDialog = await screen.findByRole("dialog", { name: /Trim Trip Days/i });
+    expect(trimDialog).toHaveTextContent(/1 Schedule Entry/i);
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: /Move to Last Day's All-Day/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Trim Trip Days/i })).not.toBeInTheDocument();
+      expect(screen.getByText(/2 days · Starts/i)).toBeInTheDocument();
+    });
+
+    // Open Schedule and verify Day 2 All-Day now has both Day 2 Stay and rescued Day 3 Dive
+    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    await fireEvent.click(await screen.findByRole("tab", { name: /Day 2/i }));
+    await waitFor(() => {
+      const allDay = screen.getByRole("region", { name: "All-Day" });
+      expect(allDay).toHaveTextContent("Day 2 Stay");
+      expect(allDay).toHaveTextContent("Day 3 Dive");
+    });
+
+    // 3. Trimming non-empty Day 2 (2 -> 1) opens confirmation prompt; choose "Delete Entries"
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    await fireEvent.input(screen.getByLabelText(/^Days$/i), { target: { value: "1" } });
+    await fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+
+    const deletePrompt = await screen.findByRole("dialog", { name: /Trim Trip Days/i });
+    expect(deletePrompt).toHaveTextContent(/2 Schedule Entries/i);
+
+    await fireEvent.click(screen.getByRole("button", { name: /Delete Entries/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Trim Trip Days/i })).not.toBeInTheDocument();
+      expect(screen.getByText(/1 day · Starts/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Day 2 Stay")).not.toBeInTheDocument();
+    expect(screen.queryByText("Day 3 Dive")).not.toBeInTheDocument();
+  });
 });

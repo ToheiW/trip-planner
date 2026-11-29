@@ -17,6 +17,7 @@ export interface PlatformAdapter {
   updateTrip(input: UpdateTripInput): Promise<Trip>;
   deleteTrip(tripId: string): Promise<void>;
   getTripScheduleDays(tripId: string): Promise<ScheduleDay[]>;
+  reorderDays(tripId: string, dayIds: string[]): Promise<void>;
   createSection(dayId: string, name: string): Promise<Section>;
   renameSection(sectionId: string, name: string): Promise<Section>;
   reorderSections(dayId: string, sectionIds: string[]): Promise<void>;

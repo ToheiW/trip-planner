@@ -41,11 +41,14 @@ export interface CreateTripInput {
   dayCount?: number;
 }
 
+export type TrimDaysMode = "move_to_last_day_all_day" | "delete_entries";
+
 export interface UpdateTripInput {
   id: string;
   title: string;
   startDate: string | null;
   dayCount?: number;
+  trimMode?: TrimDaysMode;
 }
 
 export interface CreateStandaloneEntryInput {
