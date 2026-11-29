@@ -626,7 +626,7 @@ describe("Trip Planner App Shell", () => {
     const drawer = await screen.findByRole("complementary", { name: "Schedule" });
 
     // Select Card A and click Delete -> confirmation dialog appears
-    const canvasViewport = screen.getByTestId("canvas-viewport");
+    const canvasViewport = screen.getByTestId("canvas-surface");
     await fireEvent.pointerDown(within(canvasViewport).getByText("Ferry Ticket"), { button: 0 });
     await fireEvent.pointerUp(window);
     await fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));

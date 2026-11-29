@@ -16,8 +16,8 @@
     findDropTargetGroupId,
     isGroupDescendant,
   } from "../canvas/groups";
-  import CardNode from "./CardNode.svelte";
-  import GroupNode from "./GroupNode.svelte";
+  import CardItem from "./CardItem.svelte";
+  import GroupContainer from "./GroupContainer.svelte";
 
   let {
     trip,
@@ -66,7 +66,7 @@
   let panY = $state(0);
   let zoom = $state(1);
 
-  let viewportEl = $state<HTMLElement | null>(null);
+  let canvasSurfaceEl = $state<HTMLElement | null>(null);
   let loadedTripId = $state<string | null>(null);
 
   type DragState =
@@ -177,16 +177,16 @@
     return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
   }
 
-  function getViewportSize(): { width: number; height: number } {
-    const rect = viewportEl?.getBoundingClientRect();
+  function getCanvasSurfaceSize(): { width: number; height: number } {
+    const rect = canvasSurfaceEl?.getBoundingClientRect();
     return {
       width: rect && rect.width > 0 ? rect.width : 900,
       height: rect && rect.height > 0 ? rect.height : 600,
     };
   }
 
-  function getViewportCenterWorld(): { x: number; y: number } {
-    const { width, height } = getViewportSize();
+  function getCanvasCenterWorld(): { x: number; y: number } {
+    const { width, height } = getCanvasSurfaceSize();
     return {
       x: Math.round((width / 2 - panX) / zoom - 120),
       y: Math.round((height / 2 - panY) / zoom - 60),
@@ -194,7 +194,7 @@
   }
 
   function clientToWorld(clientX: number, clientY: number): { x: number; y: number } {
-    const rect = viewportEl?.getBoundingClientRect();
+    const rect = canvasSurfaceEl?.getBoundingClientRect();
     const localX = rect ? clientX - rect.left : clientX;
     const localY = rect ? clientY - rect.top : clientY;
     return {
@@ -290,7 +290,7 @@
       maxY = Math.max(maxY, g.posY + 240);
     }
 
-    const { width: vw, height: vh } = getViewportSize();
+    const { width: vw, height: vh } = getCanvasSurfaceSize();
     const padding = 64;
     const contentW = Math.max(1, maxX - minX);
     const contentH = Math.max(1, maxY - minY);
@@ -308,7 +308,7 @@
   }
 
   async function handleAddBlankCard() {
-    const center = getViewportCenterWorld();
+    const center = getCanvasCenterWorld();
     const offset = (cards.length % 5) * 20;
     try {
       const created = await adapter.createCard({
@@ -328,7 +328,7 @@
   }
 
   async function handleAddGroup() {
-    const center = getViewportCenterWorld();
+    const center = getCanvasCenterWorld();
     const offset = (groups.length % 5) * 24;
     const color = GROUP_COLORS[groups.length % GROUP_COLORS.length].key;
     try {
@@ -445,7 +445,7 @@
           cards = cards.map((c) => (c.id === updated.id ? updated : c));
           return;
         }
-        const center = getViewportCenterWorld();
+        const center = getCanvasCenterWorld();
         const offset = (cards.length % 5) * 20;
         const created = await adapter.createCardFromImageBytes({
           tripId: trip.id,
@@ -477,7 +477,7 @@
         }
       }
 
-      const center = getViewportCenterWorld();
+      const center = getCanvasCenterWorld();
       const offset = (cards.length % 5) * 20;
       const created = await adapter.createCard(
         parsed.kind === "url"
@@ -553,7 +553,7 @@
     try {
       const paths = await adapter.pickImageFiles({ multiple: true });
       if (paths.length === 0) return;
-      const center = getViewportCenterWorld();
+      const center = getCanvasCenterWorld();
       await importImageFilesAt(paths, center);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -666,7 +666,7 @@
   function handleViewportWheel(event: WheelEvent) {
     event.preventDefault();
     if (event.ctrlKey) {
-      const rect = viewportEl?.getBoundingClientRect();
+      const rect = canvasSurfaceEl?.getBoundingClientRect();
       const cursorX = rect ? event.clientX - rect.left : event.clientX;
       const cursorY = rect ? event.clientY - rect.top : event.clientY;
       const worldX = (cursorX - panX) / zoom;
@@ -1153,8 +1153,8 @@
   </div>
 
   <section
-    bind:this={viewportEl}
-    data-testid="canvas-viewport"
+    bind:this={canvasSurfaceEl}
+    data-testid="canvas-surface"
     aria-label="Canvas"
     onwheel={handleViewportWheel}
     onpointerdown={handleViewportPointerDown}
@@ -1169,7 +1169,7 @@
       style="transform: translate3d({panX}px, {panY}px, 0) scale({zoom}); transform-origin: 0 0;"
     >
       {#each rootGroups as group (group.id)}
-        <GroupNode
+        <GroupContainer
           {group}
           allGroups={groups}
           allCards={cards}
@@ -1220,7 +1220,7 @@
       {/each}
 
       {#each rootCards as card (card.id)}
-        <CardNode
+        <CardItem
           {card}
           nested={false}
           selected={selectedCardId === card.id}

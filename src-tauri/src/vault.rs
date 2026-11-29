@@ -1070,22 +1070,7 @@ impl VaultService {
             VaultError::NotFound(format!("Section {} not found", input.section_id))
         })?;
 
-        let card: Card = conn
-            .query_row(
-                "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                        image_path, image_fit, pos_x, pos_y, width, image_height,
-                        created_at, updated_at
-                 FROM cards
-                 WHERE id = ?1",
-                params![input.card_id],
-                row_to_card,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    VaultError::NotFound(format!("Card {} not found", input.card_id))
-                }
-                other => VaultError::Db(other),
-            })?;
+        let card = fetch_card_row(&conn, &input.card_id)?;
 
         if card.trip_id != section_trip_id {
             return Err(VaultError::Validation(
@@ -1348,17 +1333,7 @@ impl VaultService {
             ],
         )?;
 
-        let card = conn.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE id = ?1",
-            params![card_id],
-            row_to_card,
-        )?;
-
-        Ok(card)
+        fetch_card_row(&conn, &card_id)
     }
 
     pub fn update_card(&self, input: UpdateCardInput) -> Result<Card, VaultError> {
@@ -1382,16 +1357,7 @@ impl VaultService {
             return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
         }
 
-        let card = conn.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE id = ?1",
-            params![input.id],
-            row_to_card,
-        )?;
-        Ok(card)
+        fetch_card_row(&conn, &input.id)
     }
 
     pub fn update_card_position(
@@ -1412,16 +1378,7 @@ impl VaultService {
             return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
         }
 
-        let card = conn.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE id = ?1",
-            params![input.id],
-            row_to_card,
-        )?;
-        Ok(card)
+        fetch_card_row(&conn, &input.id)
     }
 
     pub fn update_card_image_fit(
@@ -1449,16 +1406,7 @@ impl VaultService {
             return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
         }
 
-        let card = conn.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE id = ?1",
-            params![input.id],
-            row_to_card,
-        )?;
-        Ok(card)
+        fetch_card_row(&conn, &input.id)
     }
 
     pub fn update_card_size(&self, input: UpdateCardSizeInput) -> Result<Card, VaultError> {
@@ -1484,16 +1432,7 @@ impl VaultService {
             return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
         }
 
-        let card = conn.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE id = ?1",
-            params![input.id],
-            row_to_card,
-        )?;
-        Ok(card)
+        fetch_card_row(&conn, &input.id)
     }
 
     pub fn delete_card(
@@ -1508,22 +1447,7 @@ impl VaultService {
 
         let tx = conn.transaction()?;
 
-        let card: Card = tx
-            .query_row(
-                "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                        image_path, image_fit, pos_x, pos_y, width, image_height,
-                        created_at, updated_at
-                 FROM cards
-                 WHERE id = ?1",
-                params![card_id],
-                row_to_card,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    VaultError::NotFound(format!("Card {card_id} not found"))
-                }
-                other => VaultError::Db(other),
-            })?;
+        let card = fetch_card_row(&tx, card_id)?;
 
         let linked_entries: Vec<(String, String, Option<String>)> = {
             let mut stmt = tx.prepare(
@@ -1627,29 +1551,14 @@ impl VaultService {
 
         self.cleanup_orphan_asset(&conn, old_image_path.as_deref())?;
 
-        let card = conn.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE id = ?1",
-            params![input.card_id],
-            row_to_card,
-        )?;
-        Ok(card)
+        fetch_card_row(&conn, &input.card_id)
     }
 
     pub fn attach_image_file_to_card(
         &self,
         input: AttachImageFileInput,
     ) -> Result<Card, VaultError> {
-        let src = std::path::Path::new(&input.file_path);
-        let ext = src
-            .extension()
-            .and_then(|e| e.to_str())
-            .ok_or_else(|| VaultError::Validation("Image file must have a valid extension".into()))?;
-        let ext = normalize_image_extension(ext)?;
-        let bytes = fs::read(src)?;
+        let (bytes, ext) = read_validated_image_file(std::path::Path::new(&input.file_path))?;
 
         self.attach_image_bytes_to_card(AttachImageBytesInput {
             card_id: input.card_id,
@@ -1731,29 +1640,14 @@ impl VaultService {
             return Err(err.into());
         }
 
-        let card = conn.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards
-             WHERE id = ?1",
-            params![card_id],
-            row_to_card,
-        )?;
-        Ok(card)
+        fetch_card_row(&conn, &card_id)
     }
 
     pub fn create_card_from_image_file(
         &self,
         input: CreateCardFromImageFileInput,
     ) -> Result<Card, VaultError> {
-        let src = std::path::Path::new(&input.file_path);
-        let ext = src
-            .extension()
-            .and_then(|e| e.to_str())
-            .ok_or_else(|| VaultError::Validation("Image file must have a valid extension".into()))?;
-        let ext = normalize_image_extension(ext)?;
-        let bytes = fs::read(src)?;
+        let (bytes, ext) = read_validated_image_file(std::path::Path::new(&input.file_path))?;
 
         self.create_card_from_image_bytes(CreateCardFromImageBytesInput {
             trip_id: input.trip_id,
@@ -2211,21 +2105,7 @@ impl VaultService {
             .map_err(|_| VaultError::Internal("Database lock poisoned".into()))?;
         let tx = conn.transaction()?;
 
-        let existing = tx
-            .query_row(
-                "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                        image_path, image_fit, pos_x, pos_y, width, image_height,
-                        created_at, updated_at
-                 FROM cards WHERE id = ?1",
-                params![input.card_id],
-                row_to_card,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    VaultError::NotFound(format!("Card {} not found", input.card_id))
-                }
-                other => VaultError::Db(other),
-            })?;
+        let existing = fetch_card_row(&tx, &input.card_id)?;
 
         let now = Utc::now().to_rfc3339();
 
@@ -2287,14 +2167,7 @@ impl VaultService {
             }
         }
 
-        let updated = tx.query_row(
-            "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
-                    image_path, image_fit, pos_x, pos_y, width, image_height,
-                    created_at, updated_at
-             FROM cards WHERE id = ?1",
-            params![existing.id],
-            row_to_card,
-        )?;
+        let updated = fetch_card_row(&tx, &existing.id)?;
         tx.commit()?;
         Ok(updated)
     }
@@ -2601,6 +2474,34 @@ fn row_to_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<Group> {
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
     })
+}
+
+fn fetch_card_row(conn: &Connection, card_id: &str) -> Result<Card, VaultError> {
+    conn.query_row(
+        "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+                image_path, image_fit, pos_x, pos_y, width, image_height,
+                created_at, updated_at
+         FROM cards
+         WHERE id = ?1",
+        params![card_id],
+        row_to_card,
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => {
+            VaultError::NotFound(format!("Card {card_id} not found"))
+        }
+        other => VaultError::Db(other),
+    })
+}
+
+fn read_validated_image_file(path: &std::path::Path) -> Result<(Vec<u8>, String), VaultError> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .ok_or_else(|| VaultError::Validation("Image file must have a valid extension".into()))?;
+    let ext = normalize_image_extension(ext)?;
+    let bytes = fs::read(path)?;
+    Ok((bytes, ext))
 }
 
 fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {

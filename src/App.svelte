@@ -12,7 +12,7 @@
     UpdateScheduleEntryInput,
   } from "./lib/domain/types";
   import Canvas from "./lib/components/Canvas.svelte";
-  import ScheduleDrawer from "./lib/components/ScheduleDrawer.svelte";
+  import SchedulePanel from "./lib/components/SchedulePanel.svelte";
 
   let { adapter }: { adapter: PlatformAdapter } = $props();
 
@@ -457,7 +457,7 @@
         />
 
         {#if scheduleOpen}
-          <ScheduleDrawer
+          <SchedulePanel
             trip={activeTrip}
             days={scheduleDays}
             {activeDayId}
