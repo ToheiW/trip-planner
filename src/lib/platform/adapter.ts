@@ -11,6 +11,7 @@ import type {
   CreateStandaloneEntryInput,
   CreateTripInput,
   DeleteCardMode,
+  ExportItineraryInput,
   Group,
   MoveCardInput,
   MoveGroupInput,
@@ -72,6 +73,8 @@ export interface PlatformAdapter {
   readClipboardText(): Promise<string | null>;
   readClipboardImage(): Promise<ClipboardImage | null>;
   pickImageFiles(options?: { multiple?: boolean }): Promise<string[]>;
+  saveItineraryHtml(input: ExportItineraryInput): Promise<string | null>;
+  printItineraryPdf(input: ExportItineraryInput): Promise<void>;
   resolveImageSrc(imagePath: string): string;
   onNativeFileDrop?(
     handler: (paths: string[], position: { x: number; y: number }) => void

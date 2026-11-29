@@ -12,6 +12,7 @@ import type {
   CreateStandaloneEntryInput,
   CreateTripInput,
   DeleteCardMode,
+  ExportItineraryInput,
   Group,
   MoveCardInput,
   MoveGroupInput,
@@ -43,6 +44,9 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
   private pickedImageFiles: string[] = [];
   public storedAssets = new Map<string, number[]>();
   public openedUrls: string[] = [];
+  public exportedHtmlCalls: ExportItineraryInput[] = [];
+  public printedPdfCalls: ExportItineraryInput[] = [];
+  public nextSavedItineraryPath: string | null = "/tmp/itinerary.html";
   private nextId = 1;
 
   constructor(options?: {
@@ -1068,6 +1072,15 @@ export class InMemoryPlatformAdapter implements PlatformAdapter {
       return this.pickedImageFiles.slice(0, 1);
     }
     return [...this.pickedImageFiles];
+  }
+
+  async saveItineraryHtml(input: ExportItineraryInput): Promise<string | null> {
+    this.exportedHtmlCalls.push({ ...input });
+    return this.nextSavedItineraryPath;
+  }
+
+  async printItineraryPdf(input: ExportItineraryInput): Promise<void> {
+    this.printedPdfCalls.push({ ...input });
   }
 
   resolveImageSrc(imagePath: string): string {

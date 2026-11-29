@@ -33,6 +33,8 @@
     onUpdateScheduleEntry,
     onDeleteScheduleEntry,
     onMoveScheduleEntry,
+    onExportHtml,
+    onExportPdf,
   }: {
     trip: Trip;
     days: ScheduleDay[];
@@ -54,6 +56,8 @@
     onUpdateScheduleEntry: (input: UpdateScheduleEntryInput) => Promise<void>;
     onDeleteScheduleEntry: (entryId: string) => Promise<void>;
     onMoveScheduleEntry: (input: MoveScheduleEntryInput) => Promise<void>;
+    onExportHtml: (includeBackupIdeas: boolean) => Promise<void>;
+    onExportPdf: (includeBackupIdeas: boolean) => Promise<void>;
   } = $props();
 
   let activeDay = $derived(
@@ -79,6 +83,28 @@
   let draggedEntryId = $state<string | null>(null);
   let draggedDayId = $state<string | null>(null);
   let dropTargetId = $state<string | null>(null);
+
+  let showExportDialog = $state(false);
+  let includeBackupIdeas = $state(false);
+  let exportingFormat = $state<"html" | "pdf" | null>(null);
+  let exportError = $state<string | null>(null);
+
+  async function handleExport(format: "html" | "pdf") {
+    exportingFormat = format;
+    exportError = null;
+    try {
+      if (format === "html") {
+        await onExportHtml(includeBackupIdeas);
+      } else {
+        await onExportPdf(includeBackupIdeas);
+      }
+      showExportDialog = false;
+    } catch (err) {
+      exportError = err instanceof Error ? err.message : String(err);
+    } finally {
+      exportingFormat = null;
+    }
+  }
 
   let availableQuickPicks = $derived.by(() => {
     if (!activeDay) return [];
@@ -704,5 +730,73 @@
         </button>
       {/if}
     {/if}
+  </div>
+
+  <div class="relative px-4 py-3 border-t border-slate-200 bg-slate-50/80">
+    {#if showExportDialog}
+      <div
+        role="dialog"
+        aria-label="Export Shareable Itinerary"
+        class="mb-3 p-3 rounded-xl border border-slate-200 bg-white shadow-lg space-y-3"
+      >
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-semibold text-slate-900">Export Shareable Itinerary</h3>
+          <button
+            type="button"
+            onclick={() => {
+              showExportDialog = false;
+              exportError = null;
+            }}
+            aria-label="Close export options"
+            class="text-xs text-slate-400 hover:text-slate-700"
+          >
+            ✕
+          </button>
+        </div>
+
+        <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            bind:checked={includeBackupIdeas}
+            class="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+          />
+          <span>Include unscheduled backup ideas</span>
+        </label>
+
+        {#if exportError}
+          <p class="text-xs text-red-600">{exportError}</p>
+        {/if}
+
+        <div class="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={exportingFormat !== null}
+            onclick={() => void handleExport("html")}
+            class="px-3 py-2 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition"
+          >
+            {exportingFormat === "html" ? "Exporting…" : "Offline HTML"}
+          </button>
+          <button
+            type="button"
+            disabled={exportingFormat !== null}
+            onclick={() => void handleExport("pdf")}
+            class="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
+          >
+            {exportingFormat === "pdf" ? "Preparing…" : "Print-Ready PDF"}
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    <button
+      type="button"
+      onclick={() => {
+        showExportDialog = !showExportDialog;
+        exportError = null;
+      }}
+      class="w-full py-2 px-3 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 shadow-xs transition"
+    >
+      Export Shareable Itinerary
+    </button>
   </div>
 </aside>

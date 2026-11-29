@@ -14,6 +14,7 @@ import type {
   CreateStandaloneEntryInput,
   CreateTripInput,
   DeleteCardMode,
+  ExportItineraryInput,
   Group,
   MoveCardInput,
   MoveGroupInput,
@@ -105,6 +106,17 @@ export function createTauriAdapter(): PlatformAdapter {
     readClipboardImage: () => invoke<ClipboardImage | null>("read_clipboard_image"),
     pickImageFiles: (options?: { multiple?: boolean }) =>
       invoke<string[]>("pick_image_files", { multiple: options?.multiple ?? true }),
+    saveItineraryHtml: (input: ExportItineraryInput) =>
+      invoke<string | null>("save_itinerary_html", {
+        tripId: input.tripId,
+        includeBackupIdeas: input.includeBackupIdeas,
+        defaultFilename: input.defaultFilename ?? "itinerary.html",
+      }),
+    printItineraryPdf: (input: ExportItineraryInput) =>
+      invoke<void>("print_itinerary_pdf", {
+        tripId: input.tripId,
+        includeBackupIdeas: input.includeBackupIdeas,
+      }),
     resolveImageSrc: (imagePath: string) => {
       if (!cachedVaultPath) return imagePath;
       const sep = cachedVaultPath.endsWith("/") ? "" : "/";
