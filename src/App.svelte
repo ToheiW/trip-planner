@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import type { PlatformAdapter } from "./lib/platform/adapter";
   import type { Trip } from "./lib/domain/types";
+  import Canvas from "./lib/components/Canvas.svelte";
 
   let { adapter }: { adapter: PlatformAdapter } = $props();
 
@@ -191,17 +192,16 @@
         </div>
       </header>
 
-      <section
-        class="flex-1 relative bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:20px_20px] flex items-center justify-center"
-        aria-label="Canvas"
-      >
-        <div class="px-6 py-4 rounded-xl bg-white/90 border border-slate-200 shadow-sm text-center">
-          <p class="text-sm font-medium text-slate-700">Canvas for {activeTrip.title}</p>
-          <p class="text-xs text-slate-500 mt-1">
-            {activeTrip.dayCount} Schedule {activeTrip.dayCount === 1 ? "day" : "days"} ready
-          </p>
-        </div>
-      </section>
+      <Canvas
+        trip={activeTrip}
+        {adapter}
+        onTripUpdated={(updated) => {
+          trips = trips.map((t) => (t.id === updated.id ? updated : t));
+        }}
+        onError={(msg) => {
+          errorMessage = msg;
+        }}
+      />
     {:else}
       <div class="flex-1 flex flex-col items-center justify-center p-8 text-center">
         <h2 class="text-lg font-semibold text-slate-800">Welcome to Trip Planner</h2>
