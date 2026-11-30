@@ -86,6 +86,12 @@ const IMAGE_EXTENSIONS = new Set([
   "tif", "avif", "svg",
 ]);
 
+function getFileExtension(nameOrPath: string): string {
+  const base = nameOrPath.split(/[\\/]/).pop() ?? nameOrPath;
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+}
+
 function replaceById<T extends { id: string }>(items: T[], replacement: T): T[] {
   return items.map((item) => (item.id === replacement.id ? replacement : item));
 }
@@ -370,12 +376,33 @@ export class VaultState {
   }
 
   async importImageFiles(paths: string[], position: { x: number; y: number }): Promise<Card[]> {
-    const supported = paths.filter((path) => IMAGE_EXTENSIONS.has(path.split(".").pop()?.toLowerCase() ?? ""));
+    const supported = paths.filter((path) => IMAGE_EXTENSIONS.has(getFileExtension(path)));
     const cards: Card[] = [];
     for (let index = 0; index < supported.length; index += 1) {
       cards.push(await this.createCardFromImageFile({
         tripId: this.requireTripId(), filePath: supported[index],
         posX: position.x + index * 24, posY: position.y + index * 24,
+      }));
+    }
+    return cards;
+  }
+
+  async importDroppedImages(files: File[], position: { x: number; y: number }): Promise<Card[]> {
+    const supported = files.filter((file) => {
+      const ext = getFileExtension(file.name);
+      return IMAGE_EXTENSIONS.has(ext) || file.type.startsWith("image/");
+    });
+    const cards: Card[] = [];
+    for (let index = 0; index < supported.length; index += 1) {
+      const file = supported[index];
+      const ext = getFileExtension(file.name);
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      cards.push(await this.createCardFromImageBytes({
+        tripId: this.requireTripId(),
+        bytes,
+        extension: ext || "png",
+        posX: position.x + index * 24,
+        posY: position.y + index * 24,
       }));
     }
     return cards;

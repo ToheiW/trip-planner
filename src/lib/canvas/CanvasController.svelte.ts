@@ -15,7 +15,14 @@ import {
 import type { CanvasInteraction } from "./canvasContext";
 import { isEditableTarget } from "./clipboard";
 import type { CanvasGeometryAdapter } from "./geometry";
-import { isGroupDescendant } from "./groups";
+import { GROUP_COLORS, isGroupDescendant } from "./groups";
+
+export interface CanvasDropInput {
+  clientX: number;
+  clientY: number;
+  dataTransfer?: { files?: ArrayLike<File> | null } | null;
+  preventDefault?: () => void;
+}
 
 export interface CanvasWheelInput {
   deltaX: number;
@@ -750,6 +757,11 @@ export class CanvasController implements CanvasInteraction {
       void this.deleteSelected();
       return true;
     }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
+      event.preventDefault?.();
+      void this.pasteFromClipboard();
+      return true;
+    }
     return false;
   }
 
@@ -970,6 +982,105 @@ export class CanvasController implements CanvasInteraction {
       } catch (err) {
         this.vault.reportError(err);
       }
+    }
+  }
+
+  async addBlankCard(): Promise<void> {
+    const tripId = this.vault.activeTripId;
+    if (!tripId) return;
+    const center = this.getCenterWorld();
+    const offset = (this.vault.cards.length % 5) * 20;
+    try {
+      const created = await this.vault.createCard({
+        tripId,
+        title: null,
+        notes: null,
+        sourceUrl: null,
+        posX: center.x + offset,
+        posY: center.y + offset,
+      });
+      this.selectCard(created.id);
+    } catch (err) {
+      this.vault.reportError(err);
+    }
+  }
+
+  async addGroup(): Promise<void> {
+    const tripId = this.vault.activeTripId;
+    if (!tripId) return;
+    const center = this.getCenterWorld();
+    const offset = (this.vault.groups.length % 5) * 24;
+    const color = GROUP_COLORS[this.vault.groups.length % GROUP_COLORS.length].key;
+    try {
+      const created = await this.vault.createGroup({
+        tripId,
+        parentGroupId: null,
+        title: "New Group",
+        color,
+        posX: center.x + offset,
+        posY: center.y + offset,
+        wrapWidth: null,
+      });
+      this.selectGroup(created.id);
+    } catch (err) {
+      this.vault.reportError(err);
+    }
+  }
+
+  async pasteFromClipboard(): Promise<void> {
+    try {
+      const center = this.getCenterWorld();
+      const offset = (this.vault.cards.length % 5) * 20;
+      const created = await this.vault.pasteFromClipboard(this.selectedCardId, {
+        x: center.x + offset,
+        y: center.y + offset,
+      });
+      if (!created) return;
+      this.selectCard(created.id);
+    } catch (err) {
+      this.vault.reportError(err);
+    }
+  }
+
+  async importImages(): Promise<void> {
+    try {
+      const center = this.getCenterWorld();
+      const createdCards = await this.vault.pickAndImportImages(center);
+      if (createdCards.length > 0) {
+        this.selectCard(createdCards[createdCards.length - 1].id);
+      }
+    } catch (err) {
+      this.vault.reportError(err);
+    }
+  }
+
+  async importNativeDroppedFiles(
+    paths: string[],
+    clientPosition: { x: number; y: number }
+  ): Promise<void> {
+    const world = this.clientToWorld(clientPosition.x, clientPosition.y);
+    try {
+      const createdCards = await this.vault.importImageFiles(paths, world);
+      if (createdCards.length > 0) {
+        this.selectCard(createdCards[createdCards.length - 1].id);
+      }
+    } catch (err) {
+      this.vault.reportError(err);
+    }
+  }
+
+  async handleCanvasDrop(event: CanvasDropInput): Promise<void> {
+    event.preventDefault?.();
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
+    const baseWorld = this.clientToWorld(event.clientX, event.clientY);
+    try {
+      const createdCards = await this.vault.importDroppedImages(files, baseWorld);
+      if (createdCards.length > 0) {
+        this.selectCard(createdCards[createdCards.length - 1].id);
+      }
+    } catch (err) {
+      this.vault.reportError(err);
     }
   }
 

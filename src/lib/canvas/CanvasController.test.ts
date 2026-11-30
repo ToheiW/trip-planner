@@ -1413,4 +1413,175 @@ describe("CanvasController", () => {
 
     controller.dispose();
   });
+
+  it("creates centered Cards and Groups, imports/drops images, and routes Cmd+V through VaultState", async () => {
+    let createdIndex = 0;
+    const { controller, vault, services } = await setupController(
+      {
+        initialTrips: [
+          makeTrip({
+            id: "trip-1",
+            cameraX: 100,
+            cameraY: 50,
+            cameraZoom: 2,
+            cameraInitialized: true,
+          }),
+        ],
+        pickedImageFiles: ["/tmp/beach.png", "/tmp/readme.txt", "/tmp/cafe.jpg"],
+        clipboardText: "Pack reef-safe sunscreen",
+      },
+      {
+        createCard: async (input) =>
+          makeCard({
+            id: `card-${++createdIndex}`,
+            tripId: input.tripId,
+            title: input.title,
+            notes: input.notes,
+            sourceUrl: input.sourceUrl,
+            posX: input.posX,
+            posY: input.posY,
+          }),
+        createGroup: async (input) =>
+          makeGroup({
+            id: `group-${++createdIndex}`,
+            tripId: input.tripId,
+            title: input.title,
+            color: input.color ?? "sky",
+            posX: input.posX,
+            posY: input.posY,
+          }),
+        createCardFromImageFile: async (input) =>
+          makeCard({
+            id: `file-card-${++createdIndex}`,
+            tripId: input.tripId,
+            imagePath: `assets/trip-1/${input.filePath.split("/").pop()}`,
+            posX: input.posX,
+            posY: input.posY,
+          }),
+        createCardFromImageBytes: async (input) =>
+          makeCard({
+            id: `drop-card-${++createdIndex}`,
+            tripId: input.tripId,
+            imagePath: `assets/trip-1/drop.${input.extension}`,
+            posX: input.posX,
+            posY: input.posY,
+          }),
+      },
+      { left: 100, top: 40, width: 800, height: 600 }
+    );
+
+    // Center world for surface 800x600 at pan=(100,50), zoom=2:
+    // x = round((400 - 100) / 2 - 120) = 30
+    // y = round((300 - 50) / 2 - 60) = 65
+    await controller.addBlankCard();
+    expect(services.vault.createCard).toHaveBeenCalledWith(
+      expect.objectContaining({ tripId: "trip-1", posX: 30, posY: 65 })
+    );
+    expect(controller.selectedCardId).toBe("card-1");
+
+    await controller.addGroup();
+    expect(services.vault.createGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tripId: "trip-1",
+        title: "New Group",
+        color: "sky",
+        posX: 30,
+        posY: 65,
+      })
+    );
+    expect(controller.selectedGroupId).toBe("group-2");
+    expect(controller.selectedCardId).toBeNull();
+
+    // Toolbar image picker imports only supported images via VaultState and selects the last created Card
+    await controller.importImages();
+    expect(services.vault.createCardFromImageFile).toHaveBeenCalledTimes(2);
+    expect(services.vault.createCardFromImageFile).toHaveBeenNthCalledWith(1, {
+      tripId: "trip-1",
+      filePath: "/tmp/beach.png",
+      posX: 30,
+      posY: 65,
+    });
+    expect(services.vault.createCardFromImageFile).toHaveBeenNthCalledWith(2, {
+      tripId: "trip-1",
+      filePath: "/tmp/cafe.jpg",
+      posX: 54,
+      posY: 89,
+    });
+    expect(controller.selectedCardId).toBe("file-card-4");
+
+    // Native file drop converts client coords (left=100, top=40, pan=(100,50), zoom=2) -> world (50, 75)
+    // clientX=300 => localX=200 => (200-100)/2 = 50; clientY=240 => localY=200 => (200-50)/2 = 75
+    await controller.importNativeDroppedFiles(["/tmp/cliff.webp", "/tmp/ignore.pdf"], {
+      x: 300,
+      y: 240,
+    });
+    expect(services.vault.createCardFromImageFile).toHaveBeenCalledTimes(3);
+    expect(services.vault.createCardFromImageFile).toHaveBeenLastCalledWith({
+      tripId: "trip-1",
+      filePath: "/tmp/cliff.webp",
+      posX: 50,
+      posY: 75,
+    });
+    expect(controller.selectedCardId).toBe("file-card-5");
+
+    // Browser drag-and-drop uses clientToWorld and VaultState.importDroppedImages
+    const droppedFile = new File([new Uint8Array([9, 8, 7])], "sunset.png", {
+      type: "image/png",
+    });
+    Object.defineProperty(droppedFile, "arrayBuffer", {
+      value: async () => new Uint8Array([9, 8, 7]).buffer,
+    });
+    const dropPreventDefault = vi.fn();
+    await controller.handleCanvasDrop({
+      clientX: 300,
+      clientY: 240,
+      dataTransfer: { files: [droppedFile] },
+      preventDefault: dropPreventDefault,
+    });
+    expect(dropPreventDefault).toHaveBeenCalledTimes(1);
+    expect(services.vault.createCardFromImageBytes).toHaveBeenCalledWith({
+      tripId: "trip-1",
+      bytes: [9, 8, 7],
+      extension: "png",
+      posX: 50,
+      posY: 75,
+    });
+    expect(controller.selectedCardId).toBe("drop-card-6");
+
+    // Cmd+V ignored in editable target
+    const input = document.createElement("input");
+    const ignoredPreventDefault = vi.fn();
+    expect(
+      controller.handleKeyDown({
+        key: "v",
+        metaKey: true,
+        target: input,
+        preventDefault: ignoredPreventDefault,
+      })
+    ).toBe(false);
+    expect(ignoredPreventDefault).not.toHaveBeenCalled();
+
+    // Cmd+V outside editable target pastes at center (offset = (vault.cards.length % 5) * 20)
+    const pastePreventDefault = vi.fn();
+    expect(
+      controller.handleKeyDown({
+        key: "v",
+        metaKey: true,
+        preventDefault: pastePreventDefault,
+      })
+    ).toBe(true);
+    expect(pastePreventDefault).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(services.vault.createCard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tripId: "trip-1",
+          notes: "Pack reef-safe sunscreen",
+        })
+      );
+    });
+    expect(controller.selectedCardId).toBe("card-7");
+    expect(vault.cards).toHaveLength(6);
+
+    controller.dispose();
+  });
 });
