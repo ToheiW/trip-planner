@@ -5,9 +5,17 @@ import type {
   Group,
   UpdateTripCameraInput,
 } from "../domain/types";
-import type { VaultState } from "../state/VaultState.svelte";
-import { clampZoom } from "./bounds";
+import type { PreviewSession, VaultState } from "../state/VaultState.svelte";
+import {
+  clampCardImageHeight,
+  clampCardWidth,
+  clampGroupWrapWidth,
+  clampZoom,
+} from "./bounds";
+import type { CanvasInteraction } from "./canvasContext";
+import { isEditableTarget } from "./clipboard";
 import type { CanvasGeometryAdapter } from "./geometry";
+import { isGroupDescendant } from "./groups";
 
 export interface CanvasWheelInput {
   deltaX: number;
@@ -19,9 +27,88 @@ export interface CanvasWheelInput {
   preventDefault?: () => void;
 }
 
-const CAMERA_PERSIST_DEBOUNCE_MS = 80;
+export interface CanvasPointerInput {
+  button?: number;
+  clientX: number;
+  clientY: number;
+  target?: EventTarget | null;
+  stopPropagation?: () => void;
+  preventDefault?: () => void;
+}
 
-export class CanvasController {
+export interface CanvasKeyInput {
+  key: string;
+  code?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  repeat?: boolean;
+  target?: EventTarget | null;
+  preventDefault?: () => void;
+}
+
+export type CanvasGestureState =
+  | { kind: "idle" }
+  | {
+      kind: "pan";
+      startClientX: number;
+      startClientY: number;
+      origPanX: number;
+      origPanY: number;
+      moved: boolean;
+    }
+  | {
+      kind: "dragCard";
+      cardId: string;
+      startClientX: number;
+      startClientY: number;
+      origPosX: number;
+      origPosY: number;
+      origGroupId: string | null;
+      moved: boolean;
+      preview: PreviewSession<Card>;
+    }
+  | {
+      kind: "dragGroup";
+      groupId: string;
+      startClientX: number;
+      startClientY: number;
+      origPosX: number;
+      origPosY: number;
+      origParentGroupId: string | null;
+      moved: boolean;
+      preview: PreviewSession<Group>;
+    }
+  | {
+      kind: "resizeCard";
+      cardId: string;
+      startClientX: number;
+      startClientY: number;
+      origWidth: number;
+      origImageHeight: number;
+      moved: boolean;
+      preview: PreviewSession<Card>;
+    }
+  | {
+      kind: "resizeGroupWrapWidth";
+      groupId: string;
+      startClientX: number;
+      origWidth: number;
+      moved: boolean;
+      preview: PreviewSession<Group>;
+    }
+  | {
+      kind: "committing";
+      token: number;
+    };
+
+function isSpaceKey(event: CanvasKeyInput): boolean {
+  return event.code === "Space" || event.key === " ";
+}
+
+const CAMERA_PERSIST_DEBOUNCE_MS = 80;
+const DEFAULT_GROUP_WRAP_WIDTH = 480;
+
+export class CanvasController implements CanvasInteraction {
   panX = $state(0);
   panY = $state(0);
   zoom = $state(1);
@@ -35,7 +122,10 @@ export class CanvasController {
   schedulePopoverCardId = $state<string | null>(null);
   lightboxCardId = $state<string | null>(null);
   pendingDeleteCard = $state<Card | null>(null);
+  spacePanActive = $state(false);
 
+  private gesture = $state<CanvasGestureState>({ kind: "idle" });
+  private gestureToken = 0;
   private observedTripId: string | null = null;
   private syncedTripId: string | null = null;
   private cleanupEffects: (() => void) | null = null;
@@ -63,6 +153,14 @@ export class CanvasController {
     return this.vault.cards.find((card) => card.id === this.lightboxCardId) ?? null;
   }
 
+  get isPanning(): boolean {
+    return this.gesture.kind === "pan";
+  }
+
+  get gestureKind(): CanvasGestureState["kind"] {
+    return this.gesture.kind;
+  }
+
   syncTripLifecycle(): void {
     const activeTripId = this.vault.activeTripId;
     const loadedTripId = this.vault.loadedTripId;
@@ -71,6 +169,7 @@ export class CanvasController {
     untrack(() => {
       if (activeTripId !== this.observedTripId) {
         this.flushPendingCameraSave();
+        this.cancelActiveGesture({ abortCommitting: true, resetSpacePan: true });
         this.resetTransientUiState();
         this.observedTripId = activeTripId;
         this.syncedTripId = null;
@@ -158,6 +257,506 @@ export class CanvasController {
       this.panY = Math.round(this.panY - event.deltaY);
     }
     this.scheduleCameraPersist();
+  }
+
+  private beginPan(clientX: number, clientY: number): void {
+    if (this.gesture.kind !== "idle") return;
+    this.gesture = {
+      kind: "pan",
+      startClientX: clientX,
+      startClientY: clientY,
+      origPanX: this.panX,
+      origPanY: this.panY,
+      moved: false,
+    };
+  }
+
+  private isPanOverrideEvent(event: CanvasPointerInput): boolean {
+    const button = event.button ?? 0;
+    return button === 1 || (this.spacePanActive && button === 0);
+  }
+
+  handleCanvasPointerDown(event: CanvasPointerInput): void {
+    const button = event.button ?? 0;
+    if (button === 1 || (this.spacePanActive && button === 0)) {
+      event.preventDefault?.();
+      this.beginPan(event.clientX, event.clientY);
+      return;
+    }
+    if (button !== 0) return;
+    if (this.gesture.kind !== "idle") return;
+    this.clearSelectionAndEditors();
+    this.beginPan(event.clientX, event.clientY);
+  }
+
+  cardPointerDown(event: CanvasPointerInput, card: Card): void {
+    if (this.isPanOverrideEvent(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.beginPan(event.clientX, event.clientY);
+      return;
+    }
+    if ((event.button ?? 0) !== 0) return;
+    event.stopPropagation?.();
+    if (this.gesture.kind !== "idle") return;
+    if (this.editingCardId === card.id) return;
+    const target = event.target as HTMLElement | null | undefined;
+    if (target && typeof target.closest === "function" && target.closest("button, a, input, textarea, select")) {
+      return;
+    }
+
+    const currentCard = this.vault.cards.find((item) => item.id === card.id);
+    if (!currentCard) return;
+
+    this.selectCard(currentCard.id);
+    this.suppressNextImageClick = false;
+    const preview = this.vault.beginCardPreview(currentCard.id);
+    this.gesture = {
+      kind: "dragCard",
+      cardId: currentCard.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origPosX: currentCard.posX,
+      origPosY: currentCard.posY,
+      origGroupId: currentCard.groupId,
+      moved: false,
+      preview,
+    };
+  }
+
+  groupPointerDown(event: CanvasPointerInput, group: Group): void {
+    if (this.isPanOverrideEvent(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.beginPan(event.clientX, event.clientY);
+      return;
+    }
+    if ((event.button ?? 0) !== 0) return;
+    event.stopPropagation?.();
+    if (this.gesture.kind !== "idle") return;
+    if (this.editingGroupId === group.id) return;
+    const target = event.target as HTMLElement | null | undefined;
+    if (
+      target &&
+      typeof target.closest === "function" &&
+      target.closest("button, a, input, textarea, select, [role='separator']")
+    ) {
+      return;
+    }
+
+    const currentGroup = this.vault.groups.find((item) => item.id === group.id);
+    if (!currentGroup) return;
+
+    this.selectGroup(currentGroup.id);
+    const preview = this.vault.beginGroupPreview(currentGroup.id);
+    this.gesture = {
+      kind: "dragGroup",
+      groupId: currentGroup.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origPosX: currentGroup.posX,
+      origPosY: currentGroup.posY,
+      origParentGroupId: currentGroup.parentGroupId,
+      moved: false,
+      preview,
+    };
+  }
+
+  wrapWidthPointerDown(event: CanvasPointerInput, group: Group): void {
+    if (this.isPanOverrideEvent(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.beginPan(event.clientX, event.clientY);
+      return;
+    }
+    if ((event.button ?? 0) !== 0) return;
+    event.stopPropagation?.();
+    if (this.gesture.kind !== "idle") return;
+
+    const currentGroup = this.vault.groups.find((item) => item.id === group.id);
+    if (!currentGroup) return;
+
+    let origWidth: number;
+    if (currentGroup.wrapWidth !== null) {
+      origWidth = clampGroupWrapWidth(currentGroup.wrapWidth);
+    } else {
+      const measuredScreenWidth = this.geometry.measureGroupWidth(currentGroup.id);
+      const worldWidth =
+        measuredScreenWidth !== null && measuredScreenWidth > 0
+          ? measuredScreenWidth / this.zoom
+          : DEFAULT_GROUP_WRAP_WIDTH;
+      origWidth = clampGroupWrapWidth(Math.round(worldWidth));
+    }
+
+    this.selectGroup(currentGroup.id);
+    const preview = this.vault.beginGroupPreview(currentGroup.id);
+    this.gesture = {
+      kind: "resizeGroupWrapWidth",
+      groupId: currentGroup.id,
+      startClientX: event.clientX,
+      origWidth,
+      moved: false,
+      preview,
+    };
+  }
+
+  resizeCardPointerDown(event: CanvasPointerInput, card: Card): void {
+    if (this.isPanOverrideEvent(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.beginPan(event.clientX, event.clientY);
+      return;
+    }
+    if ((event.button ?? 0) !== 0) return;
+    event.stopPropagation?.();
+    if (this.gesture.kind !== "idle") return;
+
+    const currentCard = this.vault.cards.find((item) => item.id === card.id);
+    if (!currentCard) return;
+
+    this.selectCard(currentCard.id);
+    const preview = this.vault.beginCardPreview(currentCard.id);
+    this.gesture = {
+      kind: "resizeCard",
+      cardId: currentCard.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origWidth: currentCard.width,
+      origImageHeight: currentCard.imageHeight,
+      moved: false,
+      preview,
+    };
+  }
+
+  handlePointerMove(event: CanvasPointerInput): void {
+    const gesture = this.gesture;
+    switch (gesture.kind) {
+      case "idle":
+      case "committing":
+        return;
+
+      case "pan": {
+        const dx = event.clientX - gesture.startClientX;
+        const dy = event.clientY - gesture.startClientY;
+        if (!gesture.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        gesture.moved = true;
+        this.setPan(gesture.origPanX + dx, gesture.origPanY + dy);
+        return;
+      }
+
+      case "dragCard": {
+        const dx = (event.clientX - gesture.startClientX) / this.zoom;
+        const dy = (event.clientY - gesture.startClientY) / this.zoom;
+        if (!gesture.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        gesture.moved = true;
+
+        this.setDropFeedback(
+          this.geometry.findDropTargetGroup(event.clientX, event.clientY),
+          null
+        );
+
+        if (gesture.origGroupId === null) {
+          const nextX = Math.round((gesture.origPosX + dx) * 100) / 100;
+          const nextY = Math.round((gesture.origPosY + dy) * 100) / 100;
+          gesture.preview.preview({ posX: nextX, posY: nextY });
+        }
+        return;
+      }
+
+      case "dragGroup": {
+        const dx = (event.clientX - gesture.startClientX) / this.zoom;
+        const dy = (event.clientY - gesture.startClientY) / this.zoom;
+        if (!gesture.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        gesture.moved = true;
+
+        const targetGid = this.geometry.findDropTargetGroup(event.clientX, event.clientY);
+        if (
+          targetGid &&
+          (targetGid === gesture.groupId ||
+            isGroupDescendant(this.vault.groups, gesture.groupId, targetGid))
+        ) {
+          this.setDropFeedback(null, targetGid);
+        } else {
+          this.setDropFeedback(targetGid, null);
+        }
+
+        if (gesture.origParentGroupId === null) {
+          const nextX = Math.round((gesture.origPosX + dx) * 100) / 100;
+          const nextY = Math.round((gesture.origPosY + dy) * 100) / 100;
+          gesture.preview.preview({ posX: nextX, posY: nextY });
+        }
+        return;
+      }
+
+      case "resizeCard": {
+        const dx = (event.clientX - gesture.startClientX) / this.zoom;
+        const dy = (event.clientY - gesture.startClientY) / this.zoom;
+        if (!gesture.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        gesture.moved = true;
+        const nextWidth = clampCardWidth(Math.round(gesture.origWidth + dx));
+        const nextImageHeight = clampCardImageHeight(
+          Math.round(gesture.origImageHeight + dy)
+        );
+        gesture.preview.preview({ width: nextWidth, imageHeight: nextImageHeight });
+        return;
+      }
+
+      case "resizeGroupWrapWidth": {
+        const dx = (event.clientX - gesture.startClientX) / this.zoom;
+        if (!gesture.moved && Math.abs(dx) < 1) return;
+        gesture.moved = true;
+        const nextWidth = clampGroupWrapWidth(Math.round(gesture.origWidth + dx));
+        gesture.preview.preview({ wrapWidth: nextWidth });
+        return;
+      }
+    }
+  }
+
+  async handlePointerUp(event: CanvasPointerInput = { clientX: 0, clientY: 0 }): Promise<void> {
+    const gesture = this.gesture;
+    switch (gesture.kind) {
+      case "idle":
+      case "committing":
+        return;
+
+      case "pan": {
+        this.gesture = { kind: "idle" };
+        if (gesture.moved) {
+          await this.persistCameraNow();
+        }
+        return;
+      }
+
+      case "dragCard": {
+        const hoveredTargetGroupId = this.dropTargetGroupId;
+        this.setDropFeedback(null, null);
+
+        if (!gesture.moved) {
+          gesture.preview.cancel();
+          this.gesture = { kind: "idle" };
+          return;
+        }
+
+        this.suppressNextImageClick = true;
+
+        if (hoveredTargetGroupId) {
+          const targetIndex = this.geometry.computeDropTargetIndex(
+            hoveredTargetGroupId,
+            event.clientX,
+            event.clientY,
+            gesture.cardId
+          );
+          await this.commitGesture(gesture.preview, {
+            kind: "move",
+            targetGroupId: hoveredTargetGroupId,
+            targetIndex,
+          });
+        } else if (gesture.origGroupId !== null) {
+          const world = this.clientToWorld(event.clientX, event.clientY);
+          await this.commitGesture(gesture.preview, {
+            kind: "move",
+            targetGroupId: null,
+            posX: world.x,
+            posY: world.y,
+          });
+        } else {
+          await this.commitGesture(gesture.preview, { kind: "position" });
+        }
+        return;
+      }
+
+      case "dragGroup": {
+        const hoveredTargetGroupId = this.dropTargetGroupId;
+        const hoveredRejectedGroupId = this.dropRejectedGroupId;
+        this.setDropFeedback(null, null);
+
+        if (!gesture.moved) {
+          gesture.preview.cancel();
+          this.gesture = { kind: "idle" };
+          return;
+        }
+
+        if (hoveredRejectedGroupId) {
+          this.vault.reportError("Cannot move a group into itself or its descendants");
+          gesture.preview.cancel();
+          this.gesture = { kind: "idle" };
+          return;
+        }
+
+        if (hoveredTargetGroupId) {
+          const targetIndex = this.geometry.computeDropTargetIndex(
+            hoveredTargetGroupId,
+            event.clientX,
+            event.clientY,
+            gesture.groupId
+          );
+          await this.commitGesture(gesture.preview, {
+            kind: "move",
+            targetParentGroupId: hoveredTargetGroupId,
+            targetIndex,
+          });
+        } else if (gesture.origParentGroupId !== null) {
+          const world = this.clientToWorld(event.clientX, event.clientY);
+          await this.commitGesture(gesture.preview, {
+            kind: "move",
+            targetParentGroupId: null,
+            posX: world.x,
+            posY: world.y,
+          });
+        } else {
+          await this.commitGesture(gesture.preview, { kind: "position" });
+        }
+        return;
+      }
+
+      case "resizeCard": {
+        if (!gesture.moved) {
+          gesture.preview.cancel();
+          this.gesture = { kind: "idle" };
+          return;
+        }
+        await this.commitGesture(gesture.preview, { kind: "resize" });
+        return;
+      }
+
+      case "resizeGroupWrapWidth": {
+        if (!gesture.moved) {
+          gesture.preview.cancel();
+          this.gesture = { kind: "idle" };
+          return;
+        }
+        await this.commitGesture(gesture.preview, { kind: "wrapWidth" });
+        return;
+      }
+    }
+  }
+
+  private cancelActiveGesture(options: {
+    abortCommitting?: boolean;
+    resetSpacePan?: boolean;
+  } = {}): boolean {
+    const { abortCommitting = false, resetSpacePan = false } = options;
+    if (resetSpacePan) {
+      this.spacePanActive = false;
+    }
+
+    const gesture = this.gesture;
+    if (gesture.kind === "idle") {
+      return false;
+    }
+    if (gesture.kind === "committing") {
+      if (!abortCommitting) {
+        return false;
+      }
+      this.gestureToken += 1;
+      this.gesture = { kind: "idle" };
+      this.setDropFeedback(null, null);
+      return true;
+    }
+
+    switch (gesture.kind) {
+      case "pan":
+        this.panX = gesture.origPanX;
+        this.panY = gesture.origPanY;
+        break;
+      case "dragCard":
+      case "dragGroup":
+      case "resizeCard":
+      case "resizeGroupWrapWidth":
+        gesture.preview.cancel();
+        break;
+    }
+
+    this.gesture = { kind: "idle" };
+    this.setDropFeedback(null, null);
+    return true;
+  }
+
+  private async commitGesture<T extends Card | Group>(
+    preview: PreviewSession<T>,
+    target: Parameters<PreviewSession<T>["commit"]>[0]
+  ): Promise<void> {
+    const token = ++this.gestureToken;
+    this.gesture = { kind: "committing", token };
+    try {
+      await preview.commit(target);
+    } catch (err) {
+      if (!this.disposed && this.gesture.kind === "committing" && this.gesture.token === token) {
+        this.vault.reportError(err);
+      }
+    } finally {
+      if (this.gesture.kind === "committing" && this.gesture.token === token) {
+        this.gesture = { kind: "idle" };
+      }
+    }
+  }
+
+  handlePointerCancel(): void {
+    this.cancelActiveGesture({ resetSpacePan: true });
+  }
+
+  handleWindowBlur(): void {
+    this.cancelActiveGesture({ resetSpacePan: true });
+  }
+
+  handleKeyDown(event: CanvasKeyInput): boolean {
+    if (event.key === "Escape") {
+      if (this.cancelActiveGesture()) {
+        event.preventDefault?.();
+        return true;
+      }
+      if (this.gesture.kind !== "idle") {
+        return false;
+      }
+      if (this.lightboxCardId !== null) {
+        event.preventDefault?.();
+        this.closeLightbox();
+        return true;
+      }
+      if (this.pendingDeleteCard !== null) {
+        event.preventDefault?.();
+        this.cancelPendingDelete();
+        return true;
+      }
+      if (this.schedulePopoverCardId !== null) {
+        event.preventDefault?.();
+        this.closeSchedulePopover();
+        return true;
+      }
+      if (this.editingCardId !== null || this.editingGroupId !== null) {
+        event.preventDefault?.();
+        this.closeCardEditor();
+        this.closeGroupEditor();
+        return true;
+      }
+      return false;
+    }
+
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (isEditableTarget(activeEl) || isEditableTarget(event.target ?? null)) {
+      return false;
+    }
+    if (isSpaceKey(event) && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault?.();
+      this.spacePanActive = true;
+      return true;
+    }
+    if (
+      (event.key === "Delete" || event.key === "Backspace") &&
+      this.gesture.kind === "idle" &&
+      this.hasSelection
+    ) {
+      event.preventDefault?.();
+      void this.deleteSelected();
+      return true;
+    }
+    return false;
+  }
+
+  handleKeyUp(event: CanvasKeyInput): void {
+    if (isSpaceKey(event)) {
+      this.spacePanActive = false;
+    }
   }
 
   zoomIn(): void {
@@ -439,6 +1038,7 @@ export class CanvasController {
   dispose(): void {
     this.disposed = true;
     this.flushPendingCameraSave();
+    this.cancelActiveGesture({ abortCommitting: true, resetSpacePan: true });
     this.cleanupEffects?.();
     this.cleanupEffects = null;
   }

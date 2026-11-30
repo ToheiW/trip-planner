@@ -1,20 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Card, Group } from "../domain/types";
-  import {
-    clampCardImageHeight,
-    clampCardWidth,
-    clampGroupWrapWidth,
-  } from "../canvas/bounds";
+  import type { Card } from "../domain/types";
   import { CanvasController } from "../canvas/CanvasController.svelte";
   import { isEditableTarget } from "../canvas/clipboard";
   import { createDomCanvasGeometry } from "../canvas/geometry";
-  import { GROUP_COLORS, isGroupDescendant } from "../canvas/groups";
+  import { GROUP_COLORS } from "../canvas/groups";
   import CardItem from "./CardItem.svelte";
   import GroupContainer from "./GroupContainer.svelte";
   import { useVault } from "../state/vaultContext";
   import { setCanvasContext } from "../canvas/canvasContext";
-  import type { PreviewSession } from "../state/VaultState.svelte";
 
   const vault = useVault();
   let trip = $derived(vault.activeTrip!);
@@ -26,70 +20,8 @@
   const geometry = createDomCanvasGeometry(() => canvasSurfaceEl);
   const controller = new CanvasController(vault, geometry);
 
-  type DragState =
-    | {
-        kind: "card";
-        cardId: string;
-        startClientX: number;
-        startClientY: number;
-        origPosX: number;
-        origPosY: number;
-        origGroupId: string | null;
-        moved: boolean;
-      }
-    | {
-        kind: "group";
-        groupId: string;
-        startClientX: number;
-        startClientY: number;
-        origPosX: number;
-        origPosY: number;
-        origParentGroupId: string | null;
-        moved: boolean;
-      }
-    | {
-        kind: "wrapWidth";
-        groupId: string;
-        startClientX: number;
-        origWidth: number;
-        moved: boolean;
-      };
-
-  let dragState = $state<DragState | null>(null);
-
-  let panDragState = $state<{
-    startClientX: number;
-    startClientY: number;
-    origPanX: number;
-    origPanY: number;
-    moved: boolean;
-  } | null>(null);
-
-  let resizeState = $state<{
-    cardId: string;
-    startClientX: number;
-    startClientY: number;
-    origWidth: number;
-    origImageHeight: number;
-    moved: boolean;
-  } | null>(null);
-  let dragPreview: PreviewSession<Card | Group> | null = null;
-  let resizePreview: PreviewSession<Card> | null = null;
-
   let rootCards = $derived(cards.filter((c) => c.groupId === null));
   let rootGroups = $derived(groups.filter((g) => g.parentGroupId === null));
-
-  let observedGestureTripId: string | null = null;
-  $effect(() => {
-    const currentTripId = vault.activeTripId;
-    if (observedGestureTripId === currentTripId) return;
-    observedGestureTripId = currentTripId;
-    dragState = null;
-    panDragState = null;
-    resizeState = null;
-    dragPreview = null;
-    resizePreview = null;
-  });
 
   async function handleAddBlankCard() {
     const center = controller.getCenterWorld();
@@ -227,100 +159,9 @@
     }
   }
 
-  function handleViewportPointerDown(event: PointerEvent) {
-    if (event.button !== 0) return;
-    controller.clearSelectionAndEditors();
-    panDragState = {
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origPanX: controller.panX,
-      origPanY: controller.panY,
-      moved: false,
-    };
-  }
-
-  function handleCardPointerDown(event: PointerEvent, card: Card) {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    if (controller.editingCardId === card.id) return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest("button, a, input, textarea, select")) return;
-
-    controller.selectCard(card.id);
-    controller.clearImageLightboxSuppression();
-    dragState = {
-      kind: "card",
-      cardId: card.id,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origPosX: card.posX,
-      origPosY: card.posY,
-      origGroupId: card.groupId,
-      moved: false,
-    };
-    dragPreview = vault.beginCardPreview(card.id);
-  }
-
-  function handleGroupPointerDown(event: PointerEvent, group: Group) {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    if (controller.editingGroupId === group.id) return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest("button, a, input, textarea, select, [role='separator']")) return;
-
-    controller.selectGroup(group.id);
-    dragState = {
-      kind: "group",
-      groupId: group.id,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origPosX: group.posX,
-      origPosY: group.posY,
-      origParentGroupId: group.parentGroupId,
-      moved: false,
-    };
-    dragPreview = vault.beginGroupPreview(group.id);
-  }
-
-  function handleWrapWidthPointerDown(event: PointerEvent, group: Group) {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    const measuredWidth = geometry.measureGroupWidth(group.id);
-    const origWidth = group.wrapWidth ?? measuredWidth ?? 480;
-
-    controller.selectGroup(group.id);
-    dragState = {
-      kind: "wrapWidth",
-      groupId: group.id,
-      startClientX: event.clientX,
-      origWidth,
-      moved: false,
-    };
-    dragPreview = vault.beginGroupPreview(group.id);
-  }
-
-  function handleResizePointerDown(event: PointerEvent, card: Card) {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    controller.selectCard(card.id);
-    resizeState = {
-      cardId: card.id,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origWidth: card.width,
-      origImageHeight: card.imageHeight,
-      moved: false,
-    };
-    resizePreview = vault.beginCardPreview(card.id);
-  }
-
   onMount(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && controller.lightboxCardId) {
-        event.preventDefault();
-        controller.closeLightbox();
-        return;
-      }
+      if (controller.handleKeyDown(event)) return;
       if (
         isEditableTarget(document.activeElement) ||
         isEditableTarget(event.target)
@@ -330,202 +171,52 @@
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
         event.preventDefault();
         void handlePasteFromClipboard();
-        return;
       }
-      if ((event.key === "Delete" || event.key === "Backspace") && controller.hasSelection) {
-        event.preventDefault();
-        void controller.deleteSelected();
-      }
+    };
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      controller.handleKeyUp(event);
     };
 
     const handlePointerMove = (event: PointerEvent) => {
-      if (resizeState) {
-        const dx = (event.clientX - resizeState.startClientX) / controller.zoom;
-        const dy = (event.clientY - resizeState.startClientY) / controller.zoom;
-        if (!resizeState.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-        resizeState.moved = true;
-        const nextWidth = clampCardWidth(Math.round(resizeState.origWidth + dx));
-        const nextImageHeight = clampCardImageHeight(
-          Math.round(resizeState.origImageHeight + dy)
-        );
-        resizePreview?.preview({ width: nextWidth, imageHeight: nextImageHeight });
-        return;
-      }
-      if (panDragState) {
-        const dx = event.clientX - panDragState.startClientX;
-        const dy = event.clientY - panDragState.startClientY;
-        if (!panDragState.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-        panDragState.moved = true;
-        controller.setPan(panDragState.origPanX + dx, panDragState.origPanY + dy);
-        return;
-      }
-      if (!dragState) return;
-
-      if (dragState.kind === "wrapWidth") {
-        const dx = (event.clientX - dragState.startClientX) / controller.zoom;
-        if (!dragState.moved && Math.abs(dx) < 1) return;
-        dragState.moved = true;
-        const nextWidth = clampGroupWrapWidth(Math.round(dragState.origWidth + dx));
-        dragPreview?.preview({ wrapWidth: nextWidth });
-        return;
-      }
-
-      const dx = (event.clientX - dragState.startClientX) / controller.zoom;
-      const dy = (event.clientY - dragState.startClientY) / controller.zoom;
-      if (!dragState.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-      dragState.moved = true;
-
-      if (dragState.kind === "card") {
-        controller.setDropFeedback(
-          geometry.findDropTargetGroup(event.clientX, event.clientY),
-          null
-        );
-
-        if (dragState.origGroupId === null) {
-          const nextX = Math.round((dragState.origPosX + dx) * 100) / 100;
-          const nextY = Math.round((dragState.origPosY + dy) * 100) / 100;
-          dragPreview?.preview({ posX: nextX, posY: nextY });
-        }
-        return;
-      }
-
-      // Group drag
-      const activeGroupId = dragState.groupId;
-      const targetGid = geometry.findDropTargetGroup(event.clientX, event.clientY);
-      if (targetGid && (targetGid === activeGroupId || isGroupDescendant(groups, activeGroupId, targetGid))) {
-        controller.setDropFeedback(null, targetGid);
-      } else {
-        controller.setDropFeedback(targetGid, null);
-      }
-
-      if (dragState.origParentGroupId === null) {
-        const nextX = Math.round((dragState.origPosX + dx) * 100) / 100;
-        const nextY = Math.round((dragState.origPosY + dy) * 100) / 100;
-        dragPreview?.preview({ posX: nextX, posY: nextY });
-      }
+      controller.handlePointerMove(event);
     };
 
     const handlePointerUp = (event: PointerEvent) => {
-      if (resizeState) {
-        const finishedResize = resizeState;
-        const preview = resizePreview;
-        resizeState = null;
-        resizePreview = null;
-        if (finishedResize.moved) {
-          void preview?.commit({ kind: "resize" }).catch(vault.reportError.bind(vault));
-        } else preview?.cancel();
-        return;
-      }
-      if (panDragState) {
-        const finishedPan = panDragState;
-        panDragState = null;
-        if (finishedPan.moved) {
-          void controller.persistCameraNow();
-        }
-        return;
-      }
-      if (!dragState) return;
-      const finished = dragState;
-      const preview = dragPreview;
-      dragPreview = null;
-      const hoveredTargetGroupId = controller.dropTargetGroupId;
-      const hoveredRejectedGroupId = controller.dropRejectedGroupId;
-      dragState = null;
-      controller.setDropFeedback(null, null);
+      void controller.handlePointerUp(event);
+    };
 
-      if (!finished.moved) { preview?.cancel(); return; }
+    const handlePointerCancel = () => {
+      controller.handlePointerCancel();
+    };
 
-      if (finished.kind === "card") {
-        controller.suppressNextImageLightbox();
-      }
-
-      if (finished.kind === "wrapWidth") {
-        void preview?.commit({ kind: "wrapWidth" }).catch(vault.reportError.bind(vault));
-        return;
-      }
-
-      if (finished.kind === "card") {
-        if (hoveredTargetGroupId) {
-          const targetIndex = geometry.computeDropTargetIndex(
-            hoveredTargetGroupId,
-            event.clientX,
-            event.clientY,
-            finished.cardId
-          );
-          void preview?.commit({ kind: "move", targetGroupId: hoveredTargetGroupId, targetIndex }).catch(vault.reportError.bind(vault));
-        } else if (finished.origGroupId !== null) {
-          const world = controller.clientToWorld(event.clientX, event.clientY);
-          void preview?.commit({ kind: "move", targetGroupId: null, posX: world.x, posY: world.y }).catch(vault.reportError.bind(vault));
-        } else {
-          void preview?.commit({ kind: "position" }).catch(vault.reportError.bind(vault));
-        }
-        return;
-      }
-
-      // Group pointerup
-      if (hoveredRejectedGroupId) {
-        onError("Cannot move a group into itself or its descendants");
-        preview?.cancel();
-        return;
-      }
-
-      if (hoveredTargetGroupId) {
-        const targetIndex = geometry.computeDropTargetIndex(
-          hoveredTargetGroupId,
-          event.clientX,
-          event.clientY,
-          finished.groupId
-        );
-        void preview?.commit({ kind: "move", targetParentGroupId: hoveredTargetGroupId, targetIndex }).catch(vault.reportError.bind(vault));
-      } else if (finished.origParentGroupId !== null) {
-        const world = controller.clientToWorld(event.clientX, event.clientY);
-        void preview?.commit({ kind: "move", targetParentGroupId: null, posX: world.x, posY: world.y }).catch(vault.reportError.bind(vault));
-      } else {
-        void preview?.commit({ kind: "position" }).catch(vault.reportError.bind(vault));
-      }
+    const handleWindowBlur = () => {
+      controller.handleWindowBlur();
     };
 
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerCancel);
+    window.addEventListener("blur", handleWindowBlur);
     const unlistenDrop = vault.onNativeFileDrop((paths, position) => {
       const world = controller.clientToWorld(position.x, position.y);
       void importImageFilesAt(paths, world);
     });
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+      window.removeEventListener("blur", handleWindowBlur);
       unlistenDrop();
       controller.dispose();
     };
   });
 
-  setCanvasContext({
-    get selectedCardId() { return controller.selectedCardId; },
-    get selectedGroupId() { return controller.selectedGroupId; },
-    get editingCardId() { return controller.editingCardId; },
-    get editingGroupId() { return controller.editingGroupId; },
-    get dropTargetGroupId() { return controller.dropTargetGroupId; },
-    get dropRejectedGroupId() { return controller.dropRejectedGroupId; },
-    get schedulePopoverCardId() { return controller.schedulePopoverCardId; },
-    editCard: controller.editCard.bind(controller),
-    editGroup: controller.editGroup.bind(controller),
-    closeCardEditor: controller.closeCardEditor.bind(controller),
-    closeGroupEditor: controller.closeGroupEditor.bind(controller),
-    cardPointerDown: handleCardPointerDown,
-    groupPointerDown: handleGroupPointerDown,
-    wrapWidthPointerDown: handleWrapWidthPointerDown,
-    resizeCardPointerDown: handleResizePointerDown,
-    openUrl: controller.openUrl.bind(controller),
-    pickImage: controller.pickImage.bind(controller),
-    openLightbox: controller.openLightbox.bind(controller),
-    toggleImageFit: controller.toggleImageFit.bind(controller),
-    startScheduleDrag: controller.startScheduleDrag.bind(controller),
-    badgeClick: controller.badgeClick.bind(controller),
-    openSchedulePopover: controller.openSchedulePopover.bind(controller),
-    closeSchedulePopover: controller.closeSchedulePopover.bind(controller),
-  });
+  setCanvasContext(controller);
 </script>
 
 <div class="flex-1 flex flex-col min-h-0 relative">
@@ -605,10 +296,14 @@
     data-testid="canvas-surface"
     aria-label="Canvas"
     onwheel={(e) => controller.handleCanvasWheel(e)}
-    onpointerdown={handleViewportPointerDown}
+    onpointerdown={(e) => controller.handleCanvasPointerDown(e)}
     ondragover={(e) => e.preventDefault()}
     ondrop={handleViewportDrop}
-    class="flex-1 relative overflow-hidden bg-slate-50 select-none"
+    class="flex-1 relative overflow-hidden bg-slate-50 select-none {controller.isPanning
+      ? 'cursor-grabbing'
+      : controller.spacePanActive
+        ? 'cursor-grab'
+        : ''}"
     style="background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: {20 * controller.zoom}px {20 * controller.zoom}px; background-position: {controller.panX}px {controller.panY}px;"
   >
     <div

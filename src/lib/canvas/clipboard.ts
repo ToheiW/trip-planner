@@ -33,5 +33,14 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
     return true;
   }
-  return target.isContentEditable;
+  if (target.isContentEditable) return true;
+  let current: HTMLElement | null = target;
+  while (current) {
+    const attr = current.getAttribute("contenteditable");
+    if (attr !== null) {
+      return attr.toLowerCase() !== "false";
+    }
+    current = current.parentElement;
+  }
+  return false;
 }

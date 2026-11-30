@@ -63,25 +63,28 @@ export function makeGroup(overrides: Partial<Group> = {}): Group {
 }
 
 function createFakeGeometry(
-  surface: CanvasSurfaceRect = { left: 0, top: 0, width: 900, height: 600 }
+  surface: CanvasSurfaceRect = { left: 0, top: 0, width: 900, height: 600 },
+  overrides: Partial<CanvasGeometryAdapter> = {}
 ): CanvasGeometryAdapter {
   return {
     measureSurface: () => surface,
     measureGroupWidth: () => null,
     findDropTargetGroup: () => null,
     computeDropTargetIndex: () => null,
+    ...overrides,
   };
 }
 
 async function setupController(
   seed: ScenarioSeed = {},
   vaultOverrides: Parameters<typeof createWorkflowScenario>[1] = {},
-  surface?: CanvasSurfaceRect
+  surface?: CanvasSurfaceRect,
+  geometryOverrides?: Partial<CanvasGeometryAdapter>
 ) {
   const scenario = createWorkflowScenario(seed, vaultOverrides);
   const vault = new VaultState(scenario.services);
   await vault.load();
-  const geometry = createFakeGeometry(surface);
+  const geometry = createFakeGeometry(surface, geometryOverrides);
   const controller = new CanvasController(vault, geometry);
   flushSync();
   return { controller, vault, services: scenario.services, scenario, geometry };
@@ -655,6 +658,758 @@ describe("CanvasController", () => {
     expect(services.vault.deleteCard).toHaveBeenCalledWith("card-linked", "delete_entries");
     expect(controller.pendingDeleteCard).toBeNull();
     expect(controller.selectedCardId).toBeNull();
+
+    controller.dispose();
+  });
+
+  it("pans on empty-Canvas left-drag, Space+drag over items, and middle-mouse drag while suppressing Space inside editable targets", async () => {
+    const card = makeCard({ id: "card-1", tripId: "trip-1", posX: 100, posY: 120 });
+    const group = makeGroup({ id: "group-1", tripId: "trip-1", posX: 300, posY: 200 });
+    const { controller, vault, services } = await setupController(
+      {
+        initialTrips: [makeTrip({ id: "trip-1", cameraX: 10, cameraY: 20, cameraZoom: 1 })],
+        initialCards: [card],
+        initialGroups: [group],
+      },
+      {
+        updateTripCamera: async (input) =>
+          makeTrip({
+            id: input.tripId,
+            cameraX: input.cameraX,
+            cameraY: input.cameraY,
+            cameraZoom: input.cameraZoom,
+            cameraInitialized: true,
+          }),
+      }
+    );
+
+    // 1. Empty-Canvas left-drag clears selection & editors and pans
+    controller.editCard(card);
+    expect(controller.selectedCardId).toBe("card-1");
+    expect(controller.editingCardId).toBe("card-1");
+
+    controller.handleCanvasPointerDown({ button: 0, clientX: 100, clientY: 100 });
+    expect(controller.selectedCardId).toBeNull();
+    expect(controller.editingCardId).toBeNull();
+    expect(controller.isPanning).toBe(true);
+
+    controller.handlePointerMove({ clientX: 140, clientY: 75 });
+    expect(controller.panX).toBe(50);
+    expect(controller.panY).toBe(-5);
+
+    await controller.handlePointerUp({ clientX: 140, clientY: 75 });
+    expect(controller.isPanning).toBe(false);
+    expect(services.vault.updateTripCamera).toHaveBeenCalledTimes(1);
+    expect(services.vault.updateTripCamera).toHaveBeenLastCalledWith({
+      tripId: "trip-1",
+      cameraX: 50,
+      cameraY: -5,
+      cameraZoom: 1,
+    });
+
+    // Clicking empty Canvas without dragging does not persist camera
+    controller.handleCanvasPointerDown({ button: 0, clientX: 200, clientY: 200 });
+    await controller.handlePointerUp({ clientX: 200, clientY: 200 });
+    expect(services.vault.updateTripCamera).toHaveBeenCalledTimes(1);
+
+    // 2. Holding Space activates spacePanActive and left-dragging over a Card pans without moving the Card or clearing selection
+    controller.selectCard("card-1");
+    const spacePreventDefault = vi.fn();
+    controller.handleKeyDown({ key: " ", code: "Space", preventDefault: spacePreventDefault });
+    expect(spacePreventDefault).toHaveBeenCalledTimes(1);
+    expect(controller.spacePanActive).toBe(true);
+
+    controller.cardPointerDown({ button: 0, clientX: 200, clientY: 200 }, card);
+    expect(controller.isPanning).toBe(true);
+    controller.handlePointerMove({ clientX: 230, clientY: 240 });
+    expect(controller.panX).toBe(80);
+    expect(controller.panY).toBe(35);
+    expect(vault.cards[0].posX).toBe(100);
+    expect(vault.cards[0].posY).toBe(120);
+    expect(controller.selectedCardId).toBe("card-1");
+
+    await controller.handlePointerUp({ clientX: 230, clientY: 240 });
+    expect(controller.isPanning).toBe(false);
+    expect(services.vault.updateTripCamera).toHaveBeenCalledTimes(2);
+    expect(services.vault.updateCardPosition).not.toHaveBeenCalled();
+
+    controller.handleKeyUp({ key: " ", code: "Space" });
+    expect(controller.spacePanActive).toBe(false);
+
+    // 3. Space inside input, textarea, select, and contenteditable never activates spacePanActive
+    const input = document.createElement("input");
+    const textarea = document.createElement("textarea");
+    const select = document.createElement("select");
+    const editableDiv = document.createElement("div");
+    editableDiv.setAttribute("contenteditable", "true");
+    for (const target of [input, textarea, select, editableDiv]) {
+      const preventDefault = vi.fn();
+      controller.handleKeyDown({ key: " ", code: "Space", target, preventDefault });
+      expect(controller.spacePanActive).toBe(false);
+      expect(preventDefault).not.toHaveBeenCalled();
+    }
+
+    // 4. Middle-mouse drag over a Group pans without moving the Group or clearing selection
+    controller.selectGroup("group-1");
+    controller.groupPointerDown({ button: 1, clientX: 300, clientY: 300 }, group);
+    expect(controller.isPanning).toBe(true);
+    controller.handlePointerMove({ clientX: 260, clientY: 280 });
+    expect(controller.panX).toBe(40);
+    expect(controller.panY).toBe(15);
+    expect(vault.groups[0].posX).toBe(300);
+    expect(vault.groups[0].posY).toBe(200);
+    expect(controller.selectedGroupId).toBe("group-1");
+
+    await controller.handlePointerUp({ clientX: 260, clientY: 280 });
+    expect(controller.isPanning).toBe(false);
+    expect(services.vault.updateTripCamera).toHaveBeenCalledTimes(3);
+    expect(services.vault.updateGroupPosition).not.toHaveBeenCalled();
+
+    controller.dispose();
+  });
+
+  it("drags Cards in world coordinates, reparents into Groups, extracts nested Cards, and suppresses post-drag lightbox click", async () => {
+    let hoveredGroupId: string | null = null;
+    let computedIndex: number | null = 2;
+
+    const imageCard = makeCard({
+      id: "card-img",
+      tripId: "trip-1",
+      posX: 100,
+      posY: 120,
+      imagePath: "assets/trip-1/photo.png",
+    });
+    const nestedCard = makeCard({
+      id: "card-nested",
+      tripId: "trip-1",
+      groupId: "group-1",
+      posX: 0,
+      posY: 0,
+    });
+    const group = makeGroup({ id: "group-1", tripId: "trip-1", posX: 300, posY: 200 });
+
+    const { controller, vault, services } = await setupController(
+      {
+        initialTrips: [makeTrip({ id: "trip-1", cameraX: 50, cameraY: 40, cameraZoom: 2 })],
+        initialCards: [imageCard, nestedCard],
+        initialGroups: [group],
+      },
+      {
+        updateCardPosition: async (input) => ({
+          ...imageCard,
+          posX: input.posX,
+          posY: input.posY,
+        }),
+        moveCard: async (input) => ({
+          ...(input.cardId === "card-img" ? imageCard : nestedCard),
+          groupId: input.targetGroupId,
+          posX: input.posX ?? 0,
+          posY: input.posY ?? 0,
+        }),
+      },
+      { left: 10, top: 20, width: 900, height: 600 },
+      {
+        findDropTargetGroup: () => hoveredGroupId,
+        computeDropTargetIndex: () => computedIndex,
+      }
+    );
+
+    // Clicking an image Card without dragging must NOT suppress lightbox
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, imageCard);
+    await controller.handlePointerUp({ clientX: 100, clientY: 100 });
+    expect(services.vault.updateCardPosition).not.toHaveBeenCalled();
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBe("card-img");
+    controller.closeLightbox();
+
+    // Dragging a root Card scales client delta by zoom=2: (+80, +40) client -> (+40, +20) world
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, imageCard);
+    controller.handlePointerMove({ clientX: 180, clientY: 140 });
+    expect(vault.cards.find((c) => c.id === "card-img")).toMatchObject({ posX: 140, posY: 140 });
+
+    await controller.handlePointerUp({ clientX: 180, clientY: 140 });
+    expect(services.vault.updateCardPosition).toHaveBeenCalledWith({
+      id: "card-img",
+      posX: 140,
+      posY: 140,
+    });
+
+    // Stray click immediately after completed Card drag is suppressed once, then allowed
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBeNull();
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBe("card-img");
+    controller.closeLightbox();
+
+    // Dragging a Card over a Group highlights dropTargetGroupId and commits moveCard with targetIndex
+    hoveredGroupId = "group-1";
+    computedIndex = 1;
+    controller.cardPointerDown({ button: 0, clientX: 200, clientY: 200 }, vault.cards[0]);
+    controller.handlePointerMove({ clientX: 360, clientY: 260 });
+    expect(controller.dropTargetGroupId).toBe("group-1");
+    expect(controller.dropRejectedGroupId).toBeNull();
+
+    await controller.handlePointerUp({ clientX: 360, clientY: 260 });
+    expect(controller.dropTargetGroupId).toBeNull();
+    expect(services.vault.moveCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cardId: "card-img",
+        targetGroupId: "group-1",
+        targetIndex: 1,
+      })
+    );
+
+    // Dragging a nested Card out onto empty Canvas extracts it to root world coordinates
+    // client (260, 220), surface left=10, top=20 -> local (250, 200), pan (50, 40), zoom=2 -> world (100, 80)
+    hoveredGroupId = null;
+    controller.cardPointerDown({ button: 0, clientX: 200, clientY: 200 }, nestedCard);
+    controller.handlePointerMove({ clientX: 260, clientY: 220 });
+    await controller.handlePointerUp({ clientX: 260, clientY: 220 });
+    expect(services.vault.moveCard).toHaveBeenLastCalledWith({
+      cardId: "card-nested",
+      targetGroupId: null,
+      targetIndex: undefined,
+      posX: 100,
+      posY: 80,
+    });
+
+    controller.dispose();
+  });
+
+  it("drags Groups, reparents, extracts nested Groups, and rejects self or descendant drops with rollback", async () => {
+    let hoveredGroupId: string | null = null;
+    let computedIndex: number | null = 0;
+
+    const rootA = makeGroup({ id: "g-root", tripId: "trip-1", posX: 100, posY: 100 });
+    const childA = makeGroup({
+      id: "g-child",
+      tripId: "trip-1",
+      parentGroupId: "g-root",
+      posX: 0,
+      posY: 0,
+    });
+    const otherRoot = makeGroup({ id: "g-other", tripId: "trip-1", posX: 500, posY: 200 });
+
+    const { controller, vault, services } = await setupController(
+      {
+        initialTrips: [makeTrip({ id: "trip-1", cameraX: 0, cameraY: 0, cameraZoom: 1 })],
+        initialGroups: [rootA, childA, otherRoot],
+      },
+      {
+        updateGroupPosition: async (input) => ({
+          ...rootA,
+          posX: input.posX,
+          posY: input.posY,
+        }),
+        moveGroup: async (input) => ({
+          ...(input.groupId === "g-child" ? childA : rootA),
+          parentGroupId: input.targetParentGroupId,
+          posX: input.posX ?? 0,
+          posY: input.posY ?? 0,
+        }),
+      },
+      { left: 0, top: 0, width: 900, height: 600 },
+      {
+        findDropTargetGroup: () => hoveredGroupId,
+        computeDropTargetIndex: () => computedIndex,
+      }
+    );
+
+    // 1. Dragging rootA onto its descendant g-child rejects drop, rolls back preview, and reports error
+    hoveredGroupId = "g-child";
+    controller.groupPointerDown({ button: 0, clientX: 120, clientY: 120 }, rootA);
+    controller.handlePointerMove({ clientX: 180, clientY: 170 });
+    expect(controller.dropTargetGroupId).toBeNull();
+    expect(controller.dropRejectedGroupId).toBe("g-child");
+    expect(vault.groups.find((g) => g.id === "g-root")).toMatchObject({ posX: 160, posY: 150 });
+
+    await controller.handlePointerUp({ clientX: 180, clientY: 170 });
+    expect(controller.dropRejectedGroupId).toBeNull();
+    expect(vault.errorMessage).toBe("Cannot move a group into itself or its descendants");
+    expect(vault.groups.find((g) => g.id === "g-root")).toMatchObject({ posX: 100, posY: 100 });
+    expect(services.vault.moveGroup).not.toHaveBeenCalled();
+    expect(services.vault.updateGroupPosition).not.toHaveBeenCalled();
+
+    // 2. Dragging rootA onto empty Canvas commits updateGroupPosition
+    vault.clearError();
+    hoveredGroupId = null;
+    controller.groupPointerDown({ button: 0, clientX: 120, clientY: 120 }, rootA);
+    controller.handlePointerMove({ clientX: 155, clientY: 145 });
+    await controller.handlePointerUp({ clientX: 155, clientY: 145 });
+    expect(services.vault.updateGroupPosition).toHaveBeenCalledWith({
+      id: "g-root",
+      posX: 135,
+      posY: 125,
+    });
+
+    // 3. Dragging rootA onto valid target g-other reparents with targetIndex
+    hoveredGroupId = "g-other";
+    computedIndex = 2;
+    controller.groupPointerDown({ button: 0, clientX: 155, clientY: 145 }, vault.groups[0]);
+    controller.handlePointerMove({ clientX: 520, clientY: 220 });
+    expect(controller.dropTargetGroupId).toBe("g-other");
+    expect(controller.dropRejectedGroupId).toBeNull();
+    await controller.handlePointerUp({ clientX: 520, clientY: 220 });
+    expect(services.vault.moveGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: "g-root",
+        targetParentGroupId: "g-other",
+        targetIndex: 2,
+      })
+    );
+
+    // 4. Dragging nested g-child onto empty Canvas extracts it to root world coordinates
+    hoveredGroupId = null;
+    controller.groupPointerDown({ button: 0, clientX: 140, clientY: 140 }, childA);
+    controller.handlePointerMove({ clientX: 410, clientY: 320 });
+    await controller.handlePointerUp({ clientX: 410, clientY: 320 });
+    expect(services.vault.moveGroup).toHaveBeenLastCalledWith({
+      groupId: "g-child",
+      targetParentGroupId: null,
+      targetIndex: undefined,
+      posX: 410,
+      posY: 320,
+    });
+
+    controller.dispose();
+  });
+
+  it("resizes Cards within shared bounds and scales auto-width Group wrap-width measurement by zoom", async () => {
+    let measuredScreenWidth: number | null = 800;
+    const card = makeCard({
+      id: "card-1",
+      tripId: "trip-1",
+      width: 240,
+      imageHeight: 160,
+    });
+    const autoGroup = makeGroup({
+      id: "group-auto",
+      tripId: "trip-1",
+      wrapWidth: null,
+    });
+
+    const { controller, vault, services } = await setupController(
+      {
+        initialTrips: [makeTrip({ id: "trip-1", cameraX: 0, cameraY: 0, cameraZoom: 2 })],
+        initialCards: [card],
+        initialGroups: [autoGroup],
+      },
+      {
+        updateCardSize: async (input) => ({
+          ...card,
+          width: input.width,
+          imageHeight: input.imageHeight,
+        }),
+        updateGroupWrapWidth: async (input) => ({
+          ...autoGroup,
+          wrapWidth: input.wrapWidth,
+        }),
+      },
+      { left: 0, top: 0, width: 900, height: 600 },
+      {
+        measureGroupWidth: (groupId) => (groupId === "group-auto" ? measuredScreenWidth : null),
+      }
+    );
+
+    // 1. Card resize scales client deltas by zoom=2 and clamps to shared bounds [180..640], [100..600]
+    controller.resizeCardPointerDown({ button: 0, clientX: 200, clientY: 200 }, card);
+    controller.handlePointerMove({ clientX: 2000, clientY: 10 });
+    expect(vault.cards[0]).toMatchObject({ width: 640, imageHeight: 100 });
+
+    controller.handlePointerMove({ clientX: 300, clientY: 320 });
+    // dx = +100 / 2 = +50 -> width 290; dy = +120 / 2 = +60 -> imageHeight 220
+    expect(vault.cards[0]).toMatchObject({ width: 290, imageHeight: 220 });
+
+    await controller.handlePointerUp({ clientX: 300, clientY: 320 });
+    expect(services.vault.updateCardSize).toHaveBeenCalledWith({
+      id: "card-1",
+      width: 290,
+      imageHeight: 220,
+    });
+
+    // 2. Auto-width Group at zoom=2 with 800px measured screen width starts at 800 / 2 = 400px world width
+    controller.wrapWidthPointerDown({ button: 0, clientX: 500, clientY: 150 }, autoGroup);
+    // Drag +40 client px -> +20 world px -> 420px (no jump from 800px!)
+    controller.handlePointerMove({ clientX: 540, clientY: 150 });
+    expect(vault.groups[0].wrapWidth).toBe(420);
+
+    // Clamp to shared groupWrapWidth bounds [280..1400]
+    controller.handlePointerMove({ clientX: -500, clientY: 150 });
+    expect(vault.groups[0].wrapWidth).toBe(280);
+    controller.handlePointerMove({ clientX: 5000, clientY: 150 });
+    expect(vault.groups[0].wrapWidth).toBe(1400);
+
+    controller.handlePointerMove({ clientX: 540, clientY: 150 });
+    await controller.handlePointerUp({ clientX: 540, clientY: 150 });
+    expect(services.vault.updateGroupWrapWidth).toHaveBeenCalledWith({
+      id: "group-auto",
+      wrapWidth: 420,
+    });
+
+    // 3. Auto-width Group at zoom=0.5 with 200px measured screen width starts at 200 / 0.5 = 400px world width
+    vault.groups = [makeGroup({ id: "group-auto", tripId: "trip-1", wrapWidth: null })];
+    controller.zoom = 0.5;
+    measuredScreenWidth = 200;
+    controller.wrapWidthPointerDown({ button: 0, clientX: 300, clientY: 150 }, vault.groups[0]);
+    // Drag +20 client px at zoom=0.5 -> +40 world px -> 440px
+    controller.handlePointerMove({ clientX: 320, clientY: 150 });
+    expect(vault.groups[0].wrapWidth).toBe(440);
+    await controller.handlePointerUp({ clientX: 320, clientY: 150 });
+    expect(services.vault.updateGroupWrapWidth).toHaveBeenLastCalledWith({
+      id: "group-auto",
+      wrapWidth: 440,
+    });
+
+    // 4. Unmeasured auto-width Group falls back to 480px world width
+    vault.groups = [makeGroup({ id: "group-auto", tripId: "trip-1", wrapWidth: null })];
+    controller.zoom = 1;
+    measuredScreenWidth = null;
+    controller.wrapWidthPointerDown({ button: 0, clientX: 300, clientY: 150 }, vault.groups[0]);
+    controller.handlePointerMove({ clientX: 320, clientY: 150 });
+    expect(vault.groups[0].wrapWidth).toBe(500);
+    await controller.handlePointerUp({ clientX: 320, clientY: 150 });
+
+    controller.dispose();
+  });
+
+  it("blocks overlapping gestures while active or committing and ignores stale commit resolution after Trip switch", async () => {
+    let resolvePosition!: (card: Card) => void;
+    let rejectStaleCommit!: (err: Error) => void;
+    const card = makeCard({ id: "card-1", tripId: "trip-1", posX: 100, posY: 100, width: 240 });
+    const group = makeGroup({ id: "group-1", tripId: "trip-1", posX: 400, posY: 200 });
+    const trip2Card = makeCard({ id: "card-2", tripId: "trip-2", posX: 50, posY: 50 });
+
+    let callCount = 0;
+    const { controller, vault, services } = await setupController(
+      {
+        initialTrips: [
+          makeTrip({ id: "trip-1", cameraX: 0, cameraY: 0, cameraZoom: 1 }),
+          makeTrip({ id: "trip-2", cameraX: 0, cameraY: 0, cameraZoom: 1 }),
+        ],
+        initialCards: [card, trip2Card],
+        initialGroups: [group],
+      },
+      {
+        updateCardPosition: async () => {
+          callCount += 1;
+          if (callCount === 1) {
+            return new Promise<Card>((resolve) => {
+              resolvePosition = resolve;
+            });
+          }
+          return new Promise<Card>((_resolve, reject) => {
+            rejectStaleCommit = reject;
+          });
+        },
+      }
+    );
+
+    // 1. While dragging card-1, attempting to start a resize, group drag, or pan is ignored
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, card);
+    controller.resizeCardPointerDown({ button: 0, clientX: 200, clientY: 200 }, card);
+    controller.groupPointerDown({ button: 0, clientX: 400, clientY: 200 }, group);
+    controller.handleCanvasPointerDown({ button: 0, clientX: 10, clientY: 10 });
+    expect(controller.gestureKind).toBe("dragCard");
+
+    controller.handlePointerMove({ clientX: 160, clientY: 150 });
+    expect(vault.cards[0]).toMatchObject({ posX: 160, posY: 150, width: 240 });
+
+    // 2. Release enters committing; any new pointer start while committing is ignored
+    const commitPromise = controller.handlePointerUp({ clientX: 160, clientY: 150 });
+    expect(controller.gestureKind).toBe("committing");
+
+    controller.cardPointerDown({ button: 0, clientX: 160, clientY: 150 }, card);
+    controller.groupPointerDown({ button: 0, clientX: 400, clientY: 200 }, group);
+    controller.wrapWidthPointerDown({ button: 0, clientX: 500, clientY: 200 }, group);
+    controller.resizeCardPointerDown({ button: 0, clientX: 200, clientY: 200 }, card);
+    controller.handleCanvasPointerDown({ button: 0, clientX: 20, clientY: 20 });
+    expect(controller.gestureKind).toBe("committing");
+    expect(controller.isPanning).toBe(false);
+
+    // Resolve first commit -> returns cleanly to idle
+    resolvePosition({ ...card, posX: 160, posY: 150 });
+    await commitPromise;
+    expect(controller.gestureKind).toBe("idle");
+    expect(services.vault.updateCardPosition).toHaveBeenCalledTimes(1);
+
+    // 3. Trip switch mid-commit resets machine to idle and ignores stale rejection
+    controller.cardPointerDown({ button: 0, clientX: 160, clientY: 150 }, vault.cards[0]);
+    controller.handlePointerMove({ clientX: 200, clientY: 190 });
+    const staleCommitPromise = controller.handlePointerUp({ clientX: 200, clientY: 190 });
+    expect(controller.gestureKind).toBe("committing");
+
+    await vault.selectTrip("trip-2");
+    flushSync();
+    expect(controller.gestureKind).toBe("idle");
+
+    rejectStaleCommit(new Error("stale trip-1 save failed"));
+    await staleCommitPromise;
+    expect(vault.errorMessage).toBeNull();
+    expect(controller.gestureKind).toBe("idle");
+
+    controller.dispose();
+  });
+
+  it("rolls back Card/Group state via PreviewSession, reports error, and returns to idle on failed Vault saves", async () => {
+    let hoveredGroupId: string | null = null;
+    const card = makeCard({
+      id: "card-1",
+      tripId: "trip-1",
+      posX: 100,
+      posY: 120,
+      width: 240,
+      imageHeight: 160,
+    });
+    const group = makeGroup({
+      id: "group-1",
+      tripId: "trip-1",
+      posX: 300,
+      posY: 200,
+      wrapWidth: 400,
+    });
+
+    const { controller, vault } = await setupController(
+      {
+        initialTrips: [makeTrip({ id: "trip-1", cameraX: 0, cameraY: 0, cameraZoom: 1 })],
+        initialCards: [card],
+        initialGroups: [group],
+      },
+      {
+        updateCardPosition: async () => {
+          throw new Error("position save failed");
+        },
+        moveCard: async () => {
+          throw new Error("reparent save failed");
+        },
+        updateCardSize: async () => {
+          throw new Error("resize save failed");
+        },
+        updateGroupWrapWidth: async () => {
+          throw new Error("wrap width save failed");
+        },
+      },
+      { left: 0, top: 0, width: 900, height: 600 },
+      {
+        findDropTargetGroup: () => hoveredGroupId,
+        computeDropTargetIndex: () => 0,
+      }
+    );
+
+    // 1. Failed Card position drag rolls back to (100, 120)
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, card);
+    controller.handlePointerMove({ clientX: 180, clientY: 160 });
+    expect(vault.cards[0]).toMatchObject({ posX: 180, posY: 180 });
+    await controller.handlePointerUp({ clientX: 180, clientY: 160 });
+    expect(vault.cards[0]).toMatchObject({ posX: 100, posY: 120 });
+    expect(vault.errorMessage).toBe("position save failed");
+    expect(controller.gestureKind).toBe("idle");
+
+    // 2. Failed Card reparent rolls back cleanly
+    vault.clearError();
+    hoveredGroupId = "group-1";
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, card);
+    controller.handlePointerMove({ clientX: 320, clientY: 220 });
+    await controller.handlePointerUp({ clientX: 320, clientY: 220 });
+    expect(vault.cards[0]).toMatchObject({ groupId: null, posX: 100, posY: 120 });
+    expect(vault.errorMessage).toBe("reparent save failed");
+    expect(controller.gestureKind).toBe("idle");
+
+    // 3. Failed Card resize rolls back width & imageHeight
+    vault.clearError();
+    controller.resizeCardPointerDown({ button: 0, clientX: 200, clientY: 200 }, card);
+    controller.handlePointerMove({ clientX: 280, clientY: 260 });
+    expect(vault.cards[0]).toMatchObject({ width: 320, imageHeight: 220 });
+    await controller.handlePointerUp({ clientX: 280, clientY: 260 });
+    expect(vault.cards[0]).toMatchObject({ width: 240, imageHeight: 160 });
+    expect(vault.errorMessage).toBe("resize save failed");
+    expect(controller.gestureKind).toBe("idle");
+
+    // 4. Failed Group wrap-width resize rolls back wrapWidth
+    vault.clearError();
+    controller.wrapWidthPointerDown({ button: 0, clientX: 400, clientY: 200 }, group);
+    controller.handlePointerMove({ clientX: 520, clientY: 200 });
+    expect(vault.groups[0].wrapWidth).toBe(520);
+    await controller.handlePointerUp({ clientX: 520, clientY: 200 });
+    expect(vault.groups[0].wrapWidth).toBe(400);
+    expect(vault.errorMessage).toBe("wrap width save failed");
+    expect(controller.gestureKind).toBe("idle");
+
+    controller.dispose();
+  });
+
+  it("cancels and rolls back active gestures on Escape, pointercancel, window blur, Trip switch, and dispose", async () => {
+    let hoveredGroupId: string | null = "group-1";
+    const card = makeCard({
+      id: "card-1",
+      tripId: "trip-1",
+      posX: 100,
+      posY: 120,
+      width: 240,
+      imageHeight: 160,
+    });
+    const group = makeGroup({
+      id: "group-1",
+      tripId: "trip-1",
+      posX: 300,
+      posY: 200,
+      wrapWidth: 400,
+    });
+    const { controller, vault, services } = await setupController(
+      {
+        initialTrips: [
+          makeTrip({ id: "trip-1", cameraX: 25, cameraY: 35, cameraZoom: 1 }),
+          makeTrip({ id: "trip-2", cameraX: 0, cameraY: 0, cameraZoom: 1 }),
+        ],
+        initialCards: [card],
+        initialGroups: [group],
+      },
+      {},
+      { left: 0, top: 0, width: 900, height: 600 },
+      {
+        findDropTargetGroup: () => hoveredGroupId,
+      }
+    );
+
+    // 1. Escape cancels active dragCard, restores pre-gesture position, and clears drop highlight
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, card);
+    controller.handlePointerMove({ clientX: 220, clientY: 200 });
+    expect(vault.cards[0]).toMatchObject({ posX: 220, posY: 220 });
+    expect(controller.dropTargetGroupId).toBe("group-1");
+
+    const escPreventDefault = vi.fn();
+    controller.handleKeyDown({ key: "Escape", preventDefault: escPreventDefault });
+    expect(escPreventDefault).toHaveBeenCalledTimes(1);
+    expect(controller.gestureKind).toBe("idle");
+    expect(controller.dropTargetGroupId).toBeNull();
+    expect(vault.cards[0]).toMatchObject({ posX: 100, posY: 120 });
+
+    // 2. Escape cancels active pan and restores pre-pan camera without persisting
+    controller.handleCanvasPointerDown({ button: 0, clientX: 100, clientY: 100 });
+    controller.handlePointerMove({ clientX: 190, clientY: 160 });
+    expect(controller.panX).toBe(115);
+    expect(controller.panY).toBe(95);
+    controller.handleKeyDown({ key: "Escape" });
+    expect(controller.gestureKind).toBe("idle");
+    expect(controller.panX).toBe(25);
+    expect(controller.panY).toBe(35);
+    expect(services.vault.updateTripCamera).not.toHaveBeenCalled();
+
+    // 3. pointercancel cancels active resizeCard, restores baseline, and clears spacePanActive
+    controller.handleKeyDown({ key: " ", code: "Space" });
+    expect(controller.spacePanActive).toBe(true);
+    controller.handleKeyUp({ key: " ", code: "Space" });
+    controller.resizeCardPointerDown({ button: 0, clientX: 200, clientY: 200 }, card);
+    controller.handlePointerMove({ clientX: 350, clientY: 280 });
+    expect(vault.cards[0]).toMatchObject({ width: 390, imageHeight: 240 });
+    controller.handleKeyDown({ key: " ", code: "Space" });
+    expect(controller.spacePanActive).toBe(true);
+
+    controller.handlePointerCancel();
+    expect(controller.gestureKind).toBe("idle");
+    expect(controller.spacePanActive).toBe(false);
+    expect(vault.cards[0]).toMatchObject({ width: 240, imageHeight: 160 });
+
+    // 4. window blur cancels active resizeGroupWrapWidth, restores baseline, and exits Space-pan mode
+    controller.wrapWidthPointerDown({ button: 0, clientX: 400, clientY: 200 }, group);
+    controller.handlePointerMove({ clientX: 550, clientY: 200 });
+    expect(vault.groups[0].wrapWidth).toBe(550);
+    controller.handleKeyDown({ key: " ", code: "Space" });
+    expect(controller.spacePanActive).toBe(true);
+
+    controller.handleWindowBlur();
+    expect(controller.gestureKind).toBe("idle");
+    expect(controller.spacePanActive).toBe(false);
+    expect(vault.groups[0].wrapWidth).toBe(400);
+
+    // 5. Trip switch cancels active dragGroup and exits Space-pan mode
+    hoveredGroupId = null;
+    controller.groupPointerDown({ button: 0, clientX: 300, clientY: 200 }, group);
+    controller.handlePointerMove({ clientX: 380, clientY: 260 });
+    controller.handleKeyDown({ key: " ", code: "Space" });
+    expect(vault.groups[0]).toMatchObject({ posX: 380, posY: 260 });
+
+    await vault.selectTrip("trip-2");
+    flushSync();
+    expect(controller.gestureKind).toBe("idle");
+    expect(controller.spacePanActive).toBe(false);
+
+    // 6. dispose() cancels active dragCard and rolls back preview
+    await vault.selectTrip("trip-1");
+    flushSync();
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, vault.cards[0]);
+    controller.handlePointerMove({ clientX: 170, clientY: 170 });
+    controller.handleKeyDown({ key: " ", code: "Space" });
+    expect(vault.cards[0]).toMatchObject({ posX: 170, posY: 190 });
+
+    controller.dispose();
+    expect(controller.gestureKind).toBe("idle");
+    expect(controller.spacePanActive).toBe(false);
+    expect(vault.cards[0]).toMatchObject({ posX: 100, posY: 120 });
+  });
+
+  it("dismisses Canvas overlays on idle Escape in priority order even when an input has focus", async () => {
+    const trip = makeTrip({ id: "trip-1" });
+    const card = makeCard({
+      id: "card-1",
+      tripId: "trip-1",
+      imagePath: "assets/trip-1/photo.png",
+    });
+    const group = makeGroup({ id: "group-1", tripId: "trip-1" });
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      {
+        id: "entry-1",
+        sectionId: days[0].sections[0].id,
+        cardId: card.id,
+        title: null,
+        notes: null,
+        sortOrder: 0,
+        linkedCard: card,
+      },
+    ];
+
+    const { controller } = await setupController({
+      initialTrips: [trip],
+      initialCards: [card],
+      initialGroups: [group],
+      scheduleDays: { "trip-1": days },
+    });
+
+    // Open all four overlays simultaneously to test strict priority order
+    controller.editCard(card);
+    controller.schedulePopoverCardId = card.id;
+    controller.pendingDeleteCard = card;
+    controller.openLightbox(card.id);
+
+    const input = document.createElement("input");
+
+    // Priority 1: Lightbox
+    controller.handleKeyDown({ key: "Escape", target: input });
+    expect(controller.lightboxCardId).toBeNull();
+    expect(controller.pendingDeleteCard?.id).toBe("card-1");
+    expect(controller.schedulePopoverCardId).toBe("card-1");
+    expect(controller.editingCardId).toBe("card-1");
+
+    // Priority 2: Scheduled-Card delete confirmation
+    controller.handleKeyDown({ key: "Escape", target: input });
+    expect(controller.pendingDeleteCard).toBeNull();
+    expect(controller.schedulePopoverCardId).toBe("card-1");
+    expect(controller.editingCardId).toBe("card-1");
+
+    // Priority 3: Schedule popover
+    controller.handleKeyDown({ key: "Escape", target: input });
+    expect(controller.schedulePopoverCardId).toBeNull();
+    expect(controller.editingCardId).toBe("card-1");
+
+    // Priority 4: Inline Card editor (works even with input target!)
+    controller.handleKeyDown({ key: "Escape", target: input });
+    expect(controller.editingCardId).toBeNull();
+
+    // Also closes inline Group editor on Escape
+    controller.editGroup(group);
+    expect(controller.editingGroupId).toBe("group-1");
+    controller.handleKeyDown({ key: "Escape", target: input });
+    expect(controller.editingGroupId).toBeNull();
 
     controller.dispose();
   });
