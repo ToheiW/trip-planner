@@ -501,4 +501,109 @@ describe("Canvas and Text/Link Cards", () => {
       expect(screen.getByText("Coco Grove Updated")).toBeInTheDocument();
     });
   });
+
+  it("allows Space+drag and middle-mouse pan over schedule grip and schedule popover and overrides child cursors", async () => {
+    const adapter = canvasScenario(
+      {
+        initialTrips: [
+          makeTrip({
+            id: "t1",
+            title: "Siquijor",
+            cameraX: 0,
+            cameraY: 0,
+            cameraZoom: 1,
+            cameraInitialized: true,
+          }),
+        ],
+        initialCards: [
+          makeCard({
+            id: "c1",
+            tripId: "t1",
+            title: "Coco Grove",
+            posX: 100,
+            posY: 120,
+          }),
+        ],
+      },
+      {
+        updateTripCamera: async (input) =>
+          makeTrip({
+            id: input.tripId,
+            title: "Siquijor",
+            cameraX: input.cameraX,
+            cameraY: input.cameraY,
+            cameraZoom: input.cameraZoom,
+            cameraInitialized: true,
+          }),
+      }
+    );
+
+    render(App, { props: { adapter } });
+    await waitFor(() => {
+      expect(screen.getByText("Coco Grove")).toBeInTheDocument();
+    });
+
+    const surface = screen.getByTestId("canvas-surface");
+    const world = screen.getByTestId("canvas-world");
+    const scheduleGrip = screen.getByTestId("schedule-grip");
+
+    // 1. Holding Space sets grab cursor and descendant override on Canvas surface
+    await fireEvent.keyDown(window, { key: " ", code: "Space" });
+    expect(surface.className).toContain("cursor-grab");
+    expect(surface.className).toContain("**:cursor-grab!");
+
+    // 2. Space+left-drag over schedule-grip pans Canvas without starting Schedule drag
+    await fireEvent.pointerDown(scheduleGrip, { button: 0, clientX: 100, clientY: 100 });
+    expect(surface.className).toContain("cursor-grabbing");
+    expect(surface.className).toContain("**:cursor-grabbing!");
+
+    await fireEvent.pointerMove(window, { clientX: 160, clientY: 140 });
+    expect(screen.queryByTestId("schedule-drag-ghost")).not.toBeInTheDocument();
+    expect(world.style.transform).toContain("translate3d(60px, 40px, 0)");
+
+    await fireEvent.pointerUp(window, { clientX: 160, clientY: 140 });
+    await waitFor(() =>
+      expect(adapter.vault.updateTripCamera).toHaveBeenLastCalledWith({
+        tripId: "t1",
+        cameraX: 60,
+        cameraY: 40,
+        cameraZoom: 1,
+      })
+    );
+
+    // Releasing Space removes grab cursor classes
+    await fireEvent.keyUp(window, { key: " ", code: "Space" });
+    expect(surface.className).not.toContain("cursor-grab");
+    expect(surface.className).not.toContain("**:cursor-grab!");
+
+    // 3. Middle-mouse drag over schedule-grip pans Canvas without starting Schedule drag
+    await fireEvent.pointerDown(scheduleGrip, { button: 1, clientX: 200, clientY: 200 });
+    expect(surface.className).toContain("cursor-grabbing");
+    expect(surface.className).toContain("**:cursor-grabbing!");
+    await fireEvent.pointerMove(window, { clientX: 170, clientY: 180 });
+    expect(screen.queryByTestId("schedule-drag-ghost")).not.toBeInTheDocument();
+    expect(world.style.transform).toContain("translate3d(30px, 20px, 0)");
+    await fireEvent.pointerUp(window, { clientX: 170, clientY: 180 });
+
+    // 4. Open schedule popover: Space+drag and middle-mouse drag over popover form pan Canvas
+    await fireEvent.click(screen.getByRole("button", { name: /Add to Schedule/i }));
+    const popoverForm = screen.getByLabelText(/Schedule target/i).closest("form")!;
+    expect(popoverForm).toBeInTheDocument();
+
+    // Space+left-drag on popover form
+    await fireEvent.keyDown(window, { key: " ", code: "Space" });
+    await fireEvent.pointerDown(popoverForm, { button: 0, clientX: 100, clientY: 100 });
+    await fireEvent.pointerMove(window, { clientX: 145, clientY: 125 });
+    expect(world.style.transform).toContain("translate3d(75px, 45px, 0)");
+    await fireEvent.pointerUp(window, { clientX: 145, clientY: 125 });
+    await fireEvent.keyUp(window, { key: " ", code: "Space" });
+
+    // Middle-mouse drag on popover form
+    await fireEvent.pointerDown(popoverForm, { button: 1, clientX: 100, clientY: 100 });
+    await fireEvent.pointerMove(window, { clientX: 80, clientY: 70 });
+    expect(world.style.transform).toContain("translate3d(55px, 15px, 0)");
+    await fireEvent.pointerUp(window, { clientX: 80, clientY: 70 });
+
+    expect(adapter.vault.updateCardPosition).not.toHaveBeenCalled();
+  });
 });

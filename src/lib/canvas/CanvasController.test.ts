@@ -497,6 +497,152 @@ describe("CanvasController", () => {
     controller.dispose();
   });
 
+  it("ignores wheel, toolbar, and pan camera mutations while an async Trip switch is still loading", async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseTripTwo!: (snapshot: TripSnapshot) => void;
+      const scenario = createWorkflowScenario(
+        {
+          initialTrips: [
+            makeTrip({
+              id: "trip-1",
+              cameraX: 200,
+              cameraY: 150,
+              cameraZoom: 1.5,
+              cameraInitialized: true,
+            }),
+            makeTrip({
+              id: "trip-2",
+              cameraX: 0,
+              cameraY: 0,
+              cameraZoom: 1,
+              cameraInitialized: false,
+            }),
+          ],
+        },
+        {
+          updateTripCamera: async (input) =>
+            makeTrip({
+              id: input.tripId,
+              cameraX: input.cameraX,
+              cameraY: input.cameraY,
+              cameraZoom: input.cameraZoom,
+              cameraInitialized: true,
+            }),
+        }
+      );
+
+      const baseGetSnapshot = scenario.services.vault.getTripSnapshot.bind(scenario.services.vault);
+      scenario.services.vault.getTripSnapshot = async (tripId: string): Promise<TripSnapshot> => {
+        if (tripId === "trip-2") {
+          return new Promise<TripSnapshot>((resolve) => {
+            releaseTripTwo = resolve;
+          });
+        }
+        return baseGetSnapshot(tripId);
+      };
+
+      const vault = new VaultState(scenario.services);
+      await vault.load();
+      const controller = new CanvasController(
+        vault,
+        createFakeGeometry({ left: 0, top: 0, width: 900, height: 600 })
+      );
+      flushSync();
+
+      // Queue a debounced pan on trip-1 right before switching to trip-2
+      controller.handleCanvasWheel({
+        deltaX: 20,
+        deltaY: 10,
+        ctrlKey: false,
+        metaKey: false,
+        clientX: 100,
+        clientY: 100,
+      });
+      expect(controller.panX).toBe(180);
+      expect(controller.panY).toBe(140);
+      expect(scenario.services.vault.updateTripCamera).not.toHaveBeenCalled();
+
+      // Begin async switch to trip-2; even before flushSync(), wheel/toolbar must not write to trip-2
+      const selectionPromise = vault.selectTrip("trip-2");
+
+      controller.handleCanvasWheel({
+        deltaX: 50,
+        deltaY: 50,
+        ctrlKey: false,
+        metaKey: false,
+        clientX: 100,
+        clientY: 100,
+      });
+      flushSync();
+
+      // Trip-1's pending save was flushed with its exact pre-switch coordinates (180, 140, 1.5)
+      expect(scenario.services.vault.updateTripCamera).toHaveBeenCalledTimes(1);
+      expect(scenario.services.vault.updateTripCamera).toHaveBeenCalledWith({
+        tripId: "trip-1",
+        cameraX: 180,
+        cameraY: 140,
+        cameraZoom: 1.5,
+      });
+
+      // While trip-2 is still loading, wheel, toolbar zoom/fit, and pointer pan are ignored
+      const panXBefore = controller.panX;
+      const panYBefore = controller.panY;
+      const zoomBefore = controller.zoom;
+
+      controller.handleCanvasWheel({
+        deltaX: 30,
+        deltaY: -20,
+        ctrlKey: false,
+        metaKey: false,
+        clientX: 200,
+        clientY: 200,
+      });
+      controller.handleCanvasWheel({
+        deltaX: 0,
+        deltaY: -100,
+        ctrlKey: true,
+        metaKey: false,
+        clientX: 200,
+        clientY: 200,
+      });
+      controller.zoomIn();
+      controller.zoomOut();
+      controller.fitAll();
+
+      controller.handleCanvasPointerDown({ button: 0, clientX: 100, clientY: 100 });
+      expect(controller.isPanning).toBe(false);
+      controller.handlePointerMove({ clientX: 180, clientY: 160 });
+      await controller.handlePointerUp({ clientX: 180, clientY: 160 });
+
+      expect(controller.panX).toBe(panXBefore);
+      expect(controller.panY).toBe(panYBefore);
+      expect(controller.zoom).toBe(zoomBefore);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(scenario.services.vault.updateTripCamera).toHaveBeenCalledTimes(1);
+
+      // Now trip-2 finishes loading -> still uninitialized, so it auto-fits cleanly
+      releaseTripTwo({
+        cards: [makeCard({ id: "c-trip2", tripId: "trip-2", posX: 1000, posY: 800, width: 240 })],
+        groups: [],
+        scheduleDays: [],
+      });
+      await selectionPromise;
+      flushSync();
+
+      expect(vault.activeTrip?.cameraInitialized).toBe(false);
+      expect(controller.zoom).toBe(1.2);
+      expect(controller.panX).toBe(-894);
+      expect(controller.panY).toBe(-744);
+      expect(scenario.services.vault.updateTripCamera).toHaveBeenCalledTimes(1);
+
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("auto-fits an uninitialized Trip when CanvasController mounts before initial Vault load completes", async () => {
     const scenario = createWorkflowScenario({
       initialTrips: [
@@ -615,8 +761,11 @@ describe("CanvasController", () => {
     expect(controller.editingGroupId).toBe("group-1");
     expect(controller.schedulePopoverCardId).toBeNull();
 
-    // Post-drag image click suppression blocks one openLightbox call, then allows the next
-    controller.suppressNextImageLightbox();
+    // Post-drag image click suppression blocks one openLightbox call after dragging an image Card, then allows the next
+    controller.closeGroupEditor();
+    controller.cardPointerDown({ button: 0, clientX: 100, clientY: 100 }, linkedCard);
+    controller.handlePointerMove({ clientX: 140, clientY: 130 });
+    await controller.handlePointerUp({ clientX: 140, clientY: 130 });
     controller.openLightbox("card-linked");
     expect(controller.lightboxCardId).toBeNull();
 
@@ -872,6 +1021,121 @@ describe("CanvasController", () => {
       posX: 100,
       posY: 80,
     });
+
+    controller.dispose();
+  });
+
+  it("scopes image lightbox click suppression to dragged image Cards and moved pans without leaking to subsequent clicks", async () => {
+    const textCard = makeCard({
+      id: "card-text",
+      tripId: "trip-1",
+      title: "Text Note",
+      imagePath: null,
+      posX: 100,
+      posY: 100,
+    });
+    const imageCard = makeCard({
+      id: "card-img",
+      tripId: "trip-1",
+      title: "Photo",
+      imagePath: "assets/trip-1/photo.png",
+      posX: 360,
+      posY: 100,
+    });
+
+    const { controller } = await setupController(
+      {
+        initialTrips: [makeTrip({ id: "trip-1", cameraX: 0, cameraY: 0, cameraZoom: 1 })],
+        initialCards: [textCard, imageCard],
+      },
+      {
+        updateCardPosition: async (input) => ({
+          ...(input.id === "card-img" ? imageCard : textCard),
+          posX: input.posX,
+          posY: input.posY,
+        }),
+        updateTripCamera: async (input) =>
+          makeTrip({
+            id: input.tripId,
+            cameraX: input.cameraX,
+            cameraY: input.cameraY,
+            cameraZoom: input.cameraZoom,
+            cameraInitialized: true,
+          }),
+      }
+    );
+
+    const lightboxButton = document.createElement("button");
+
+    // (a) Dragging a text-only Card must NOT swallow the next image Card lightbox click
+    controller.cardPointerDown({ button: 0, clientX: 110, clientY: 110 }, textCard);
+    controller.handlePointerMove({ clientX: 170, clientY: 150 });
+    await controller.handlePointerUp({ clientX: 170, clientY: 150 });
+
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBe("card-img");
+    controller.closeLightbox();
+
+    // (b) Dragging an image Card suppresses its immediate post-drag stray click
+    controller.cardPointerDown({ button: 0, clientX: 370, clientY: 110 }, imageCard);
+    controller.handlePointerMove({ clientX: 430, clientY: 160 });
+    await controller.handlePointerUp({ clientX: 430, clientY: 160 });
+
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBeNull();
+
+    // If a dragged image Card had NO stray click, a subsequent fresh click (pointerdown on <button> -> click) must still open lightbox
+    controller.cardPointerDown({ button: 0, clientX: 430, clientY: 160 }, imageCard);
+    controller.handlePointerMove({ clientX: 470, clientY: 190 });
+    await controller.handlePointerUp({ clientX: 470, clientY: 190 });
+
+    controller.cardPointerDown(
+      { button: 0, clientX: 475, clientY: 195, target: lightboxButton },
+      imageCard
+    );
+    await controller.handlePointerUp({ clientX: 475, clientY: 195 });
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBe("card-img");
+    controller.closeLightbox();
+
+    // (c) Moving a Space+pan over an image Card suppresses its immediate post-pan stray click,
+    // while a subsequent fresh click on the image button opens the lightbox
+    controller.handleKeyDown({ key: " ", code: "Space" });
+    controller.cardPointerDown(
+      { button: 0, clientX: 480, clientY: 200, target: lightboxButton },
+      imageCard
+    );
+    controller.handlePointerMove({ clientX: 520, clientY: 240 });
+    await controller.handlePointerUp({ clientX: 520, clientY: 240 });
+    controller.handleKeyUp({ key: " ", code: "Space" });
+
+    // Immediate stray click after Space+pan release is suppressed
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBeNull();
+
+    // Subsequent fresh click on the image button opens lightbox
+    controller.cardPointerDown(
+      { button: 0, clientX: 520, clientY: 240, target: lightboxButton },
+      imageCard
+    );
+    await controller.handlePointerUp({ clientX: 520, clientY: 240 });
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBe("card-img");
+    controller.closeLightbox();
+
+    // Even when a moved pan finishes on empty Canvas (no stray click), a subsequent fresh click on the image button opens lightbox
+    controller.handleCanvasPointerDown({ button: 0, clientX: 20, clientY: 20 });
+    controller.handlePointerMove({ clientX: 60, clientY: 50 });
+    await controller.handlePointerUp({ clientX: 60, clientY: 50 });
+
+    controller.cardPointerDown(
+      { button: 0, clientX: 520, clientY: 240, target: lightboxButton },
+      imageCard
+    );
+    await controller.handlePointerUp({ clientX: 520, clientY: 240 });
+    controller.openLightbox("card-img");
+    expect(controller.lightboxCardId).toBe("card-img");
+    controller.closeLightbox();
 
     controller.dispose();
   });

@@ -48,7 +48,6 @@ export interface CanvasKeyInput {
   code?: string;
   metaKey?: boolean;
   ctrlKey?: boolean;
-  repeat?: boolean;
   target?: EventTarget | null;
   preventDefault?: () => void;
 }
@@ -66,6 +65,7 @@ export type CanvasGestureState =
   | {
       kind: "dragCard";
       cardId: string;
+      hasImage: boolean;
       startClientX: number;
       startClientY: number;
       origPosX: number;
@@ -246,8 +246,24 @@ export class CanvasController implements CanvasInteraction {
     this.panY = Math.round(panY);
   }
 
+  private isCameraReadyForActiveTrip(): boolean {
+    const tripId = this.vault.activeTripId;
+    return (
+      tripId !== null &&
+      this.vault.loadedTripId === tripId &&
+      this.syncedTripId === tripId
+    );
+  }
+
+  private flushPendingCameraSaveForOtherTrip(currentTripId: string | null): void {
+    if (this.pendingCameraSnapshot && this.pendingCameraSnapshot.tripId !== currentTripId) {
+      this.flushPendingCameraSave();
+    }
+  }
+
   handleCanvasWheel(event: CanvasWheelInput): void {
     event.preventDefault?.();
+    if (!this.isCameraReadyForActiveTrip()) return;
     if (event.ctrlKey || event.metaKey) {
       const rect = this.geometry.measureSurface();
       const cursorX = event.clientX - rect.left;
@@ -267,7 +283,7 @@ export class CanvasController implements CanvasInteraction {
   }
 
   private beginPan(clientX: number, clientY: number): void {
-    if (this.gesture.kind !== "idle") return;
+    if (this.gesture.kind !== "idle" || !this.isCameraReadyForActiveTrip()) return;
     this.gesture = {
       kind: "pan",
       startClientX: clientX,
@@ -283,32 +299,54 @@ export class CanvasController implements CanvasInteraction {
     return button === 1 || (this.spacePanActive && button === 0);
   }
 
+  private prepareItemPointerDown(
+    event: CanvasPointerInput,
+    options: { editing?: boolean; interactiveSelector?: string } = {}
+  ): boolean {
+    this.suppressNextImageClick = false;
+    if (this.isPanOverrideEvent(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.beginPan(event.clientX, event.clientY);
+      return false;
+    }
+    if ((event.button ?? 0) !== 0) return false;
+    event.stopPropagation?.();
+    if (this.gesture.kind !== "idle") return false;
+    if (options.editing) return false;
+    if (options.interactiveSelector) {
+      const target = event.target as HTMLElement | null | undefined;
+      if (
+        target &&
+        typeof target.closest === "function" &&
+        target.closest(options.interactiveSelector)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   handleCanvasPointerDown(event: CanvasPointerInput): void {
-    const button = event.button ?? 0;
-    if (button === 1 || (this.spacePanActive && button === 0)) {
+    this.suppressNextImageClick = false;
+    if (this.isPanOverrideEvent(event)) {
       event.preventDefault?.();
       this.beginPan(event.clientX, event.clientY);
       return;
     }
-    if (button !== 0) return;
-    if (this.gesture.kind !== "idle") return;
+    if ((event.button ?? 0) !== 0) return;
+    if (this.gesture.kind !== "idle" || !this.isCameraReadyForActiveTrip()) return;
     this.clearSelectionAndEditors();
     this.beginPan(event.clientX, event.clientY);
   }
 
   cardPointerDown(event: CanvasPointerInput, card: Card): void {
-    if (this.isPanOverrideEvent(event)) {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      this.beginPan(event.clientX, event.clientY);
-      return;
-    }
-    if ((event.button ?? 0) !== 0) return;
-    event.stopPropagation?.();
-    if (this.gesture.kind !== "idle") return;
-    if (this.editingCardId === card.id) return;
-    const target = event.target as HTMLElement | null | undefined;
-    if (target && typeof target.closest === "function" && target.closest("button, a, input, textarea, select")) {
+    if (
+      !this.prepareItemPointerDown(event, {
+        editing: this.editingCardId === card.id,
+        interactiveSelector: "button, a, input, textarea, select",
+      })
+    ) {
       return;
     }
 
@@ -316,11 +354,11 @@ export class CanvasController implements CanvasInteraction {
     if (!currentCard) return;
 
     this.selectCard(currentCard.id);
-    this.suppressNextImageClick = false;
     const preview = this.vault.beginCardPreview(currentCard.id);
     this.gesture = {
       kind: "dragCard",
       cardId: currentCard.id,
+      hasImage: currentCard.imagePath !== null,
       startClientX: event.clientX,
       startClientY: event.clientY,
       origPosX: currentCard.posX,
@@ -332,21 +370,11 @@ export class CanvasController implements CanvasInteraction {
   }
 
   groupPointerDown(event: CanvasPointerInput, group: Group): void {
-    if (this.isPanOverrideEvent(event)) {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      this.beginPan(event.clientX, event.clientY);
-      return;
-    }
-    if ((event.button ?? 0) !== 0) return;
-    event.stopPropagation?.();
-    if (this.gesture.kind !== "idle") return;
-    if (this.editingGroupId === group.id) return;
-    const target = event.target as HTMLElement | null | undefined;
     if (
-      target &&
-      typeof target.closest === "function" &&
-      target.closest("button, a, input, textarea, select, [role='separator']")
+      !this.prepareItemPointerDown(event, {
+        editing: this.editingGroupId === group.id,
+        interactiveSelector: "button, a, input, textarea, select, [role='separator']",
+      })
     ) {
       return;
     }
@@ -370,15 +398,7 @@ export class CanvasController implements CanvasInteraction {
   }
 
   wrapWidthPointerDown(event: CanvasPointerInput, group: Group): void {
-    if (this.isPanOverrideEvent(event)) {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      this.beginPan(event.clientX, event.clientY);
-      return;
-    }
-    if ((event.button ?? 0) !== 0) return;
-    event.stopPropagation?.();
-    if (this.gesture.kind !== "idle") return;
+    if (!this.prepareItemPointerDown(event)) return;
 
     const currentGroup = this.vault.groups.find((item) => item.id === group.id);
     if (!currentGroup) return;
@@ -408,15 +428,7 @@ export class CanvasController implements CanvasInteraction {
   }
 
   resizeCardPointerDown(event: CanvasPointerInput, card: Card): void {
-    if (this.isPanOverrideEvent(event)) {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      this.beginPan(event.clientX, event.clientY);
-      return;
-    }
-    if ((event.button ?? 0) !== 0) return;
-    event.stopPropagation?.();
-    if (this.gesture.kind !== "idle") return;
+    if (!this.prepareItemPointerDown(event)) return;
 
     const currentCard = this.vault.cards.find((item) => item.id === card.id);
     if (!currentCard) return;
@@ -529,6 +541,7 @@ export class CanvasController implements CanvasInteraction {
       case "pan": {
         this.gesture = { kind: "idle" };
         if (gesture.moved) {
+          this.suppressNextImageClick = true;
           await this.persistCameraNow();
         }
         return;
@@ -544,31 +557,18 @@ export class CanvasController implements CanvasInteraction {
           return;
         }
 
-        this.suppressNextImageClick = true;
-
-        if (hoveredTargetGroupId) {
-          const targetIndex = this.geometry.computeDropTargetIndex(
-            hoveredTargetGroupId,
-            event.clientX,
-            event.clientY,
-            gesture.cardId
-          );
-          await this.commitGesture(gesture.preview, {
-            kind: "move",
-            targetGroupId: hoveredTargetGroupId,
-            targetIndex,
-          });
-        } else if (gesture.origGroupId !== null) {
-          const world = this.clientToWorld(event.clientX, event.clientY);
-          await this.commitGesture(gesture.preview, {
-            kind: "move",
-            targetGroupId: null,
-            posX: world.x,
-            posY: world.y,
-          });
-        } else {
-          await this.commitGesture(gesture.preview, { kind: "position" });
+        if (gesture.hasImage) {
+          this.suppressNextImageClick = true;
         }
+
+        await this.commitDragDrop({
+          preview: gesture.preview,
+          itemId: gesture.cardId,
+          origParentId: gesture.origGroupId,
+          hoveredTargetGroupId,
+          parentKey: "targetGroupId",
+          event,
+        });
         return;
       }
 
@@ -590,29 +590,14 @@ export class CanvasController implements CanvasInteraction {
           return;
         }
 
-        if (hoveredTargetGroupId) {
-          const targetIndex = this.geometry.computeDropTargetIndex(
-            hoveredTargetGroupId,
-            event.clientX,
-            event.clientY,
-            gesture.groupId
-          );
-          await this.commitGesture(gesture.preview, {
-            kind: "move",
-            targetParentGroupId: hoveredTargetGroupId,
-            targetIndex,
-          });
-        } else if (gesture.origParentGroupId !== null) {
-          const world = this.clientToWorld(event.clientX, event.clientY);
-          await this.commitGesture(gesture.preview, {
-            kind: "move",
-            targetParentGroupId: null,
-            posX: world.x,
-            posY: world.y,
-          });
-        } else {
-          await this.commitGesture(gesture.preview, { kind: "position" });
-        }
+        await this.commitDragDrop({
+          preview: gesture.preview,
+          itemId: gesture.groupId,
+          origParentId: gesture.origParentGroupId,
+          hoveredTargetGroupId,
+          parentKey: "targetParentGroupId",
+          event,
+        });
         return;
       }
 
@@ -677,6 +662,40 @@ export class CanvasController implements CanvasInteraction {
     this.gesture = { kind: "idle" };
     this.setDropFeedback(null, null);
     return true;
+  }
+
+  private async commitDragDrop<T extends Card | Group>(params: {
+    preview: PreviewSession<T>;
+    itemId: string;
+    origParentId: string | null;
+    hoveredTargetGroupId: string | null;
+    parentKey: "targetGroupId" | "targetParentGroupId";
+    event: CanvasPointerInput;
+  }): Promise<void> {
+    const { preview, itemId, origParentId, hoveredTargetGroupId, parentKey, event } = params;
+    if (hoveredTargetGroupId) {
+      const targetIndex = this.geometry.computeDropTargetIndex(
+        hoveredTargetGroupId,
+        event.clientX,
+        event.clientY,
+        itemId
+      );
+      await this.commitGesture(preview, {
+        kind: "move",
+        [parentKey]: hoveredTargetGroupId,
+        targetIndex,
+      });
+    } else if (origParentId !== null) {
+      const world = this.clientToWorld(event.clientX, event.clientY);
+      await this.commitGesture(preview, {
+        kind: "move",
+        [parentKey]: null,
+        posX: world.x,
+        posY: world.y,
+      });
+    } else {
+      await this.commitGesture(preview, { kind: "position" });
+    }
   }
 
   private async commitGesture<T extends Card | Group>(
@@ -772,16 +791,19 @@ export class CanvasController implements CanvasInteraction {
   }
 
   zoomIn(): void {
+    if (!this.isCameraReadyForActiveTrip()) return;
     this.zoom = clampZoom(this.zoom * 1.25);
     void this.persistCameraNow();
   }
 
   zoomOut(): void {
+    if (!this.isCameraReadyForActiveTrip()) return;
     this.zoom = clampZoom(this.zoom / 1.25);
     void this.persistCameraNow();
   }
 
   fitAll(shouldPersist = true): void {
+    if (!this.isCameraReadyForActiveTrip()) return;
     const looseCards = this.vault.rootCards;
     const topGroups = this.vault.rootGroups;
 
@@ -838,14 +860,11 @@ export class CanvasController implements CanvasInteraction {
 
   persistCameraNow(): Promise<void> {
     const tripId = this.vault.activeTripId;
-    if (!tripId) return Promise.resolve();
+    this.flushPendingCameraSaveForOtherTrip(tripId);
+    if (!tripId || !this.isCameraReadyForActiveTrip()) return Promise.resolve();
 
-    if (this.pendingCameraSnapshot && this.pendingCameraSnapshot.tripId !== tripId) {
-      this.flushPendingCameraSave();
-    } else {
-      this.clearCameraSaveTimer();
-      this.pendingCameraSnapshot = null;
-    }
+    this.clearCameraSaveTimer();
+    this.pendingCameraSnapshot = null;
 
     return this.sendCameraSnapshot({
       tripId,
@@ -922,14 +941,6 @@ export class CanvasController implements CanvasInteraction {
   setDropFeedback(targetGroupId: string | null, rejectedGroupId: string | null): void {
     this.dropTargetGroupId = targetGroupId;
     this.dropRejectedGroupId = rejectedGroupId;
-  }
-
-  suppressNextImageLightbox(): void {
-    this.suppressNextImageClick = true;
-  }
-
-  clearImageLightboxSuppression(): void {
-    this.suppressNextImageClick = false;
   }
 
   openLightbox(cardId: string): void {
@@ -1042,16 +1053,20 @@ export class CanvasController implements CanvasInteraction {
     }
   }
 
-  async importImages(): Promise<void> {
+  private async runImageImport(importCards: () => Promise<Card[]>): Promise<void> {
     try {
-      const center = this.getCenterWorld();
-      const createdCards = await this.vault.pickAndImportImages(center);
+      const createdCards = await importCards();
       if (createdCards.length > 0) {
         this.selectCard(createdCards[createdCards.length - 1].id);
       }
     } catch (err) {
       this.vault.reportError(err);
     }
+  }
+
+  async importImages(): Promise<void> {
+    const center = this.getCenterWorld();
+    await this.runImageImport(() => this.vault.pickAndImportImages(center));
   }
 
   async importNativeDroppedFiles(
@@ -1059,14 +1074,7 @@ export class CanvasController implements CanvasInteraction {
     clientPosition: { x: number; y: number }
   ): Promise<void> {
     const world = this.clientToWorld(clientPosition.x, clientPosition.y);
-    try {
-      const createdCards = await this.vault.importImageFiles(paths, world);
-      if (createdCards.length > 0) {
-        this.selectCard(createdCards[createdCards.length - 1].id);
-      }
-    } catch (err) {
-      this.vault.reportError(err);
-    }
+    await this.runImageImport(() => this.vault.importImageFiles(paths, world));
   }
 
   async handleCanvasDrop(event: CanvasDropInput): Promise<void> {
@@ -1074,14 +1082,7 @@ export class CanvasController implements CanvasInteraction {
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length === 0) return;
     const baseWorld = this.clientToWorld(event.clientX, event.clientY);
-    try {
-      const createdCards = await this.vault.importDroppedImages(files, baseWorld);
-      if (createdCards.length > 0) {
-        this.selectCard(createdCards[createdCards.length - 1].id);
-      }
-    } catch (err) {
-      this.vault.reportError(err);
-    }
+    await this.runImageImport(() => this.vault.importDroppedImages(files, baseWorld));
   }
 
   openUrl(url: string): void {
@@ -1117,7 +1118,8 @@ export class CanvasController implements CanvasInteraction {
   private scheduleCameraPersist(): void {
     if (this.disposed) return;
     const tripId = this.vault.activeTripId;
-    if (!tripId) return;
+    this.flushPendingCameraSaveForOtherTrip(tripId);
+    if (!tripId || !this.isCameraReadyForActiveTrip()) return;
 
     const snapshot: UpdateTripCameraInput = {
       tripId,
