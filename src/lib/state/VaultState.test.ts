@@ -321,4 +321,60 @@ describe("VaultState", () => {
     await vault.commitScheduleDrag(vault.scheduleDays[0].sections[0].id);
     expect(vault.scheduleDays[0].sections[0].entries).toHaveLength(2);
   });
+
+  it("imports dropped image files by supported extension or image MIME type while skipping non-images", async () => {
+    let createdCount = 0;
+    const adapter = stateScenario(
+      {
+        initialTrips: [makeTrip()],
+      },
+      {
+        createCardFromImageBytes: async (input) =>
+          makeCard({
+            id: `dropped-${++createdCount}`,
+            tripId: input.tripId,
+            imagePath: `assets/${input.tripId}/img-${createdCount}.${input.extension}`,
+            posX: input.posX,
+            posY: input.posY,
+          }),
+      }
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+
+    const makeDroppedFile = (name: string, bytes: number[], type: string): File => {
+      const file = new File([new Uint8Array(bytes)], name, { type });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => new Uint8Array(bytes).buffer,
+      });
+      return file;
+    };
+
+    const files = [
+      makeDroppedFile("notes.txt", [65, 66], "text/plain"),
+      makeDroppedFile("lagoon.WEBP", [1, 2, 3], ""),
+      makeDroppedFile("clipboard", [4, 5, 6], "image/png"),
+    ];
+
+    const created = await vault.importDroppedImages(files, { x: 100, y: 200 });
+
+    expect(created.map((card) => card.id)).toEqual(["dropped-1", "dropped-2"]);
+    expect(adapter.vault.createCardFromImageBytes).toHaveBeenCalledTimes(2);
+    expect(adapter.vault.createCardFromImageBytes).toHaveBeenNthCalledWith(1, {
+      tripId: "trip-1",
+      bytes: [1, 2, 3],
+      extension: "webp",
+      posX: 100,
+      posY: 200,
+    });
+    expect(adapter.vault.createCardFromImageBytes).toHaveBeenNthCalledWith(2, {
+      tripId: "trip-1",
+      bytes: [4, 5, 6],
+      extension: "png",
+      posX: 124,
+      posY: 224,
+    });
+    expect(vault.cards.map((card) => card.id)).toEqual(["dropped-1", "dropped-2"]);
+  });
 });

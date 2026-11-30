@@ -1,7 +1,9 @@
 import { getContext, setContext } from "svelte";
-import type { Card, Group } from "../domain/types";
+import type { Card, DeleteCardMode, Group } from "../domain/types";
 
 export interface CanvasInteraction {
+  readonly zoom: number;
+  readonly hasSelection: boolean;
   readonly selectedCardId: string | null;
   readonly selectedGroupId: string | null;
   readonly editingCardId: string | null;
@@ -9,6 +11,15 @@ export interface CanvasInteraction {
   readonly dropTargetGroupId: string | null;
   readonly dropRejectedGroupId: string | null;
   readonly schedulePopoverCardId: string | null;
+  readonly lightboxCard: Card | null;
+  readonly pendingDeleteCard: Card | null;
+  addBlankCard(): Promise<void>;
+  addGroup(): Promise<void>;
+  importImages(): Promise<void>;
+  zoomIn(): void;
+  zoomOut(): void;
+  fitAll(shouldPersist?: boolean): void;
+  deleteSelected(): Promise<void>;
   editCard(card: Card): void;
   editGroup(group: Group): void;
   closeCardEditor(): void;
@@ -20,6 +31,9 @@ export interface CanvasInteraction {
   openUrl(url: string): void;
   pickImage(cardId: string): void;
   openLightbox(cardId: string): void;
+  closeLightbox(): void;
+  cancelPendingDelete(): void;
+  confirmDeleteCard(cardId: string, mode?: DeleteCardMode): Promise<void>;
   toggleImageFit(card: Card): void;
   startScheduleDrag(card: Card, clientX: number, clientY: number): void;
   badgeClick(dayId: string, entryId: string | null): void;
