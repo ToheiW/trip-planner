@@ -1,6 +1,6 @@
 # Isolate Canvas Camera and Pointer Gestures in One Deep Module
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
