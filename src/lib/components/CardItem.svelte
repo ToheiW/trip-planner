@@ -214,7 +214,7 @@
           aria-label={`Drag ${card.title ?? card.sourceUrl ?? "card"} to schedule`}
           title="Drag to Schedule"
           onpointerdown={(e) => {
-            if (e.button !== 0) return;
+            if (e.button !== 0 || canvas.spacePanActive) return;
             e.stopPropagation();
             onStartScheduleDrag(card, e.clientX, e.clientY);
           }}
@@ -294,7 +294,10 @@
     {#if schedulePopoverCardId === card.id}
       <form
         onsubmit={(e) => onSubmitSchedulePopover(e, card.id)}
-        onpointerdown={(e) => e.stopPropagation()}
+        onpointerdown={(e) => {
+          if (e.button === 1 || (canvas.spacePanActive && e.button === 0)) return;
+          e.stopPropagation();
+        }}
         class="mt-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2"
       >
         {#if schedulePopoverError}

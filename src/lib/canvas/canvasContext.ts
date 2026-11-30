@@ -13,6 +13,7 @@ export interface CanvasInteraction {
   readonly schedulePopoverCardId: string | null;
   readonly lightboxCard: Card | null;
   readonly pendingDeleteCard: Card | null;
+  readonly spacePanActive: boolean;
   addBlankCard(): Promise<void>;
   addGroup(): Promise<void>;
   importImages(): Promise<void>;

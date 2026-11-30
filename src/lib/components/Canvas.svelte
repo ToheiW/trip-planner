@@ -77,9 +77,9 @@
     ondragover={(e) => e.preventDefault()}
     ondrop={(e) => void controller.handleCanvasDrop(e)}
     class="flex-1 relative overflow-hidden bg-slate-50 select-none {controller.isPanning
-      ? 'cursor-grabbing'
+      ? 'cursor-grabbing **:cursor-grabbing!'
       : controller.spacePanActive
-        ? 'cursor-grab'
+        ? 'cursor-grab **:cursor-grab!'
         : ''}"
     style="background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: {20 * controller.zoom}px {20 * controller.zoom}px; background-position: {controller.panX}px {controller.panY}px;"
   >

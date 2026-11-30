@@ -11,11 +11,7 @@ export interface CanvasSurfaceRect {
 export interface CanvasGeometryAdapter {
   measureSurface(): CanvasSurfaceRect;
   measureGroupWidth(groupId: string): number | null;
-  findDropTargetGroup(
-    clientX: number,
-    clientY: number,
-    excludeGroupId?: string | null
-  ): string | null;
+  findDropTargetGroup(clientX: number, clientY: number): string | null;
   computeDropTargetIndex(
     groupId: string,
     clientX: number,
@@ -64,18 +60,14 @@ export function createDomCanvasGeometry(
       return null;
     },
 
-    findDropTargetGroup(
-      clientX: number,
-      clientY: number,
-      excludeGroupId?: string | null
-    ): string | null {
+    findDropTargetGroup(clientX: number, clientY: number): string | null {
       const candidates = getQueryRoot().querySelectorAll<HTMLElement>("[data-group-id]");
       let bestId: string | null = null;
       let bestDepth = -1;
 
       for (const el of candidates) {
         const gid = el.dataset.groupId;
-        if (!gid || gid === excludeGroupId) continue;
+        if (!gid) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) continue;
         const inside =
