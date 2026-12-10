@@ -400,3 +400,101 @@ pub struct DeleteGroupResult {
     pub promoted_card_ids: Vec<String>,
     pub promoted_group_ids: Vec<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleSectionTarget {
+    SectionId {
+        section_id: String,
+        expected_trip_id: Option<String>,
+    },
+    DaySection {
+        trip_id: String,
+        day_number: usize,
+        section_name: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchScheduleEntryKind {
+    Linked { card_id: String },
+    Standalone { title: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchScheduleEntryInput {
+    pub target: ScheduleSectionTarget,
+    pub kind: BatchScheduleEntryKind,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedSectionSummary {
+    pub id: String,
+    pub day_id: String,
+    pub day_number: usize,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedScheduleEntry {
+    pub entry: ScheduleEntry,
+    pub day_id: String,
+    pub day_number: usize,
+    pub section_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchAddScheduleEntriesResult {
+    pub entries: Vec<ResolvedScheduleEntry>,
+    pub created_sections: Vec<CreatedSectionSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchScheduleEntryInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub notes: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SemanticMoveScheduleEntryTarget {
+    SectionId(String),
+    DaySection {
+        day_number: usize,
+        section_name: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveScheduleEntrySemanticInput {
+    pub entry_id: String,
+    pub expected_trip_id: Option<String>,
+    pub target: SemanticMoveScheduleEntryTarget,
+    pub target_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveScheduleEntrySemanticResult {
+    pub entry: ResolvedScheduleEntry,
+    pub section_created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleDayTarget {
+    DayId(String),
+    TripDay { trip_id: String, day_number: usize },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedSectionResult {
+    pub section: Section,
+    pub day_number: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteSectionSummary {
+    pub deleted_section_id: String,
+    pub day_id: String,
+    pub all_day_section_id: String,
+    pub rescued_entry_count: usize,
+}
