@@ -82,6 +82,7 @@ export interface DesktopOperations {
   onNativeFileDrop?(
     handler: (paths: string[], position: { x: number; y: number }) => void
   ): () => void;
+  onVaultChanged?(handler: () => void): () => void;
 }
 
 export interface ItineraryOperations {

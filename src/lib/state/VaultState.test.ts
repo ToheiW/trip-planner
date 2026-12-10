@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Card, ScheduleDay, Trip, TripSnapshot } from "../domain/types";
+import type { Card, Group, ScheduleDay, Trip, TripSnapshot } from "../domain/types";
 import { createWorkflowScenario } from "../../test/workflowScenario";
 import type { ScenarioSeed } from "../../test/scenarioData";
 import { VaultState } from "./VaultState.svelte";
@@ -42,8 +42,30 @@ function makeCard(overrides: Partial<Card> = {}): Card {
   };
 }
 
-function stateScenario(seed: ScenarioSeed = {}, vault: Parameters<typeof createWorkflowScenario>[1] = {}) {
-  const test = createWorkflowScenario(seed, vault);
+function createVaultChangeChannel() {
+  let listener: (() => void) | null = null;
+  const unsubscribe = vi.fn(() => {
+    listener = null;
+  });
+  return {
+    onVaultChanged: (handler: () => void) => {
+      listener = handler;
+      return unsubscribe;
+    },
+    emit: () => {
+      listener?.();
+    },
+    isSubscribed: () => listener !== null,
+    unsubscribe,
+  };
+}
+
+function stateScenario(
+  seed: ScenarioSeed = {},
+  vault: Parameters<typeof createWorkflowScenario>[1] = {},
+  desktop: Parameters<typeof createWorkflowScenario>[2] = {},
+) {
+  const test = createWorkflowScenario(seed, vault, desktop);
   return Object.assign(test.services, { test });
 }
 
@@ -376,5 +398,355 @@ describe("VaultState", () => {
       posY: 224,
     });
     expect(vault.cards.map((card) => card.id)).toEqual(["dropped-1", "dropped-2"]);
+  });
+
+  it("reloads Trips and active Trip snapshot on external Vault changes while preserving activeDayId and unsubscribing on dispose", async () => {
+    const trip1 = makeTrip({ id: "trip-1", title: "Siquijor" });
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Coco Grove" });
+    const initialDays = makeScheduleDays(trip1);
+
+    let currentTrips: Trip[] = [trip1];
+    let currentSnapshot: TripSnapshot = {
+      cards: [card1],
+      groups: [],
+      scheduleDays: initialDays,
+    };
+
+    const channel = createVaultChangeChannel();
+
+    const adapter = stateScenario(
+      {},
+      {
+        listTrips: async () => structuredClone(currentTrips),
+        getTripSnapshot: async () => structuredClone(currentSnapshot),
+      },
+      { onVaultChanged: channel.onVaultChanged },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+    vault.activeDayId = initialDays[1].id;
+    expect(channel.isSubscribed()).toBe(true);
+
+    // Simulate external MCP commit adding a Trip, a Card, a Group, and a Schedule Entry
+    const updatedTrip1 = makeTrip({ id: "trip-1", title: "Siquijor Island" });
+    const trip2 = makeTrip({ id: "trip-2", title: "Kyoto" });
+    const card2 = makeCard({ id: "card-2", tripId: "trip-1", title: "Salagdoong Beach" });
+    const updatedDays = structuredClone(initialDays);
+    updatedDays[1].sections[0].entries = [
+      {
+        id: "entry-mcp",
+        sectionId: updatedDays[1].sections[0].id,
+        cardId: card2.id,
+        title: null,
+        notes: "Afternoon swim",
+        sortOrder: 0,
+        linkedCard: card2,
+      },
+    ];
+    currentTrips = [updatedTrip1, trip2];
+    currentSnapshot = {
+      cards: [card1, card2],
+      groups: [
+        {
+          id: "group-mcp",
+          tripId: "trip-1",
+          parentGroupId: null,
+          title: "Beaches",
+          color: "sky",
+          sortOrder: 0,
+          posX: 80,
+          posY: 80,
+          wrapWidth: null,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      scheduleDays: updatedDays,
+    };
+
+    channel.emit();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-2"]);
+    });
+
+    expect(vault.trips.map((t) => `${t.id}:${t.title}`)).toEqual([
+      "trip-1:Siquijor Island",
+      "trip-2:Kyoto",
+    ]);
+    expect(vault.groups.map((g) => g.id)).toEqual(["group-mcp"]);
+    expect(vault.scheduleDays[1].sections[0].entries.map((e) => e.id)).toEqual(["entry-mcp"]);
+    expect(vault.activeDayId).toBe(initialDays[1].id);
+
+    const listTripsCallsBeforeDispose = vi.mocked(adapter.vault.listTrips).mock.calls.length;
+    vault.dispose();
+    expect(channel.unsubscribe).toHaveBeenCalledTimes(1);
+    channel.emit();
+    await Promise.resolve();
+    expect(vi.mocked(adapter.vault.listTrips).mock.calls.length).toBe(listTripsCallsBeforeDispose);
+  });
+
+  it("recovers cleanly on external Vault changes when the active Trip is deleted, shortened, or created from an empty Vault", async () => {
+    const trip1 = makeTrip({ id: "trip-1", title: "Siquijor", dayCount: 2 });
+    const trip2 = makeTrip({ id: "trip-2", title: "Kyoto", dayCount: 1 });
+    const trip1Days = makeScheduleDays(trip1);
+    const trip2Days = makeScheduleDays(trip2);
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1" });
+    const card2 = makeCard({ id: "card-2", tripId: "trip-2", title: "Gion" });
+
+    let currentTrips: Trip[] = [trip1, trip2];
+    const snapshots: Record<string, TripSnapshot> = {
+      "trip-1": { cards: [card1], groups: [], scheduleDays: trip1Days },
+      "trip-2": { cards: [card2], groups: [], scheduleDays: trip2Days },
+    };
+
+    const channel = createVaultChangeChannel();
+    const adapter = stateScenario(
+      {},
+      {
+        listTrips: async () => structuredClone(currentTrips),
+        getTripSnapshot: async (tripId) => {
+          const snap = snapshots[tripId];
+          if (!snap) throw new Error(`Trip ${tripId} not found`);
+          return structuredClone(snap);
+        },
+      },
+      { onVaultChanged: channel.onVaultChanged },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+    vault.activeDayId = trip1Days[1].id;
+
+    // 1. Active Trip shortened to 1 day -> activeDayId falls back to Day 1
+    currentTrips = [makeTrip({ id: "trip-1", title: "Siquijor", dayCount: 1 }), trip2];
+    snapshots["trip-1"] = { cards: [card1], groups: [], scheduleDays: [trip1Days[0]] };
+    channel.emit();
+    await vi.waitFor(() => {
+      expect(vault.scheduleDays).toHaveLength(1);
+    });
+    expect(vault.activeDayId).toBe(trip1Days[0].id);
+
+    // 2. Active Trip deleted externally -> falls back cleanly to trip-2
+    currentTrips = [trip2];
+    delete snapshots["trip-1"];
+    channel.emit();
+    await vi.waitFor(() => {
+      expect(vault.activeTripId).toBe("trip-2");
+      expect(vault.loadedTripId).toBe("trip-2");
+    });
+    expect(vault.cards.map((c) => c.id)).toEqual(["card-2"]);
+    expect(vault.errorMessage).toBeNull();
+
+    // 3. Last Trip deleted externally -> clears active Trip cleanly
+    currentTrips = [];
+    delete snapshots["trip-2"];
+    channel.emit();
+    await vi.waitFor(() => {
+      expect(vault.activeTripId).toBeNull();
+    });
+    expect(vault.cards).toEqual([]);
+    expect(vault.groups).toEqual([]);
+    expect(vault.scheduleDays).toEqual([]);
+    expect(vault.errorMessage).toBeNull();
+
+    // 4. First Trip created externally in an empty Vault -> automatically selected & loaded
+    const trip3 = makeTrip({ id: "trip-3", title: "Oaxaca", dayCount: 1 });
+    const card3 = makeCard({ id: "card-3", tripId: "trip-3", title: "Mezcaleria" });
+    currentTrips = [trip3];
+    snapshots["trip-3"] = { cards: [card3], groups: [], scheduleDays: makeScheduleDays(trip3) };
+    channel.emit();
+    await vi.waitFor(() => {
+      expect(vault.activeTripId).toBe("trip-3");
+      expect(vault.loadedTripId).toBe("trip-3");
+    });
+    expect(vault.cards.map((c) => c.id)).toEqual(["card-3"]);
+
+    vault.dispose();
+  });
+
+  it("defers external Vault reloads during active Card/Group drag or resize previews and Schedule drags until commit or cancel", async () => {
+    const trip = makeTrip({ id: "trip-1" });
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1", posX: 10, posY: 20 });
+    const group1: Group = {
+      id: "group-1",
+      tripId: "trip-1",
+      parentGroupId: null,
+      title: "Stays",
+      color: "sky",
+      sortOrder: 0,
+      posX: 100,
+      posY: 100,
+      wrapWidth: 400,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const days = makeScheduleDays(trip);
+
+    let currentCards: Card[] = [card1];
+    let currentGroups: Group[] = [group1];
+    const channel = createVaultChangeChannel();
+
+    const adapter = stateScenario(
+      {},
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => ({
+          cards: structuredClone(currentCards),
+          groups: structuredClone(currentGroups),
+          scheduleDays: structuredClone(days),
+        }),
+        updateGroupWrapWidth: async (input) => {
+          const updated: Group = { ...group1, wrapWidth: input.wrapWidth };
+          currentGroups = [updated];
+          return updated;
+        },
+      },
+      { onVaultChanged: channel.onVaultChanged },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+    vi.mocked(adapter.vault.listTrips).mockClear();
+
+    // 1. Active Card drag preview defers external reload until cancel()
+    const cardPreview = vault.beginCardPreview("card-1");
+    cardPreview.preview({ posX: 150, posY: 180 });
+
+    const externalCard = makeCard({ id: "card-mcp", tripId: "trip-1", title: "External" });
+    currentCards = [card1, externalCard];
+    channel.emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+    expect(vault.cards).toHaveLength(1);
+    expect(vault.cards[0].posX).toBe(150);
+
+    cardPreview.cancel();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-mcp"]);
+    });
+    expect(vault.cards[0].posX).toBe(10);
+
+    // 2. Active Group resize preview defers external reload until commit() finishes
+    vi.mocked(adapter.vault.listTrips).mockClear();
+    const groupPreview = vault.beginGroupPreview("group-1");
+    groupPreview.preview({ wrapWidth: 520 });
+
+    const externalCard2 = makeCard({ id: "card-mcp-2", tripId: "trip-1", title: "External 2" });
+    currentCards = [card1, externalCard, externalCard2];
+    channel.emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+
+    await groupPreview.commit({ kind: "wrapWidth" });
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-mcp", "card-mcp-2"]);
+    });
+    expect(vault.groups[0].wrapWidth).toBe(520);
+
+    // 3. Active Schedule drag defers external reload until cancelScheduleDrag()
+    vi.mocked(adapter.vault.listTrips).mockClear();
+    vault.startScheduleDrag(card1, 10, 20);
+    const externalCard3 = makeCard({ id: "card-mcp-3", tripId: "trip-1", title: "External 3" });
+    currentCards = [card1, externalCard, externalCard2, externalCard3];
+    channel.emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+
+    vault.cancelScheduleDrag();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual([
+        "card-1",
+        "card-mcp",
+        "card-mcp-2",
+        "card-mcp-3",
+      ]);
+    });
+
+    vault.dispose();
+  });
+
+  it("defers external Vault reloads during inline edits and avoids clobbering an interaction started while a reload is in flight", async () => {
+    const trip = makeTrip({ id: "trip-1" });
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Original", posX: 10, posY: 20 });
+    const days = makeScheduleDays(trip);
+
+    let currentCards: Card[] = [card1];
+    const channel = createVaultChangeChannel();
+    let releaseSnapshot: ((snapshot: TripSnapshot) => void) | null = null;
+    let holdNextSnapshot = false;
+
+    const adapter = stateScenario(
+      {},
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => {
+          if (holdNextSnapshot) {
+            holdNextSnapshot = false;
+            return new Promise<TripSnapshot>((resolve) => {
+              releaseSnapshot = resolve;
+            });
+          }
+          return {
+            cards: structuredClone(currentCards),
+            groups: [],
+            scheduleDays: structuredClone(days),
+          };
+        },
+      },
+      { onVaultChanged: channel.onVaultChanged },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+    vi.mocked(adapter.vault.listTrips).mockClear();
+
+    // 1. Inline edit lock defers reload until cleared
+    vault.setInlineEditing("canvas", true);
+    currentCards = [makeCard({ id: "card-1", tripId: "trip-1", title: "Updated by MCP", posX: 10, posY: 20 })];
+    channel.emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+    expect(vault.cards[0].title).toBe("Original");
+
+    vault.setInlineEditing("canvas", false);
+    await vi.waitFor(() => {
+      expect(vault.cards[0].title).toBe("Updated by MCP");
+    });
+
+    // 2. If a drag preview starts while an external reload is already in flight, do not overwrite live preview
+    holdNextSnapshot = true;
+    const mcpCard = makeCard({ id: "card-2", tripId: "trip-1", title: "Added Mid-Flight" });
+    currentCards = [...currentCards, mcpCard];
+    channel.emit();
+    await vi.waitFor(() => {
+      expect(releaseSnapshot).not.toBeNull();
+    });
+
+    const preview = vault.beginCardPreview("card-1");
+    preview.preview({ posX: 333, posY: 444 });
+
+    releaseSnapshot!({
+      cards: structuredClone(currentCards),
+      groups: [],
+      scheduleDays: structuredClone(days),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Preview must remain intact until cancelled/committed
+    expect(vault.cards).toHaveLength(1);
+    expect(vault.cards[0].posX).toBe(333);
+
+    preview.cancel();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-2"]);
+    });
+
+    vault.dispose();
   });
 });

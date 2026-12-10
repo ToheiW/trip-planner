@@ -63,6 +63,13 @@ impl VaultService {
             .map_err(|_| VaultError::Internal("Database lock poisoned".into()))
     }
 
+    pub fn data_version(&self) -> Result<i64, VaultError> {
+        self.with_read(|conn| {
+            let version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+            Ok(version)
+        })
+    }
+
     pub(super) fn with_read<T, F>(&self, f: F) -> Result<T, VaultError>
     where
         F: FnOnce(&Connection) -> Result<T, VaultError>,

@@ -149,6 +149,13 @@ export class CanvasController implements CanvasInteraction {
       $effect(() => {
         this.syncTripLifecycle();
       });
+      $effect(() => {
+        this.reconcileStaleSelection();
+      });
+      $effect(() => {
+        const isEditing = this.editingCardId !== null || this.editingGroupId !== null;
+        untrack(() => this.vault.setInlineEditing("canvas", isEditing));
+      });
     });
   }
 
@@ -221,6 +228,44 @@ export class CanvasController implements CanvasInteraction {
     this.lightboxCardId = null;
     this.pendingDeleteCard = null;
     this.suppressNextImageClick = false;
+    this.syncInlineEditingState();
+  }
+
+  private syncInlineEditingState(): void {
+    this.vault.setInlineEditing(
+      "canvas",
+      this.editingCardId !== null || this.editingGroupId !== null
+    );
+  }
+
+  private reconcileStaleSelection(): void {
+    const cards = this.vault.cards;
+    const groups = this.vault.groups;
+    const activeTripId = this.vault.activeTripId;
+    const loadedTripId = this.vault.loadedTripId;
+
+    untrack(() => {
+      if (!activeTripId || loadedTripId !== activeTripId) return;
+
+      const cardIds = new Set(cards.map((card) => card.id));
+      const groupIds = new Set(groups.map((group) => group.id));
+
+      if (this.selectedCardId !== null && !cardIds.has(this.selectedCardId)) {
+        this.selectedCardId = null;
+      }
+      if (this.selectedGroupId !== null && !groupIds.has(this.selectedGroupId)) {
+        this.selectedGroupId = null;
+      }
+      if (this.schedulePopoverCardId !== null && !cardIds.has(this.schedulePopoverCardId)) {
+        this.schedulePopoverCardId = null;
+      }
+      if (this.lightboxCardId !== null && !cardIds.has(this.lightboxCardId)) {
+        this.lightboxCardId = null;
+      }
+      if (this.pendingDeleteCard !== null && !cardIds.has(this.pendingDeleteCard.id)) {
+        this.pendingDeleteCard = null;
+      }
+    });
   }
 
   clientToWorld(clientX: number, clientY: number): { x: number; y: number } {
@@ -902,6 +947,7 @@ export class CanvasController implements CanvasInteraction {
     this.selectedGroupId = null;
     this.editingCardId = null;
     this.editingGroupId = null;
+    this.syncInlineEditingState();
   }
 
   editCard(card: Card): void {
@@ -910,10 +956,12 @@ export class CanvasController implements CanvasInteraction {
     this.editingGroupId = null;
     this.schedulePopoverCardId = null;
     this.editingCardId = card.id;
+    this.syncInlineEditingState();
   }
 
   closeCardEditor(): void {
     this.editingCardId = null;
+    this.syncInlineEditingState();
   }
 
   editGroup(group: Group): void {
@@ -922,16 +970,19 @@ export class CanvasController implements CanvasInteraction {
     this.editingCardId = null;
     this.schedulePopoverCardId = null;
     this.editingGroupId = group.id;
+    this.syncInlineEditingState();
   }
 
   closeGroupEditor(): void {
     this.editingGroupId = null;
+    this.syncInlineEditingState();
   }
 
   openSchedulePopover(cardId: string): void {
     this.editingCardId = null;
     this.editingGroupId = null;
     this.schedulePopoverCardId = cardId;
+    this.syncInlineEditingState();
   }
 
   closeSchedulePopover(): void {
@@ -965,6 +1016,7 @@ export class CanvasController implements CanvasInteraction {
       if (this.selectedCardId === cardId) this.selectedCardId = null;
       if (this.editingCardId === cardId) this.editingCardId = null;
       this.pendingDeleteCard = null;
+      this.syncInlineEditingState();
     } catch (err) {
       this.vault.reportError(err);
     }
@@ -989,6 +1041,7 @@ export class CanvasController implements CanvasInteraction {
         this.selectedGroupId = null;
         if (this.editingGroupId === idToDelete) {
           this.editingGroupId = null;
+          this.syncInlineEditingState();
         }
       } catch (err) {
         this.vault.reportError(err);
@@ -1154,5 +1207,6 @@ export class CanvasController implements CanvasInteraction {
     this.cancelActiveGesture({ abortCommitting: true, resetSpacePan: true });
     this.cleanupEffects?.();
     this.cleanupEffects = null;
+    this.vault.setInlineEditing("canvas", false);
   }
 }

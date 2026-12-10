@@ -1848,4 +1848,118 @@ describe("CanvasController", () => {
 
     controller.dispose();
   });
+
+  it("preserves Canvas camera and valid selections on external Vault reloads, clears stale deleted selections, and defers reloads while inline Card or Group editors are open", async () => {
+    const trip = makeTrip({
+      id: "trip-1",
+      cameraX: 145,
+      cameraY: -80,
+      cameraZoom: 1.5,
+      cameraInitialized: true,
+    });
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Coco Grove" });
+    const group1 = makeGroup({ id: "group-1", tripId: "trip-1", title: "Stays" });
+    const days = makeScheduleDays(trip);
+
+    let currentTrips: Trip[] = [trip];
+    let currentCards: Card[] = [card1];
+    let currentGroups: Group[] = [group1];
+    const listeners = new Set<() => void>();
+    const emitVaultChanged = () => {
+      for (const listener of listeners) listener();
+    };
+
+    const scenario = createWorkflowScenario(
+      {},
+      {
+        listTrips: async () => structuredClone(currentTrips),
+        getTripSnapshot: async () => ({
+          cards: structuredClone(currentCards),
+          groups: structuredClone(currentGroups),
+          scheduleDays: structuredClone(days),
+        }),
+      },
+      {
+        onVaultChanged: (handler) => {
+          listeners.add(handler);
+          return () => { listeners.delete(handler); };
+        },
+      },
+    );
+
+    const vault = new VaultState(scenario.services);
+    await vault.load();
+    const controller = new CanvasController(vault, createFakeGeometry());
+    flushSync();
+
+    // Pan camera slightly so it differs from the DB value too
+    controller.setPan(210, -115);
+    controller.selectCard("card-1");
+
+    // 1. External reload adds a Card and updates card-1 -> camera & valid selection preserved
+    const updatedCard1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Coco Grove Resort" });
+    const card2 = makeCard({ id: "card-2", tripId: "trip-1", title: "Paliton Beach", posX: 400, posY: 120 });
+    currentCards = [updatedCard1, card2];
+    emitVaultChanged();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-2"]);
+    });
+    flushSync();
+
+    expect(controller.panX).toBe(210);
+    expect(controller.panY).toBe(-115);
+    expect(controller.zoom).toBe(1.5);
+    expect(controller.selectedCardId).toBe("card-1");
+
+    // 2. External reload deletes selected card-1 -> stale selection, lightbox & popover clear cleanly
+    controller.openLightbox("card-1");
+    controller.openSchedulePopover("card-1");
+    currentCards = [card2];
+    emitVaultChanged();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-2"]);
+    });
+    flushSync();
+
+    expect(controller.panX).toBe(210);
+    expect(controller.panY).toBe(-115);
+    expect(controller.zoom).toBe(1.5);
+    expect(controller.selectedCardId).toBeNull();
+    expect(controller.lightboxCardId).toBeNull();
+    expect(controller.schedulePopoverCardId).toBeNull();
+
+    // 3. Inline Card edit defers external reload until closeCardEditor()
+    vi.mocked(scenario.services.vault.listTrips).mockClear();
+    controller.editCard(card2);
+    const card3 = makeCard({ id: "card-3", tripId: "trip-1", title: "Added During Card Edit" });
+    currentCards = [card2, card3];
+    emitVaultChanged();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(scenario.services.vault.listTrips).not.toHaveBeenCalled();
+    expect(vault.cards.map((c) => c.id)).toEqual(["card-2"]);
+
+    controller.closeCardEditor();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-2", "card-3"]);
+    });
+
+    // 4. Inline Group edit defers external reload until Escape closes the editor
+    vi.mocked(scenario.services.vault.listTrips).mockClear();
+    controller.editGroup(group1);
+    const card4 = makeCard({ id: "card-4", tripId: "trip-1", title: "Added During Group Edit" });
+    currentCards = [card2, card3, card4];
+    emitVaultChanged();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(scenario.services.vault.listTrips).not.toHaveBeenCalled();
+
+    expect(controller.handleKeyDown({ key: "Escape" })).toBe(true);
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-2", "card-3", "card-4"]);
+    });
+
+    controller.dispose();
+    vault.dispose();
+  });
 });

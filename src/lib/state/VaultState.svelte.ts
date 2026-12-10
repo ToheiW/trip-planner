@@ -1,3 +1,4 @@
+import { untrack } from "svelte";
 import type {
   AttachImageBytesInput,
   AttachImageFileInput,
@@ -119,6 +120,11 @@ export class VaultState {
   private requestSequence = 0;
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
   private previews = new Set<{ cancel(): void }>();
+  private activeInlineEdits = new Set<string>();
+  private unsubscribeVaultChanged: (() => void) | null = null;
+  private externalReloadInFlight = false;
+  private pendingExternalReload = false;
+  private suppressingExternalFlush = false;
   private disposed = false;
 
   constructor(readonly services: FrontendServices) {}
@@ -145,6 +151,25 @@ export class VaultState {
     return this.activeDay?.sections.find((section) => section.isDefaultAllDay)?.id
       ?? this.activeDay?.sections[0]?.id
       ?? null;
+  }
+
+  get hasActiveInteraction(): boolean {
+    return (
+      this.previews.size > 0 ||
+      this.scheduleDrag !== null ||
+      this.activeInlineEdits.size > 0
+    );
+  }
+
+  setInlineEditing(scope: string, active: boolean): void {
+    const wasActive = this.activeInlineEdits.has(scope);
+    if (active) {
+      this.activeInlineEdits.add(scope);
+      return;
+    }
+    if (!wasActive) return;
+    this.activeInlineEdits.delete(scope);
+    this.flushPendingExternalReload();
   }
 
   cardScheduleMap = $derived.by((): Map<string, CardScheduleSummary> => {
@@ -196,6 +221,7 @@ export class VaultState {
   async load(): Promise<void> {
     const sequence = ++this.requestSequence;
     this.disposed = false;
+    this.ensureVaultChangeSubscription();
     this.loading = true;
     try {
       const [path, trips] = await Promise.all([
@@ -211,7 +237,106 @@ export class VaultState {
       this.vaultPath = path;
       this.trips = trips;
     } finally {
-      if (sequence === this.requestSequence && !this.disposed) this.loading = false;
+      if (sequence === this.requestSequence && !this.disposed) {
+        this.loading = false;
+        this.flushPendingExternalReload();
+      }
+    }
+  }
+
+  private ensureVaultChangeSubscription(): void {
+    if (this.unsubscribeVaultChanged !== null) return;
+    this.unsubscribeVaultChanged =
+      this.services.desktop.onVaultChanged?.(() => {
+        this.handleExternalVaultChange();
+      }) ?? null;
+  }
+
+  private handleExternalVaultChange(): void {
+    if (this.disposed) return;
+    if (this.loading || this.externalReloadInFlight || this.hasActiveInteraction) {
+      this.pendingExternalReload = true;
+      return;
+    }
+    void this.reloadFromExternalChange();
+  }
+
+  private flushPendingExternalReload(): void {
+    untrack(() => {
+      if (
+        !this.pendingExternalReload ||
+        this.disposed ||
+        this.loading ||
+        this.externalReloadInFlight ||
+        this.suppressingExternalFlush ||
+        this.hasActiveInteraction
+      ) {
+        return;
+      }
+      this.pendingExternalReload = false;
+      void this.reloadFromExternalChange();
+    });
+  }
+
+  private async reloadFromExternalChange(): Promise<void> {
+    if (this.disposed || this.externalReloadInFlight) return;
+    const sequence = this.requestSequence;
+    this.externalReloadInFlight = true;
+    try {
+      const trips = await this.services.vault.listTrips();
+      if (sequence !== this.requestSequence || this.disposed) return;
+      if (this.hasActiveInteraction) {
+        this.pendingExternalReload = true;
+        return;
+      }
+
+      const currentActiveTripId = this.activeTripId;
+      if (currentActiveTripId && trips.some((trip) => trip.id === currentActiveTripId)) {
+        let snapshot: TripSnapshot;
+        try {
+          snapshot = await this.services.vault.getTripSnapshot(currentActiveTripId);
+        } catch (snapshotError) {
+          if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== currentActiveTripId) {
+            return;
+          }
+          const latestTrips = await this.services.vault.listTrips();
+          if (sequence !== this.requestSequence || this.disposed) return;
+          if (!latestTrips.some((trip) => trip.id === currentActiveTripId)) {
+            this.trips = latestTrips;
+            await this.selectTrip(latestTrips[0]?.id ?? null);
+            return;
+          }
+          throw snapshotError;
+        }
+        if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== currentActiveTripId) {
+          return;
+        }
+        if (this.hasActiveInteraction) {
+          this.pendingExternalReload = true;
+          return;
+        }
+        this.trips = trips;
+        this.cards = snapshot.cards;
+        this.groups = snapshot.groups;
+        this.scheduleDays = snapshot.scheduleDays;
+        this.loadedTripId = currentActiveTripId;
+        if (!snapshot.scheduleDays.some((day) => day.id === this.activeDayId)) {
+          this.activeDayId = snapshot.scheduleDays[0]?.id ?? null;
+        }
+      } else {
+        this.trips = trips;
+        const fallbackTripId = trips[0]?.id ?? null;
+        if (fallbackTripId !== this.activeTripId) {
+          await this.selectTrip(fallbackTripId);
+        } else if (fallbackTripId === null) {
+          this.clearActiveTripState();
+        }
+      }
+    } catch (error) {
+      if (!this.disposed) this.reportError(error);
+    } finally {
+      this.externalReloadInFlight = false;
+      this.flushPendingExternalReload();
     }
   }
 
@@ -224,6 +349,9 @@ export class VaultState {
     this.activeTripId = tripId;
     this.clearActiveTripState();
     if (tripId) await this.loadActiveTrip(tripId, sequence);
+    if (sequence === this.requestSequence && !this.disposed) {
+      this.flushPendingExternalReload();
+    }
   }
 
   private async loadActiveTrip(tripId: string, sequence = ++this.requestSequence): Promise<void> {
@@ -505,7 +633,10 @@ export class VaultState {
             const original = baseline as Card;
             if (target.kind === "move" || target.kind === "reparent" || target.targetGroupId !== undefined) {
               await this.services.vault.moveCard({ cardId: id, targetGroupId: target.targetGroupId !== undefined ? target.targetGroupId : card.groupId, targetIndex: target.targetIndex, posX: target.posX ?? card.posX, posY: target.posY ?? card.posY });
-              settle(false); await this.reloadCanvas(); return;
+              settle(false, false);
+              await this.reloadCanvas();
+              this.flushPendingExternalReload();
+              return;
             }
             if (target.kind === "resize" || card.width !== original.width || card.imageHeight !== original.imageHeight) {
               const saved = await this.services.vault.updateCardSize({ id, width: card.width, imageHeight: card.imageHeight });
@@ -519,7 +650,10 @@ export class VaultState {
             const original = baseline as Group;
             if (target.kind === "move" || target.kind === "reparent" || target.targetParentGroupId !== undefined) {
               await this.services.vault.moveGroup({ groupId: id, targetParentGroupId: target.targetParentGroupId !== undefined ? target.targetParentGroupId : group.parentGroupId, targetIndex: target.targetIndex, posX: target.posX ?? group.posX, posY: target.posY ?? group.posY });
-              settle(false); await this.reloadCanvas(); return;
+              settle(false, false);
+              await this.reloadCanvas();
+              this.flushPendingExternalReload();
+              return;
             }
             if (target.kind === "wrapWidth" || group.wrapWidth !== original.wrapWidth) {
               const saved = await this.services.vault.updateGroupWrapWidth({ id, wrapWidth: group.wrapWidth });
@@ -536,7 +670,7 @@ export class VaultState {
         }
       },
     } satisfies PreviewSession<Card | Group>;
-    const settle = (restore: boolean) => {
+    const settle = (restore: boolean, shouldFlush = true) => {
       if (!active) return;
       if (restore) {
         if (kind === "card") this.cards = replaceById(this.cards, baseline as Card);
@@ -544,13 +678,19 @@ export class VaultState {
       }
       active = false;
       this.previews.delete(session);
+      if (shouldFlush) this.flushPendingExternalReload();
     };
     this.previews.add(session);
     return session;
   }
 
   private cancelPreviews(): void {
-    for (const preview of [...this.previews]) preview.cancel();
+    this.suppressingExternalFlush = true;
+    try {
+      for (const preview of [...this.previews]) preview.cancel();
+    } finally {
+      this.suppressingExternalFlush = false;
+    }
   }
 
   async createSection(dayId: string, name: string): Promise<void> { await this.services.vault.createSection(dayId, name); await this.reloadSchedule(); }
@@ -586,12 +726,22 @@ export class VaultState {
     if (this.scheduleDrag) this.scheduleDrag = { ...this.scheduleDrag, ...patch };
   }
 
+  cancelScheduleDrag(): void {
+    if (this.scheduleDrag === null) return;
+    this.scheduleDrag = null;
+    this.flushPendingExternalReload();
+  }
+
   async commitScheduleDrag(sectionId?: string | null): Promise<void> {
     const drag = this.scheduleDrag;
     this.scheduleDrag = null;
-    const target = sectionId ?? drag?.hoveredSectionId;
-    if (!drag || !target) return;
-    await this.createLinkedEntry({ sectionId: target, cardId: drag.card.id });
+    try {
+      const target = sectionId ?? drag?.hoveredSectionId;
+      if (!drag || !target) return;
+      await this.createLinkedEntry({ sectionId: target, cardId: drag.card.id });
+    } finally {
+      this.flushPendingExternalReload();
+    }
   }
 
   reportError(error: unknown): void { this.errorMessage = error instanceof Error ? error.message : String(error); }
@@ -615,6 +765,10 @@ export class VaultState {
   dispose(): void {
     this.disposed = true;
     this.requestSequence += 1;
+    this.pendingExternalReload = false;
+    this.activeInlineEdits.clear();
+    this.unsubscribeVaultChanged?.();
+    this.unsubscribeVaultChanged = null;
     this.clearHighlight();
     this.cancelPreviews();
     this.scheduleDrag = null;

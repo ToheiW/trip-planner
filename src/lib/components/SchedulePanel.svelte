@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { ScheduleDay, ScheduleEntry, Section } from "../domain/types";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
   import { useVault } from "../state/vaultContext";
@@ -57,6 +58,18 @@
   let includeBackupIdeas = $state(false);
   let exportingFormat = $state<"html" | "pdf" | null>(null);
   let exportError = $state<string | null>(null);
+
+  $effect(() => {
+    const isEditing =
+      editingSectionId !== null ||
+      editingEntryId !== null ||
+      addingEntrySectionId !== null ||
+      showAddSection;
+    untrack(() => vault.setInlineEditing("schedule", isEditing));
+    return () => {
+      untrack(() => vault.setInlineEditing("schedule", false));
+    };
+  });
 
   async function handleExport(format: "html" | "pdf") {
     exportingFormat = format;

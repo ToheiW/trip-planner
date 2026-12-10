@@ -3592,3 +3592,99 @@ fn create_trip_prepares_asset_dir_before_commit_and_cleans_up_on_rollback() {
         .unwrap();
     assert!(service.trip_assets_dir(&trip.id).is_dir());
 }
+
+#[test]
+fn data_version_increments_on_external_wal_commits_and_ignores_same_connection_writes() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let desktop_vault = VaultService::open(vault_root.clone()).unwrap();
+    let external_vault = VaultService::open(vault_root).unwrap();
+
+    let v0 = desktop_vault.data_version().unwrap();
+    assert_eq!(desktop_vault.data_version().unwrap(), v0);
+
+    // Same-connection writes must not change PRAGMA data_version
+    let trip = desktop_vault
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+    desktop_vault
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Local Card".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+    assert_eq!(
+        desktop_vault.data_version().unwrap(),
+        v0,
+        "same-connection writes should not bump data_version"
+    );
+
+    // External read-only query must not change PRAGMA data_version
+    assert_eq!(external_vault.list_trips().unwrap().len(), 1);
+    assert_eq!(
+        desktop_vault.data_version().unwrap(),
+        v0,
+        "external read-only queries should not bump data_version"
+    );
+
+    // External connection write must increment PRAGMA data_version on desktop_vault
+    external_vault
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("MCP Card".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 300.0,
+            pos_y: 80.0,
+        })
+        .unwrap();
+
+    let v1 = desktop_vault.data_version().unwrap();
+    assert!(
+        v1 > v0,
+        "external WAL commit must increment data_version (v0={v0}, v1={v1})"
+    );
+    assert_eq!(
+        desktop_vault.data_version().unwrap(),
+        v1,
+        "repeated reads with no new external commits should stay stable"
+    );
+
+    // Local write after external commit still leaves data_version unchanged
+    desktop_vault
+        .update_trip_camera(UpdateTripCameraInput {
+            trip_id: trip.id.clone(),
+            camera_x: 50.0,
+            camera_y: -30.0,
+            camera_zoom: 1.25,
+        })
+        .unwrap();
+    assert_eq!(desktop_vault.data_version().unwrap(), v1);
+
+    // Second external commit bumps data_version again
+    external_vault
+        .create_group(CreateGroupInput {
+            trip_id: trip.id,
+            parent_group_id: None,
+            title: "Food".into(),
+            color: Some("mint".into()),
+            pos_x: 80.0,
+            pos_y: 80.0,
+            wrap_width: None,
+        })
+        .unwrap();
+
+    let v2 = desktop_vault.data_version().unwrap();
+    assert!(
+        v2 > v1,
+        "subsequent external WAL commit must increment data_version again (v1={v1}, v2={v2})"
+    );
+}
