@@ -10,6 +10,10 @@ trip-planner-core = { path = "../trip-planner-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.21"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+url = "2"
+ureq = "3"
 
 [dev-dependencies]
 tempfile = "3"

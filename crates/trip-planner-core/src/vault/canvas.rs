@@ -19,13 +19,13 @@ use super::layout::{
 use super::schedule::reindex_section_entries;
 use super::trips::ensure_trip_exists;
 use super::types::{
-    AttachImageBytesInput, AttachImageFileInput, BatchCardInput, Card,
+    AttachImageBytesInput, AttachImageFileInput, BatchCardInput, Card, CardImageAsset,
     CreateCardFromImageBytesInput, CreateCardFromImageFileInput, CreateCardInput,
     CreateCardsBatchInput, CreateGroupInput, CreateGroupNodeInput, CreateGroupTreeInput,
     CreatedGroupTree, DeleteCardMode, DeleteGroupResult, Group, MoveCardInput, MoveGroupInput,
-    UpdateCardFieldsInput, UpdateCardImageFitInput, UpdateCardInput, UpdateCardPositionInput,
-    UpdateCardSizeInput, UpdateGroupFieldsInput, UpdateGroupInput, UpdateGroupPositionInput,
-    UpdateGroupWrapWidthInput, VaultError,
+    PreloadedImage, UpdateCardFieldsInput, UpdateCardImageFitInput, UpdateCardInput,
+    UpdateCardPositionInput, UpdateCardSizeInput, UpdateGroupFieldsInput, UpdateGroupInput,
+    UpdateGroupPositionInput, UpdateGroupWrapWidthInput, VaultError,
 };
 use super::VaultService;
 
@@ -71,6 +71,36 @@ impl VaultService {
         self.with_read_tx(|tx| {
             ensure_trip_exists(tx, trip_id)?;
             load_cards(tx, trip_id)
+        })
+    }
+
+    pub fn get_card(&self, card_id: &str) -> Result<Card, VaultError> {
+        self.with_read(|conn| fetch_card_row(conn, card_id))
+    }
+
+    pub fn read_card_image(&self, card_id: &str) -> Result<CardImageAsset, VaultError> {
+        let card = self.get_card(card_id)?;
+        let rel_path = card.image_path.ok_or_else(|| {
+            VaultError::Validation(format!("Card {} has no image attached", card.id))
+        })?;
+        let full_path = self.vault_root.join(&rel_path);
+        let bytes = fs::read(&full_path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => VaultError::NotFound(format!(
+                "Image asset for Card {} not found on disk ({rel_path})",
+                card.id
+            )),
+            _ => VaultError::Io(err),
+        })?;
+        if bytes.is_empty() {
+            return Err(VaultError::Validation(format!(
+                "Image asset for Card {} is empty",
+                card.id
+            )));
+        }
+        Ok(CardImageAsset {
+            card_id: card.id,
+            relative_path: rel_path,
+            bytes,
         })
     }
 
@@ -269,50 +299,71 @@ impl VaultService {
         &self,
         input: AttachImageBytesInput,
     ) -> Result<Card, VaultError> {
-        if input.bytes.is_empty() {
+        self.attach_card_image_bytes(
+            &input.card_id,
+            PreloadedImage {
+                bytes: input.bytes,
+                extension: input.extension,
+            },
+            None,
+        )
+    }
+
+    pub fn attach_card_image_bytes(
+        &self,
+        card_id: &str,
+        image: PreloadedImage,
+        image_fit: Option<String>,
+    ) -> Result<Card, VaultError> {
+        if image.bytes.is_empty() {
             return Err(VaultError::Validation("Image data cannot be empty".into()));
         }
-        let ext = normalize_image_extension(&input.extension)?;
+        let ext = normalize_image_extension(&image.extension)?;
+        let validated_fit = match image_fit.as_deref() {
+            Some(fit) => Some(validate_image_fit(Some(fit))?),
+            None => None,
+        };
 
         let trip_id: String = self.with_read(|conn| {
             conn.query_row(
                 "SELECT trip_id FROM cards WHERE id = ?1",
-                params![input.card_id],
+                params![card_id],
                 |row| row.get(0),
             )
             .map_err(|err| match err {
                 rusqlite::Error::QueryReturnedNoRows => {
-                    VaultError::NotFound(format!("Card {} not found", input.card_id))
+                    VaultError::NotFound(format!("Card {card_id} not found"))
                 }
                 other => VaultError::Db(other),
             })
         })?;
 
-        let new_rel_path = self.write_trip_asset(&trip_id, &input.bytes, &ext)?;
+        let new_rel_path = self.write_trip_asset(&trip_id, &image.bytes, &ext)?;
         let now = Utc::now().to_rfc3339();
 
         let result = self.with_tx(|tx, effects| {
-            let old_image_path: Option<String> = tx
+            let (old_image_path, existing_fit): (Option<String>, String) = tx
                 .query_row(
-                    "SELECT image_path FROM cards WHERE id = ?1",
-                    params![input.card_id],
-                    |row| row.get(0),
+                    "SELECT image_path, image_fit FROM cards WHERE id = ?1",
+                    params![card_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(|err| match err {
                     rusqlite::Error::QueryReturnedNoRows => {
-                        VaultError::NotFound(format!("Card {} not found", input.card_id))
+                        VaultError::NotFound(format!("Card {card_id} not found"))
                     }
                     other => VaultError::Db(other),
                 })?;
 
+            let next_fit = validated_fit.as_deref().unwrap_or(existing_fit.as_str());
             tx.execute(
-                "UPDATE cards SET image_path = ?1, updated_at = ?2 WHERE id = ?3",
-                params![new_rel_path, now, input.card_id],
+                "UPDATE cards SET image_path = ?1, image_fit = ?2, updated_at = ?3 WHERE id = ?4",
+                params![new_rel_path, next_fit, now, card_id],
             )?;
 
             queue_orphan_asset_cleanup(tx, effects, old_image_path.as_deref())?;
 
-            fetch_card_row(tx, &input.card_id)
+            fetch_card_row(tx, card_id)
         });
 
         if result.is_err() {

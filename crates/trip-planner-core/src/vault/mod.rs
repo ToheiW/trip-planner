@@ -16,6 +16,7 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 
+pub use assets::read_validated_image_file;
 pub use canvas::{
     card_display_title, validate_image_fit, validate_pastel_group_color, VALID_GROUP_COLORS,
 };

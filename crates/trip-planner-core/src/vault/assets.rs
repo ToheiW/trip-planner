@@ -99,12 +99,21 @@ pub(super) fn normalize_image_extension(ext: &str) -> Result<String, VaultError>
     }
 }
 
-pub(super) fn read_validated_image_file(path: &Path) -> Result<(Vec<u8>, String), VaultError> {
+pub fn read_validated_image_file(path: &Path) -> Result<(Vec<u8>, String), VaultError> {
+    if path.is_dir() {
+        return Err(VaultError::Validation(format!(
+            "Image path must be a file, not a directory: {}",
+            path.display()
+        )));
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .ok_or_else(|| VaultError::Validation("Image file must have a valid extension".into()))?;
     let ext = normalize_image_extension(ext)?;
     let bytes = fs::read(path)?;
+    if bytes.is_empty() {
+        return Err(VaultError::Validation("Image data cannot be empty".into()));
+    }
     Ok((bytes, ext))
 }

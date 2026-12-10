@@ -339,6 +339,13 @@ pub struct PreloadedImage {
     pub extension: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardImageAsset {
+    pub card_id: String,
+    pub relative_path: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BatchCardInput {
     pub title: Option<String>,

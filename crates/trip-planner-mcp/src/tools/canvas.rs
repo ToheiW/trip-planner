@@ -3,13 +3,14 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trip_planner_core::vault::{
-    BatchCardInput, Card, CreateCardsBatchInput, CreateGroupNodeInput, CreateGroupTreeInput,
-    CreatedGroupTree, DeleteCardMode, Group, UpdateCardFieldsInput, UpdateGroupFieldsInput,
-    VaultService, VALID_GROUP_COLORS,
+    validate_image_fit, BatchCardInput, Card, CreateCardsBatchInput, CreateGroupNodeInput,
+    CreateGroupTreeInput, CreatedGroupTree, DeleteCardMode, Group, UpdateCardFieldsInput,
+    UpdateGroupFieldsInput, VaultService, VALID_GROUP_COLORS,
 };
 
 use crate::protocol::{parse_tool_args, ToolCallResult, ToolDefinition, ToolError};
 
+use super::images::resolve_optional_image_source;
 use super::ToolRegistry;
 
 fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -33,16 +34,24 @@ pub struct CardSpecInput {
     pub source_url: Option<String>,
     #[serde(default)]
     pub image_fit: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
+    #[serde(default)]
+    pub image_url: Option<String>,
 }
 
 impl CardSpecInput {
     pub fn into_batch_card_input(self) -> Result<BatchCardInput, ToolError> {
+        if let Some(ref fit) = self.image_fit {
+            validate_image_fit(Some(fit))?;
+        }
+        let image = resolve_optional_image_source(self.image_path, self.image_url)?;
         Ok(BatchCardInput {
             title: self.title,
             notes: self.notes,
             source_url: self.source_url,
             image_fit: self.image_fit,
-            image: None,
+            image,
         })
     }
 }
@@ -68,6 +77,14 @@ pub fn card_spec_schema() -> Value {
                 "type": "string",
                 "enum": ["fill", "fit"],
                 "description": "Image display mode: 'fill' (crop to fill, default) or 'fit' (letterbox)."
+            },
+            "image_path": {
+                "type": ["string", "null"],
+                "description": "Optional local filesystem path to an image file to attach. Mutually exclusive with image_url."
+            },
+            "image_url": {
+                "type": ["string", "null"],
+                "description": "Optional direct http:// or https:// image URL to download and validate. Mutually exclusive with image_path."
             }
         },
         "additionalProperties": false
@@ -191,7 +208,7 @@ struct DeleteCardArgs {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CanvasCardView {
+pub(super) struct CanvasCardView {
     id: String,
     group_id: Option<String>,
     sort_order: i64,
@@ -204,7 +221,7 @@ struct CanvasCardView {
 }
 
 impl CanvasCardView {
-    fn from_card(vault_root: &Path, card: &Card) -> Self {
+    pub(super) fn from_card(vault_root: &Path, card: &Card) -> Self {
         let image_path = card
             .image_path
             .as_deref()
