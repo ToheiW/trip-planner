@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import type { FrontendServices } from "./lib/platform/adapter";
   import type { TrimDaysMode } from "./lib/domain/types";
   import Canvas from "./lib/components/Canvas.svelte";
@@ -10,6 +10,8 @@
   let { adapter }: { adapter: FrontendServices } = $props();
   // svelte-ignore state_referenced_locally
   const vault = setVaultContext(new VaultState(adapter));
+
+  let sidebarCollapsed = $state(false);
 
   let tripModalMode = $state<"create" | "edit" | null>(null);
   let formTitle = $state("");
@@ -31,6 +33,217 @@
   } | null>(null);
   let trimming = $state(false);
 
+  let anyModalOpen = $derived(
+    tripModalMode !== null ||
+      (showDeleteConfirm && vault.activeTrip !== null) ||
+      pendingTrimConfirm !== null
+  );
+  let activeModalBusy = $derived(submitting || deleting || trimming);
+
+  let activeDialogEl = $state<HTMLElement | null>(null);
+  let titleInputEl = $state<HTMLInputElement | null>(null);
+  let deleteCancelBtnEl = $state<HTMLButtonElement | null>(null);
+  let trimCancelBtnEl = $state<HTMLButtonElement | null>(null);
+  let previouslyFocusedEl: HTMLElement | null = null;
+
+  const FOCUSABLE_SELECTOR =
+    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+  function parseIsoDateUtc(isoDate: string): Date | null {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (
+      Number.isNaN(date.getTime()) ||
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return date;
+  }
+
+  function formatTripStartDate(isoDate: string): string {
+    const date = parseIsoDateUtc(isoDate);
+    if (!date) return isoDate;
+    return new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(date);
+  }
+
+  function formatTripDateRange(startDate: string, dayCount: number): string | null {
+    const parsedDays = Math.trunc(Number(dayCount));
+    if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 60) {
+      return null;
+    }
+    const dayUnit = parsedDays === 1 ? "day" : "days";
+    if (!startDate.trim()) {
+      return `Flexible dates · ${parsedDays} ${dayUnit}`;
+    }
+    const start = parseIsoDateUtc(startDate);
+    if (!start) return null;
+    const end = new Date(start.getTime() + (parsedDays - 1) * 86_400_000);
+    const sameYear = start.getUTCFullYear() === end.getUTCFullYear();
+    const startFmt = new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      ...(sameYear ? {} : { year: "numeric" }),
+      timeZone: "UTC",
+    }).format(start);
+    const endFmt = new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(end);
+    if (parsedDays === 1) {
+      return `${endFmt} · 1 day`;
+    }
+    return `${startFmt} – ${endFmt} · ${parsedDays} ${dayUnit}`;
+  }
+
+  let tripFormPreview = $derived(formatTripDateRange(formStartDate, formDays));
+  let isReducingTripDays = $derived(
+    tripModalMode === "edit" &&
+      vault.activeTrip !== null &&
+      Number.isFinite(Number(formDays)) &&
+      Number(formDays) >= 1 &&
+      Number(formDays) < vault.activeTrip.dayCount
+  );
+
+  function captureFocusOrigin() {
+    if (document.activeElement instanceof HTMLElement) {
+      previouslyFocusedEl = document.activeElement;
+    }
+  }
+
+  function restoreFocusOrigin() {
+    const target = previouslyFocusedEl;
+    previouslyFocusedEl = null;
+    if (target) {
+      queueMicrotask(() => {
+        if (target.isConnected) target.focus();
+      });
+    }
+  }
+
+  function closeActiveModal() {
+    if (activeModalBusy) return;
+    tripModalMode = null;
+    showDeleteConfirm = false;
+    pendingTrimConfirm = null;
+    restoreFocusOrigin();
+  }
+
+  function isEditableElement(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      target.isContentEditable
+    );
+  }
+
+  // Modal focus entry, Tab focus trap, Escape dismiss, and Canvas shortcut isolation
+  $effect(() => {
+    if (!anyModalOpen) return;
+
+    const currentMode = tripModalMode;
+    const currentDelete = showDeleteConfirm;
+    const currentTrim = pendingTrimConfirm;
+
+    void tick().then(() => {
+      if (currentMode !== null && titleInputEl) {
+        titleInputEl.focus();
+      } else if (currentDelete && deleteCancelBtnEl) {
+        deleteCancelBtnEl.focus();
+      } else if (currentTrim !== null && trimCancelBtnEl) {
+        trimCancelBtnEl.focus();
+      } else {
+        activeDialogEl?.focus();
+      }
+    });
+
+    const handleModalKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeActiveModal();
+        return;
+      }
+
+      if (event.key === "Tab" && activeDialogEl) {
+        const focusables = Array.from(
+          activeDialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        );
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const activeEl = document.activeElement as HTMLElement | null;
+        const inside = activeEl !== null && activeDialogEl.contains(activeEl);
+
+        if (event.shiftKey) {
+          if (!inside || activeEl === first || activeEl === activeDialogEl) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (!inside || activeEl === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
+
+      if (!(event.target instanceof Node && activeDialogEl?.contains(event.target))) {
+        event.stopPropagation();
+      }
+    };
+
+    window.addEventListener("keydown", handleModalKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleModalKeyDown, true);
+    };
+  });
+
+  // Shell keyboard accelerators: Cmd/Ctrl+\ (sidebar), Cmd/Ctrl+. (Schedule)
+  $effect(() => {
+    const handleShellShortcut = (event: KeyboardEvent) => {
+      if (anyModalOpen) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+
+      if (event.key === "\\") {
+        event.preventDefault();
+        sidebarCollapsed = !sidebarCollapsed;
+      } else if (event.key === "." && vault.activeTrip) {
+        event.preventDefault();
+        vault.scheduleOpen = !vault.scheduleOpen;
+      }
+    };
+
+    window.addEventListener("keydown", handleShellShortcut);
+    return () => {
+      window.removeEventListener("keydown", handleShellShortcut);
+    };
+  });
+
+  // Cross-pane schedule drag tracking & abort handling
   $effect(() => {
     if (!vault.scheduleDrag) return;
 
@@ -68,11 +281,28 @@
       } else vault.scheduleDrag = null;
     };
 
+    const handleCancelDrag = () => {
+      vault.scheduleDrag = null;
+    };
+
+    const handleDragKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        vault.scheduleDrag = null;
+      }
+    };
+
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handleCancelDrag);
+    window.addEventListener("blur", handleCancelDrag);
+    window.addEventListener("keydown", handleDragKeyDown);
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handleCancelDrag);
+      window.removeEventListener("blur", handleCancelDrag);
+      window.removeEventListener("keydown", handleDragKeyDown);
     };
   });
 
@@ -82,6 +312,7 @@
   });
 
   function openCreateModal() {
+    captureFocusOrigin();
     formTitle = "";
     formStartDate = "";
     formDays = 3;
@@ -91,6 +322,7 @@
 
   function openEditModal() {
     if (!vault.activeTrip) return;
+    captureFocusOrigin();
     formTitle = vault.activeTrip.title;
     formStartDate = vault.activeTrip.startDate ?? "";
     formDays = vault.activeTrip.dayCount;
@@ -98,29 +330,43 @@
     tripModalMode = "edit";
   }
 
+  function openDeleteConfirmModal() {
+    if (!vault.activeTrip) return;
+    captureFocusOrigin();
+    showDeleteConfirm = true;
+  }
+
   async function handleTripFormSubmit(event: SubmitEvent) {
     event.preventDefault();
-    if (!tripModalMode) return;
+    if (!tripModalMode || submitting) return;
+
+    const trimmedTitle = formTitle.trim();
+    if (!trimmedTitle) {
+      formError = "Enter a Trip title to continue.";
+      titleInputEl?.focus();
+      return;
+    }
+
     formError = null;
     submitting = true;
     try {
       if (tripModalMode === "create") {
         await vault.createTrip({
-          title: formTitle,
+          title: trimmedTitle,
           startDate: formStartDate.trim() || null,
           dayCount: Number(formDays),
         });
       } else if (tripModalMode === "edit" && vault.activeTrip) {
         const result = await vault.updateTrip({
           id: vault.activeTrip.id,
-          title: formTitle,
+          title: trimmedTitle,
           startDate: formStartDate.trim() || null,
           dayCount: Number(formDays),
         });
         if (result.status === "needs_trim_confirmation") {
           pendingTrimConfirm = {
             id: vault.activeTrip.id,
-            title: formTitle.trim(),
+            title: trimmedTitle,
             startDate: formStartDate.trim() || null,
             dayCount: Number(formDays),
             trimmedDayCount: result.trimmedDayCount,
@@ -131,6 +377,7 @@
         }
       }
       tripModalMode = null;
+      restoreFocusOrigin();
     } catch (err) {
       formError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -139,7 +386,7 @@
   }
 
   async function handleConfirmTrim(trimMode: TrimDaysMode) {
-    if (!pendingTrimConfirm) return;
+    if (!pendingTrimConfirm || trimming) return;
     trimming = true;
     try {
       await vault.updateTrip({
@@ -150,20 +397,23 @@
         trimMode,
       });
       pendingTrimConfirm = null;
+      restoreFocusOrigin();
     } catch (err) {
       vault.reportError(err);
       pendingTrimConfirm = null;
+      restoreFocusOrigin();
     } finally {
       trimming = false;
     }
   }
 
   async function handleConfirmDelete() {
-    if (!vault.activeTrip) return;
+    if (!vault.activeTrip || deleting) return;
     deleting = true;
     try {
       await vault.deleteTrip(vault.activeTrip.id);
       showDeleteConfirm = false;
+      restoreFocusOrigin();
     } catch (err) {
       vault.reportError(err);
     } finally {
@@ -172,69 +422,257 @@
   }
 </script>
 
-<div class="h-screen w-screen flex bg-slate-50 text-slate-900 overflow-hidden">
-  <aside class="w-64 shrink-0 border-r border-slate-200 bg-white flex flex-col">
-    <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-      <span class="text-sm font-semibold tracking-tight text-slate-800">Trips</span>
-      <button
-        type="button"
-        onclick={openCreateModal}
-        class="px-2.5 py-1 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 transition"
-      >
-        + New Trip
-      </button>
-    </div>
+<div
+  class="h-screen w-screen flex bg-[var(--surface-canvas)] text-[var(--ink-primary)] overflow-hidden"
+  inert={anyModalOpen || undefined}
+>
+  {#if !sidebarCollapsed}
+    <aside
+      aria-label="Trips"
+      class="w-64 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)] flex flex-col select-none"
+    >
+      <div class="h-14 px-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <svg
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            class="w-[18px] h-[18px] text-[var(--accent)] shrink-0"
+          >
+            <circle cx="10" cy="10" r="7.5" />
+            <polygon points="13.2,6.8 11.4,11.4 6.8,13.2 8.6,8.6" />
+          </svg>
+          <span class="text-sm font-semibold tracking-tight text-[var(--ink-primary)] truncate">
+            Trips
+          </span>
+          {#if vault.trips.length > 0}
+            <span
+              class="text-[11px] font-medium tabular-nums text-[var(--ink-muted)] bg-[var(--surface-hover)] px-1.5 py-0.5 rounded-full shrink-0"
+            >
+              {vault.trips.length}
+            </span>
+          {/if}
+        </div>
 
-    <nav class="flex-1 overflow-y-auto p-2 space-y-1" aria-label="Trips">
-      {#if !vault.loading && vault.trips.length === 0}
-        <p class="px-2 py-4 text-xs text-slate-400 text-center">No Trips yet</p>
-      {:else}
-        {#each vault.trips as trip (trip.id)}
+        <div class="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onclick={() => void vault.selectTrip(trip.id).catch(vault.reportError.bind(vault))}
-            class="w-full text-left px-3 py-2 rounded-lg text-sm transition {trip.id === vault.activeTripId
-              ? 'bg-blue-50 text-blue-700 font-medium'
-              : 'text-slate-700 hover:bg-slate-100'}"
+            onclick={openCreateModal}
+            class="tp-btn tp-btn-primary px-2.5 py-1 text-xs"
           >
-            <div class="truncate">{trip.title}</div>
-            <div class="text-xs text-slate-400 mt-0.5">
-              {trip.dayCount} {trip.dayCount === 1 ? "day" : "days"}{trip.startDate ? ` · ${trip.startDate}` : ""}
-            </div>
+            + New Trip
           </button>
-        {/each}
-      {/if}
-    </nav>
-
-    <div class="px-3 py-2.5 border-t border-slate-200 bg-slate-50">
-      <div class="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Vault</div>
-      <div class="text-xs text-slate-600 truncate mt-0.5" title={vault.vaultPath}>
-        {vault.vaultPath || "Initializing…"}
+          <button
+            type="button"
+            onclick={() => (sidebarCollapsed = true)}
+            aria-label="Collapse Trips sidebar"
+            title="Collapse sidebar (⌘\)"
+            class="tp-btn tp-btn-ghost w-7 h-7 p-0"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-[15px] h-[15px]"
+            >
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <line x1="6" y1="2.5" x2="6" y2="13.5" />
+              <polyline points="10.5,6.25 8.75,8 10.5,9.75" />
+            </svg>
+          </button>
+        </div>
       </div>
-    </div>
-  </aside>
+
+      <nav class="flex-1 overflow-y-auto p-2 space-y-1" aria-label="Trips">
+        {#if !vault.loading && vault.trips.length === 0}
+          <div class="px-3 py-8 text-center">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-7 h-7 text-[var(--ink-muted)] opacity-70 mx-auto"
+            >
+              <path d="M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10z" />
+              <circle cx="12" cy="11" r="2.25" />
+            </svg>
+            <p class="mt-2.5 text-xs font-medium text-[var(--ink-secondary)]">No Trips yet</p>
+            <p class="mt-1 text-[11px] text-[var(--ink-muted)] leading-relaxed">
+              Create a Trip above to start collecting ideas.
+            </p>
+          </div>
+        {:else}
+          {#each vault.trips as trip (trip.id)}
+            {@const isActive = trip.id === vault.activeTripId}
+            <button
+              type="button"
+              onclick={() => void vault.selectTrip(trip.id).catch(vault.reportError.bind(vault))}
+              aria-current={isActive ? "page" : undefined}
+              class="w-full text-left px-3 py-2 rounded-lg text-sm border transition-colors duration-150 cursor-pointer {isActive
+                ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)] font-medium shadow-[var(--shadow-xs)]'
+                : 'border-transparent text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]'}"
+            >
+              <div class="truncate" title={trip.title}>{trip.title}</div>
+              <div
+                class="text-xs tabular-nums mt-0.5 truncate {isActive
+                  ? 'text-[var(--accent-ink-muted)]'
+                  : 'text-[var(--ink-muted)]'}"
+              >
+                {trip.dayCount} {trip.dayCount === 1 ? "day" : "days"}{trip.startDate
+                  ? ` · ${formatTripStartDate(trip.startDate)}`
+                  : " · Flexible"}
+              </div>
+            </button>
+          {/each}
+        {/if}
+      </nav>
+
+      <div class="px-3.5 py-3 border-t border-[var(--border-subtle)] bg-[var(--surface-sidebar)] shrink-0">
+        <div class="flex items-center gap-1.5">
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0"
+          >
+            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7z" />
+          </svg>
+          <span class="text-xs font-medium text-[var(--ink-secondary)]">Vault</span>
+        </div>
+        <div
+          class="mt-1 font-mono text-[11px] text-[var(--ink-muted)] truncate select-text"
+          title={vault.vaultPath || undefined}
+        >
+          {vault.vaultPath || "Initializing…"}
+        </div>
+      </div>
+    </aside>
+  {/if}
 
   <main class="flex-1 flex flex-col min-w-0">
     {#if vault.errorMessage}
-      <div class="m-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3">
-        <span>{vault.errorMessage}</span>
-        <button type="button" aria-label="Clear error" onclick={() => vault.clearError()} class="text-red-500 hover:text-red-800">✕</button>
+      <div
+        role="alert"
+        aria-live="assertive"
+        class="px-5 py-2.5 bg-[var(--danger-soft)] border-b border-[var(--danger-border)] text-xs text-[var(--danger-ink)] flex items-center justify-between gap-3 shrink-0"
+      >
+        <div class="flex items-center gap-2 min-w-0">
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            class="w-4 h-4 shrink-0 text-[var(--danger)]"
+          >
+            <circle cx="8" cy="8" r="6.25" />
+            <line x1="8" y1="5" x2="8" y2="8.5" />
+            <circle cx="8" cy="11" r="0.6" fill="currentColor" stroke="none" />
+          </svg>
+          <span class="select-text leading-relaxed break-words">{vault.errorMessage}</span>
+        </div>
+        <button
+          type="button"
+          aria-label="Clear error"
+          onclick={() => vault.clearError()}
+          class="w-7 h-7 -mr-1 inline-flex items-center justify-center rounded-md text-[var(--danger-ink)] hover:bg-[var(--danger-border)]/50 transition-colors shrink-0 cursor-pointer"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5"
+          >
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
       </div>
     {/if}
 
     {#if vault.loading}
-      <div class="flex-1 flex items-center justify-center text-sm text-slate-500">
-        Loading Vault…
+      <div role="status" aria-live="polite" class="flex-1 flex flex-col min-h-0">
+        <div class="h-14 px-5 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] flex items-center justify-between shrink-0">
+          <div class="space-y-1.5">
+            <div class="tp-skeleton h-4 w-44"></div>
+            <div class="tp-skeleton h-3 w-28"></div>
+          </div>
+          <div class="flex items-center gap-2">
+            <div class="tp-skeleton h-7 w-20"></div>
+            <div class="tp-skeleton h-7 w-20"></div>
+          </div>
+        </div>
+        <div
+          class="flex-1 flex flex-col items-center justify-center p-8 gap-6"
+          style="background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px); background-size: 20px 20px;"
+        >
+          <div class="flex items-start gap-4">
+            <div class="tp-skeleton w-52 h-36 rounded-xl border border-[var(--border-subtle)]"></div>
+            <div class="tp-skeleton w-52 h-28 rounded-xl border border-[var(--border-subtle)] mt-4"></div>
+          </div>
+          <span class="text-xs font-medium text-[var(--ink-muted)]">Loading Vault…</span>
+        </div>
       </div>
     {:else if vault.activeTrip}
-      <header class="h-14 px-5 border-b border-slate-200 bg-white flex items-center justify-between shrink-0 gap-4">
-        <div class="min-w-0">
-          <h1 class="text-base font-semibold text-slate-900 truncate">{vault.activeTrip.title}</h1>
-          <p class="text-xs text-slate-500">
-            {vault.activeTrip.dayCount} {vault.activeTrip.dayCount === 1 ? "day" : "days"}{vault.activeTrip.startDate
-              ? ` · Starts ${vault.activeTrip.startDate}`
-              : " · Flexible dates"}
-          </p>
+      <header class="h-14 px-5 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] flex items-center justify-between shrink-0 gap-4 select-none">
+        <div class="flex items-center gap-3 min-w-0">
+          {#if sidebarCollapsed}
+            <button
+              type="button"
+              onclick={() => (sidebarCollapsed = false)}
+              aria-label="Expand Trips sidebar"
+              title="Show Trips sidebar (⌘\)"
+              class="tp-btn tp-btn-secondary w-[30px] h-[30px] p-0 shrink-0"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                class="w-[15px] h-[15px]"
+              >
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <line x1="6" y1="2.5" x2="6" y2="13.5" />
+                <polyline points="8.75,6.25 10.5,8 8.75,9.75" />
+              </svg>
+            </button>
+          {/if}
+
+          <div class="min-w-0">
+            <h1
+              class="text-[17px] leading-snug font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate"
+              title={vault.activeTrip.title}
+            >
+              {vault.activeTrip.title}
+            </h1>
+            <p class="text-xs text-[var(--ink-muted)] tabular-nums mt-0.5 truncate">
+              {vault.activeTrip.dayCount} {vault.activeTrip.dayCount === 1 ? "day" : "days"}{vault.activeTrip.startDate
+                ? ` · Starts ${formatTripStartDate(vault.activeTrip.startDate)}`
+                : " · Flexible dates"}
+            </p>
+          </div>
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
@@ -242,24 +680,68 @@
             type="button"
             onclick={() => (vault.scheduleOpen = !vault.scheduleOpen)}
             aria-expanded={vault.scheduleOpen}
-            class="px-3 py-1.5 text-xs font-medium rounded-lg border transition {vault.scheduleOpen
-              ? 'border-blue-300 bg-blue-50 text-blue-700'
-              : 'border-slate-300 text-slate-700 bg-white hover:bg-slate-50'}"
+            title="Toggle Schedule (⌘.)"
+            class="tp-btn px-3 py-1.5 text-xs {vault.scheduleOpen
+              ? 'bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-ink)]'
+              : 'tp-btn-secondary'}"
           >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-3.5 h-3.5 shrink-0"
+            >
+              <rect x="2" y="3" width="12" height="10.5" rx="1.75" />
+              <line x1="2" y1="6.5" x2="14" y2="6.5" />
+              <line x1="5.25" y1="1.75" x2="5.25" y2="4" />
+              <line x1="10.75" y1="1.75" x2="10.75" y2="4" />
+            </svg>
             Schedule
           </button>
+
+          <div class="w-px h-5 bg-[var(--border-subtle)] mx-0.5" aria-hidden="true"></div>
+
           <button
             type="button"
             onclick={openEditModal}
-            class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 transition"
+            class="tp-btn tp-btn-secondary px-3 py-1.5 text-xs"
           >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-3.5 h-3.5 shrink-0"
+            >
+              <path d="M11.2 2.8a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.5 13.5l1.1-3.3 7.6-7.4z" />
+            </svg>
             Edit Trip
           </button>
+
           <button
             type="button"
-            onclick={() => (showDeleteConfirm = true)}
-            class="px-3 py-1.5 text-xs font-medium rounded-lg border border-red-200 text-red-600 bg-white hover:bg-red-50 transition"
+            onclick={openDeleteConfirmModal}
+            class="tp-btn tp-btn-danger-quiet px-2.5 py-1.5 text-xs ml-0.5"
           >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-3.5 h-3.5 shrink-0"
+            >
+              <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25M4.25 4.25l.65 8.5a1.25 1.25 0 0 0 1.25 1.15h3.7a1.25 1.25 0 0 0 1.25-1.15l.65-8.5" />
+            </svg>
             Delete Trip
           </button>
         </div>
@@ -273,18 +755,152 @@
         {/if}
       </div>
     {:else}
-      <div class="flex-1 flex flex-col items-center justify-center p-8 text-center">
-        <h2 class="text-lg font-semibold text-slate-800">Welcome to Trip Planner</h2>
-        <p class="text-sm text-slate-500 mt-1 max-w-sm">
-          Create your first Trip to start collecting inspiration on the Canvas and building your Schedule.
-        </p>
-        <button
-          type="button"
-          onclick={openCreateModal}
-          class="mt-4 px-4 py-2 text-sm font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition"
-        >
-          Create First Trip
-        </button>
+      <div
+        class="relative flex-1 flex flex-col items-center justify-center p-8 text-center"
+        style="background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px); background-size: 20px 20px;"
+      >
+        {#if sidebarCollapsed}
+          <button
+            type="button"
+            onclick={() => (sidebarCollapsed = false)}
+            aria-label="Expand Trips sidebar"
+            title="Show Trips sidebar (⌘\)"
+            class="tp-btn tp-btn-secondary w-[30px] h-[30px] p-0 absolute top-3.5 left-4"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-[15px] h-[15px]"
+            >
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <line x1="6" y1="2.5" x2="6" y2="13.5" />
+              <polyline points="8.75,6.25 10.5,8 8.75,9.75" />
+            </svg>
+          </button>
+        {/if}
+
+        <div class="max-w-lg w-full flex flex-col items-center">
+          <div
+            class="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-ink)] flex items-center justify-center shadow-[var(--shadow-xs)]"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-6 h-6"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <polygon points="16.2,7.8 14,14 7.8,16.2 10,10" />
+            </svg>
+          </div>
+
+          <h2 class="mt-5 text-xl font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
+            Welcome to Trip Planner
+          </h2>
+          <p class="text-sm text-[var(--ink-secondary)] mt-2 max-w-md leading-relaxed">
+            Turn scattered travel inspiration into a day-by-day itinerary—all stored locally in your Vault.
+          </p>
+
+          <button
+            type="button"
+            onclick={openCreateModal}
+            class="tp-btn tp-btn-primary mt-6 px-4 py-2.5 text-sm"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              aria-hidden="true"
+              class="w-4 h-4 shrink-0"
+            >
+              <path d="M8 3.25v9.5M3.25 8h9.5" />
+            </svg>
+            Create First Trip
+          </button>
+
+          <div class="mt-10 pt-6 border-t border-[var(--border-subtle)] grid grid-cols-3 gap-5 text-left w-full">
+            <div>
+              <div class="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  class="w-4 h-4 text-[var(--accent)] shrink-0"
+                >
+                  <rect x="2" y="2.5" width="5" height="5" rx="1" />
+                  <rect x="9" y="2.5" width="5" height="4" rx="1" />
+                  <rect x="2" y="9.5" width="5" height="4" rx="1" />
+                  <rect x="9" y="8.5" width="5" height="5" rx="1" />
+                </svg>
+                Canvas
+              </div>
+              <p class="mt-1 text-xs text-[var(--ink-muted)] leading-relaxed">
+                Collect images, links, and notes into color-coded Groups.
+              </p>
+            </div>
+
+            <div>
+              <div class="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  class="w-4 h-4 text-[var(--accent)] shrink-0"
+                >
+                  <rect x="2" y="3" width="12" height="10.5" rx="1.75" />
+                  <line x1="2" y1="6.5" x2="14" y2="6.5" />
+                  <line x1="5.25" y1="1.75" x2="5.25" y2="4" />
+                  <line x1="10.75" y1="1.75" x2="10.75" y2="4" />
+                </svg>
+                Schedule
+              </div>
+              <p class="mt-1 text-xs text-[var(--ink-muted)] leading-relaxed">
+                Drag Cards onto days and custom Sections.
+              </p>
+            </div>
+
+            <div>
+              <div class="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  class="w-4 h-4 text-[var(--accent)] shrink-0"
+                >
+                  <path d="M8 2.5v7.5M5.25 5.25L8 2.5l2.75 2.75" />
+                  <path d="M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2" />
+                </svg>
+                Itinerary
+              </div>
+              <p class="mt-1 text-xs text-[var(--ink-muted)] leading-relaxed">
+                Export offline HTML or print-ready PDF anytime.
+              </p>
+            </div>
+          </div>
+        </div>
       </div>
     {/if}
   </main>
@@ -292,54 +908,103 @@
 
 {#if tripModalMode}
   <div
-    class="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+    bind:this={activeDialogEl}
+    tabindex="-1"
+    class="tp-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="trip-modal-heading"
+    onkeydown={(e) => e.stopPropagation()}
+    onpointerdown={(e) => {
+      if (e.target === e.currentTarget && !activeModalBusy) closeActiveModal();
+    }}
   >
     <form
       onsubmit={handleTripFormSubmit}
-      class="w-full max-w-md rounded-xl bg-white shadow-xl border border-slate-200 p-5 space-y-4"
+      class="tp-modal-panel w-full max-w-md p-5 space-y-4"
     >
-      <h2 id="trip-modal-heading" class="text-base font-semibold text-slate-900">
-        {tripModalMode === "create" ? "New Trip" : "Edit Trip"}
-      </h2>
+      <div class="flex items-center justify-between gap-3">
+        <h2 id="trip-modal-heading" class="text-base font-semibold text-[var(--ink-primary)]">
+          {tripModalMode === "create" ? "New Trip" : "Edit Trip"}
+        </h2>
+        <button
+          type="button"
+          aria-label="Close dialog"
+          disabled={submitting}
+          onclick={closeActiveModal}
+          class="tp-btn tp-btn-ghost w-7 h-7 p-0 -mr-1"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5"
+          >
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
 
       {#if formError}
-        <p class="text-xs text-red-600 bg-red-50 border border-red-200 rounded-md px-3 py-2">
-          {formError}
-        </p>
+        <div
+          id="trip-form-error"
+          role="alert"
+          class="flex items-start gap-2 text-xs text-[var(--danger-ink)] bg-[var(--danger-soft)] border border-[var(--danger-border)] rounded-lg px-3 py-2"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--danger)]"
+          >
+            <circle cx="8" cy="8" r="6.25" />
+            <line x1="8" y1="5" x2="8" y2="8.5" />
+            <circle cx="8" cy="11" r="0.6" fill="currentColor" stroke="none" />
+          </svg>
+          <span class="select-text leading-relaxed">{formError}</span>
+        </div>
       {/if}
 
-      <div class="space-y-1">
-        <label for="trip-form-title" class="block text-xs font-medium text-slate-700">
+      <div class="space-y-1.5">
+        <label for="trip-form-title" class="block text-xs font-medium text-[var(--ink-secondary)]">
           Trip Title
         </label>
         <input
+          bind:this={titleInputEl}
           id="trip-form-title"
           type="text"
           bind:value={formTitle}
           placeholder="e.g. Siquijor Island"
           required
-          class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          aria-invalid={formError ? "true" : undefined}
+          aria-describedby={formError ? "trip-form-error" : undefined}
+          class="tp-input px-3 py-2 text-sm"
         />
       </div>
 
       <div class="grid grid-cols-2 gap-3">
-        <div class="space-y-1">
-          <label for="trip-form-start" class="block text-xs font-medium text-slate-700">
+        <div class="space-y-1.5">
+          <label for="trip-form-start" class="block text-xs font-medium text-[var(--ink-secondary)]">
             Start Date (optional)
           </label>
           <input
             id="trip-form-start"
             type="date"
             bind:value={formStartDate}
-            class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            class="tp-input px-3 py-2 text-sm tabular-nums"
           />
+          <p class="text-[11px] text-[var(--ink-muted)]">Leave blank for flexible dates</p>
         </div>
 
-        <div class="space-y-1">
-          <label for="trip-form-days" class="block text-xs font-medium text-slate-700">
+        <div class="space-y-1.5">
+          <label for="trip-form-days" class="block text-xs font-medium text-[var(--ink-secondary)]">
             Days
           </label>
           <input
@@ -348,25 +1013,64 @@
             min="1"
             max="60"
             bind:value={formDays}
-            class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            class="tp-input px-3 py-2 text-sm tabular-nums"
           />
+          <p class="text-[11px] text-[var(--ink-muted)] tabular-nums">1–60 days</p>
         </div>
       </div>
+
+      {#if tripFormPreview}
+        <div
+          class="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--surface-sidebar)] border border-[var(--border-subtle)] text-xs text-[var(--ink-secondary)] tabular-nums"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+          >
+            <rect x="2" y="3" width="12" height="10.5" rx="1.75" />
+            <line x1="2" y1="6.5" x2="14" y2="6.5" />
+            <line x1="5.25" y1="1.75" x2="5.25" y2="4" />
+            <line x1="10.75" y1="1.75" x2="10.75" y2="4" />
+          </svg>
+          <span>{tripFormPreview}</span>
+        </div>
+      {/if}
+
+      {#if isReducingTripDays && vault.activeTrip}
+        <div
+          class="bg-[var(--warning-soft)] border border-[var(--warning-border)] text-[var(--warning-ink)] text-xs rounded-lg px-3 py-2 leading-relaxed"
+        >
+          Reducing from {vault.activeTrip.dayCount} to {formDays}
+          {Number(formDays) === 1 ? "day" : "days"}. Any scheduled entries on removed days will prompt before saving.
+        </div>
+      {/if}
 
       <div class="flex justify-end gap-2 pt-2">
         <button
           type="button"
-          onclick={() => (tripModalMode = null)}
-          class="px-3 py-1.5 text-sm rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+          disabled={submitting}
+          onclick={closeActiveModal}
+          class="tp-btn tp-btn-secondary px-3 py-1.5 text-sm"
         >
           Cancel
         </button>
         <button
           type="submit"
           disabled={submitting}
-          class="px-3.5 py-1.5 text-sm font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+          aria-busy={submitting}
+          class="tp-btn tp-btn-primary px-3.5 py-1.5 text-sm"
         >
-          {tripModalMode === "create" ? "Create Trip" : "Save Changes"}
+          {#if submitting}
+            {tripModalMode === "create" ? "Creating…" : "Saving…"}
+          {:else}
+            {tripModalMode === "create" ? "Create Trip" : "Save Changes"}
+          {/if}
         </button>
       </div>
     </form>
@@ -375,23 +1079,74 @@
 
 {#if showDeleteConfirm && vault.activeTrip}
   <div
-    class="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+    bind:this={activeDialogEl}
+    tabindex="-1"
+    class="tp-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="delete-trip-heading"
+    aria-describedby="delete-trip-description"
+    onkeydown={(e) => e.stopPropagation()}
+    onpointerdown={(e) => {
+      if (e.target === e.currentTarget && !activeModalBusy) closeActiveModal();
+    }}
   >
-    <div class="w-full max-w-md rounded-xl bg-white shadow-xl border border-slate-200 p-5 space-y-4">
-      <h2 id="delete-trip-heading" class="text-base font-semibold text-slate-900">
-        Delete Trip
-      </h2>
-      <p class="text-sm text-slate-600">
-        Delete <span class="font-medium text-slate-900">"{vault.activeTrip.title}"</span>? This will permanently remove the Trip, its Schedule, and all saved media from your Vault.
-      </p>
-      <div class="flex justify-end gap-2 pt-2">
+    <div class="tp-modal-panel w-full max-w-md p-5 space-y-4">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div
+            class="w-9 h-9 rounded-full bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger-border)] flex items-center justify-center shrink-0"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-4 h-4"
+            >
+              <path d="M2.75 4.25h10.5M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25M4.25 4.25l.65 8.5a1.25 1.25 0 0 0 1.25 1.15h3.7a1.25 1.25 0 0 0 1.25-1.15l.65-8.5" />
+            </svg>
+          </div>
+          <h2 id="delete-trip-heading" class="text-base font-semibold text-[var(--ink-primary)]">
+            Delete Trip
+          </h2>
+        </div>
+
         <button
           type="button"
-          onclick={() => (showDeleteConfirm = false)}
-          class="px-3 py-1.5 text-sm rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+          aria-label="Close dialog"
+          disabled={deleting}
+          onclick={closeActiveModal}
+          class="tp-btn tp-btn-ghost w-7 h-7 p-0 -mr-1 shrink-0"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5"
+          >
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+
+      <p id="delete-trip-description" class="text-sm text-[var(--ink-secondary)] leading-relaxed">
+        Delete <span class="font-medium text-[var(--ink-primary)] break-words">"{vault.activeTrip.title}"</span>? This will permanently remove the Trip, its Schedule, and all saved media from your Vault.
+      </p>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button
+          bind:this={deleteCancelBtnEl}
+          type="button"
+          disabled={deleting}
+          onclick={closeActiveModal}
+          class="tp-btn tp-btn-secondary px-3 py-1.5 text-sm"
         >
           Cancel
         </button>
@@ -399,9 +1154,10 @@
           type="button"
           onclick={handleConfirmDelete}
           disabled={deleting}
-          class="px-3.5 py-1.5 text-sm font-medium rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+          aria-busy={deleting}
+          class="tp-btn tp-btn-danger-solid px-3.5 py-1.5 text-sm"
         >
-          Confirm Delete
+          {deleting ? "Deleting…" : "Confirm Delete"}
         </button>
       </div>
     </div>
@@ -409,30 +1165,115 @@
 {/if}
 
 {#if vault.scheduleDrag?.active}
+  {@const hasTarget = vault.scheduleDrag.hoveredSectionId !== null}
   <div
     data-testid="schedule-drag-ghost"
-    class="fixed z-50 pointer-events-none px-3 py-1.5 rounded-full bg-blue-600 text-white text-xs font-medium shadow-lg"
+    class="fixed z-50 pointer-events-none inline-flex items-center gap-1.5 max-w-[240px] px-3 py-1.5 rounded-full text-xs font-medium text-white shadow-[var(--shadow-drag)] transition-colors {hasTarget
+      ? 'bg-[var(--accent-hover)] ring-2 ring-[var(--accent-border)]'
+      : 'bg-[var(--accent)]'}"
     style="left: {vault.scheduleDrag.clientX + 12}px; top: {vault.scheduleDrag.clientY + 12}px;"
   >
-    {vault.scheduleDrag.card.title ?? vault.scheduleDrag.card.sourceUrl ?? "Card"}
+    {#if hasTarget}
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        class="w-3 h-3 shrink-0"
+      >
+        <rect x="2" y="3" width="12" height="10.5" rx="1.75" />
+        <line x1="2" y1="6.5" x2="14" y2="6.5" />
+        <path d="M8 8.75v3M6.5 10.25h3" />
+      </svg>
+    {:else}
+      <svg
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        aria-hidden="true"
+        class="w-3 h-3 shrink-0 opacity-85"
+      >
+        <circle cx="5.5" cy="4.5" r="1.15" />
+        <circle cx="10.5" cy="4.5" r="1.15" />
+        <circle cx="5.5" cy="8" r="1.15" />
+        <circle cx="10.5" cy="8" r="1.15" />
+        <circle cx="5.5" cy="11.5" r="1.15" />
+        <circle cx="10.5" cy="11.5" r="1.15" />
+      </svg>
+    {/if}
+    <span class="truncate">
+      {vault.scheduleDrag.card.title ?? vault.scheduleDrag.card.sourceUrl ?? "Card"}
+    </span>
   </div>
 {/if}
 
 {#if pendingTrimConfirm}
   <div
-    class="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+    bind:this={activeDialogEl}
+    tabindex="-1"
+    class="tp-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="trim-days-heading"
+    aria-describedby="trim-days-description"
+    onkeydown={(e) => e.stopPropagation()}
+    onpointerdown={(e) => {
+      if (e.target === e.currentTarget && !activeModalBusy) closeActiveModal();
+    }}
   >
-    <div class="w-full max-w-md rounded-xl bg-white shadow-xl border border-slate-200 p-5 space-y-4">
-      <h2 id="trim-days-heading" class="text-base font-semibold text-slate-900">
-        Trim Trip Days
-      </h2>
-      <p class="text-sm text-slate-600">
+    <div class="tp-modal-panel w-full max-w-md p-5 space-y-4">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div
+            class="w-9 h-9 rounded-full bg-[var(--warning-soft)] text-[var(--warning-ink)] border border-[var(--warning-border)] flex items-center justify-center shrink-0"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-4 h-4"
+            >
+              <path d="M7.14 2.75 1.9 11.8a1 1 0 0 0 .86 1.5h10.48a1 1 0 0 0 .86-1.5L8.86 2.75a1 1 0 0 0-1.72 0z" />
+              <line x1="8" y1="6.25" x2="8" y2="9.25" />
+              <circle cx="8" cy="11.25" r="0.6" fill="currentColor" stroke="none" />
+            </svg>
+          </div>
+          <h2 id="trim-days-heading" class="text-base font-semibold text-[var(--ink-primary)]">
+            Trim Trip Days
+          </h2>
+        </div>
+
+        <button
+          type="button"
+          aria-label="Close dialog"
+          disabled={trimming}
+          onclick={closeActiveModal}
+          class="tp-btn tp-btn-ghost w-7 h-7 p-0 -mr-1 shrink-0"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5"
+          >
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+
+      <p id="trim-days-description" class="text-sm text-[var(--ink-secondary)] leading-relaxed">
         Shortening this Trip removes {pendingTrimConfirm.trimmedDayCount}
         {pendingTrimConfirm.trimmedDayCount === 1 ? "day" : "days"} containing
-        <span class="font-medium text-slate-900">
+        <span class="font-medium text-[var(--ink-primary)] tabular-nums">
           {pendingTrimConfirm.trimmedEntriesCount}
           {pendingTrimConfirm.trimmedEntriesCount === 1
             ? "Schedule Entry"
@@ -440,31 +1281,36 @@
         </span>.
         Would you like to move them into Day {pendingTrimConfirm.dayCount}'s All-Day Section or delete them?
       </p>
-      <div class="flex flex-wrap justify-end gap-2 pt-2">
+
+      <div class="flex flex-col gap-2 pt-1">
         <button
           type="button"
-          onclick={() => (pendingTrimConfirm = null)}
+          onclick={() => handleConfirmTrim("move_to_last_day_all_day")}
           disabled={trimming}
-          class="px-3 py-1.5 text-sm rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+          aria-busy={trimming}
+          class="tp-btn tp-btn-primary w-full px-3.5 py-2 text-sm"
         >
-          Cancel
+          {trimming ? "Updating…" : "Move to Last Day's All-Day"}
         </button>
         <button
           type="button"
           onclick={() => handleConfirmTrim("delete_entries")}
           disabled={trimming}
-          class="px-3 py-1.5 text-sm font-medium rounded-lg border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50"
+          class="tp-btn tp-btn-danger-outline w-full px-3.5 py-2 text-sm"
         >
           Delete Entries
         </button>
-        <button
-          type="button"
-          onclick={() => handleConfirmTrim("move_to_last_day_all_day")}
-          disabled={trimming}
-          class="px-3.5 py-1.5 text-sm font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
-        >
-          Move to Last Day's All-Day
-        </button>
+        <div class="pt-1 border-t border-[var(--border-subtle)]">
+          <button
+            bind:this={trimCancelBtnEl}
+            type="button"
+            onclick={closeActiveModal}
+            disabled={trimming}
+            class="tp-btn tp-btn-ghost w-full px-3.5 py-2 text-sm"
+          >
+            Cancel
+          </button>
+        </div>
       </div>
     </div>
   </div>
