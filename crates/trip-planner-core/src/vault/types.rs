@@ -331,3 +331,72 @@ pub struct MoveCardInput {
     pub pos_x: Option<f64>,
     pub pos_y: Option<f64>,
 }
+
+/// Pre-validated image payload for atomic batch Card creation (used by MCP local/remote image support).
+#[derive(Debug, Clone, Default)]
+pub struct PreloadedImage {
+    pub bytes: Vec<u8>,
+    pub extension: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BatchCardInput {
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub source_url: Option<String>,
+    pub image_fit: Option<String>,
+    pub image: Option<PreloadedImage>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateCardsBatchInput {
+    pub trip_id: String,
+    pub group_id: Option<String>,
+    pub cards: Vec<BatchCardInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateGroupNodeInput {
+    pub title: String,
+    pub color: Option<String>,
+    pub cards: Vec<BatchCardInput>,
+    pub subgroups: Vec<CreateGroupNodeInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateGroupTreeInput {
+    pub trip_id: String,
+    pub parent_group_id: Option<String>,
+    pub root: CreateGroupNodeInput,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreatedGroupTree {
+    pub group: Group,
+    pub cards: Vec<Card>,
+    pub subgroups: Vec<CreatedGroupTree>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateCardFieldsInput {
+    pub id: String,
+    pub title: Option<Option<String>>,
+    pub notes: Option<Option<String>>,
+    pub source_url: Option<Option<String>>,
+    pub image_fit: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateGroupFieldsInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteGroupResult {
+    pub deleted_group_id: String,
+    pub promoted_to_parent_group_id: Option<String>,
+    pub promoted_card_ids: Vec<String>,
+    pub promoted_group_ids: Vec<String>,
+}

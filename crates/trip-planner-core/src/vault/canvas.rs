@@ -8,16 +8,63 @@ use super::assets::{
     normalize_image_extension, queue_orphan_asset_cleanup, read_validated_image_file,
 };
 use super::bounds::{canvas_bounds, validate_group_wrap_width};
+use super::layout::{
+    estimate_card_fields_footprint, estimate_card_footprint, estimate_group_footprint,
+    estimate_planned_group_tree_footprint, estimate_root_footprints,
+    estimate_root_footprints_excluding, find_open_position_for_card, find_open_position_for_group,
+    find_open_position_for_promoted_card, find_open_position_for_promoted_group,
+    PlannedGroupFootprint, Rect, RootFootprint, RootItemKind, Size, DEFAULT_CARD_IMAGE_HEIGHT,
+    DEFAULT_CARD_WIDTH, DEFAULT_GROUP_WRAP_WIDTH,
+};
 use super::schedule::reindex_section_entries;
 use super::trips::ensure_trip_exists;
 use super::types::{
-    AttachImageBytesInput, AttachImageFileInput, Card, CreateCardFromImageBytesInput,
-    CreateCardFromImageFileInput, CreateCardInput, CreateGroupInput, DeleteCardMode, Group,
-    MoveCardInput, MoveGroupInput, UpdateCardImageFitInput, UpdateCardInput,
-    UpdateCardPositionInput, UpdateCardSizeInput, UpdateGroupInput, UpdateGroupPositionInput,
+    AttachImageBytesInput, AttachImageFileInput, BatchCardInput, Card,
+    CreateCardFromImageBytesInput, CreateCardFromImageFileInput, CreateCardInput,
+    CreateCardsBatchInput, CreateGroupInput, CreateGroupNodeInput, CreateGroupTreeInput,
+    CreatedGroupTree, DeleteCardMode, DeleteGroupResult, Group, MoveCardInput, MoveGroupInput,
+    UpdateCardFieldsInput, UpdateCardImageFitInput, UpdateCardInput, UpdateCardPositionInput,
+    UpdateCardSizeInput, UpdateGroupFieldsInput, UpdateGroupInput, UpdateGroupPositionInput,
     UpdateGroupWrapWidthInput, VaultError,
 };
 use super::VaultService;
+
+pub const VALID_GROUP_COLORS: &[&str] = &[
+    "sky", "mint", "lavender", "peach", "rose", "lemon", "sand",
+];
+
+pub fn validate_pastel_group_color(color: Option<&str>) -> Result<String, VaultError> {
+    match color {
+        None => Ok("sky".to_string()),
+        Some(raw) => {
+            let normalized = raw.trim().to_ascii_lowercase();
+            if VALID_GROUP_COLORS.contains(&normalized.as_str()) {
+                Ok(normalized)
+            } else {
+                Err(VaultError::Validation(format!(
+                    "Invalid Group color '{raw}'; expected one of: {}",
+                    VALID_GROUP_COLORS.join(", ")
+                )))
+            }
+        }
+    }
+}
+
+pub fn validate_image_fit(fit: Option<&str>) -> Result<String, VaultError> {
+    match fit {
+        None => Ok("fill".to_string()),
+        Some(raw) => {
+            let normalized = raw.trim().to_ascii_lowercase();
+            if normalized == "fill" || normalized == "fit" {
+                Ok(normalized)
+            } else {
+                Err(VaultError::Validation(
+                    "image_fit must be 'fill' or 'fit'".into(),
+                ))
+            }
+        }
+    }
+}
 
 impl VaultService {
     pub fn list_cards(&self, trip_id: &str) -> Result<Vec<Card>, VaultError> {
@@ -520,11 +567,18 @@ impl VaultService {
     }
 
     pub fn delete_group(&self, group_id: &str) -> Result<(), VaultError> {
+        self.delete_group_with_summary(group_id)?;
+        Ok(())
+    }
+
+    pub fn delete_group_with_summary(&self, group_id: &str) -> Result<DeleteGroupResult, VaultError> {
         self.with_tx(|tx, _effects| {
             let existing = fetch_group_row(tx, group_id)?;
 
             let direct_children = list_group_direct_children(tx, &existing.id)?;
             let now = Utc::now().to_rfc3339();
+            let mut promoted_card_ids = Vec::new();
+            let mut promoted_group_ids = Vec::new();
 
             if let Some(ref parent_id) = existing.parent_group_id {
                 // Promote direct children into parent_id at the deleted group's position
@@ -537,6 +591,10 @@ impl VaultService {
                 parent_children.retain(|c| c != &self_child);
 
                 for child in &direct_children {
+                    match child {
+                        GroupChild::Card(id) => promoted_card_ids.push(id.clone()),
+                        GroupChild::Group(id) => promoted_group_ids.push(id.clone()),
+                    }
                     child.set_parent(tx, parent_id, &now)?;
                 }
 
@@ -547,19 +605,455 @@ impl VaultService {
                 }
                 write_group_child_order(tx, &parent_children)?;
             } else {
-                // Top-level group: promote direct children to root Canvas with non-overlapping positions
-                for (idx, child) in direct_children.iter().enumerate() {
-                    let col = (idx % 3) as f64;
-                    let row = (idx / 3) as f64;
-                    let next_x = existing.pos_x + col * 280.0;
-                    let next_y = existing.pos_y + row * 240.0;
-                    child.move_to_root(tx, next_x, next_y, &now)?;
+                // Top-level group: promote direct children to root Canvas with overlap-safe auto-placement
+                let all_cards = load_cards(tx, &existing.trip_id)?;
+                let all_groups = load_groups(tx, &existing.trip_id)?;
+                let mut obstacles = estimate_root_footprints_excluding(
+                    &all_cards,
+                    &all_groups,
+                    Some(&existing.id),
+                    None,
+                );
+                let anchor = (existing.pos_x, existing.pos_y);
+                let band_width = existing.wrap_width.unwrap_or(DEFAULT_GROUP_WRAP_WIDTH);
+
+                for child in &direct_children {
+                    match child {
+                        GroupChild::Card(cid) => {
+                            promoted_card_ids.push(cid.clone());
+                            let card = all_cards
+                                .iter()
+                                .find(|c| c.id == *cid)
+                                .ok_or_else(|| {
+                                    VaultError::NotFound(format!("Card {cid} not found"))
+                                })?;
+                            let size = estimate_card_footprint(card);
+                            let (next_x, next_y) = find_open_position_for_promoted_card(
+                                &obstacles,
+                                size,
+                                anchor,
+                                band_width,
+                            );
+                            child.move_to_root(tx, next_x, next_y, &now)?;
+                            obstacles.push(RootFootprint {
+                                id: cid.clone(),
+                                kind: RootItemKind::Card,
+                                rect: Rect {
+                                    x: next_x,
+                                    y: next_y,
+                                    width: size.width,
+                                    height: size.height,
+                                },
+                            });
+                        }
+                        GroupChild::Group(gid) => {
+                            promoted_group_ids.push(gid.clone());
+                            let sub_group = all_groups
+                                .iter()
+                                .find(|g| g.id == *gid)
+                                .ok_or_else(|| {
+                                    VaultError::NotFound(format!("Group {gid} not found"))
+                                })?;
+                            let size = estimate_group_footprint(sub_group, &all_cards, &all_groups);
+                            let (next_x, next_y) =
+                                find_open_position_for_promoted_group(&obstacles, size, anchor);
+                            child.move_to_root(tx, next_x, next_y, &now)?;
+                            obstacles.push(RootFootprint {
+                                id: gid.clone(),
+                                kind: RootItemKind::Group,
+                                rect: Rect {
+                                    x: next_x,
+                                    y: next_y,
+                                    width: size.width,
+                                    height: size.height,
+                                },
+                            });
+                        }
+                    }
                 }
 
                 tx.execute("DELETE FROM groups WHERE id = ?1", params![existing.id])?;
             }
 
+            Ok(DeleteGroupResult {
+                deleted_group_id: existing.id,
+                promoted_to_parent_group_id: existing.parent_group_id,
+                promoted_card_ids,
+                promoted_group_ids,
+            })
+        })
+    }
+
+    pub fn update_card_fields(&self, input: UpdateCardFieldsInput) -> Result<Card, VaultError> {
+        let validated_fit = match input.image_fit.as_deref() {
+            Some(fit) => Some(validate_image_fit(Some(fit))?),
+            None => None,
+        };
+
+        self.with_tx(|tx, _effects| {
+            let existing = fetch_card_row(tx, &input.id)?;
+            let title = match input.title {
+                Some(explicit) => normalize_optional_text(explicit),
+                None => existing.title,
+            };
+            let notes = match input.notes {
+                Some(explicit) => normalize_optional_text(explicit),
+                None => existing.notes,
+            };
+            let source_url = match input.source_url {
+                Some(explicit) => normalize_optional_text(explicit),
+                None => existing.source_url,
+            };
+            let image_fit = validated_fit.unwrap_or(existing.image_fit);
+            let now = Utc::now().to_rfc3339();
+
+            tx.execute(
+                "UPDATE cards
+                 SET title = ?1, notes = ?2, source_url = ?3, image_fit = ?4, updated_at = ?5
+                 WHERE id = ?6",
+                params![title, notes, source_url, image_fit, now, input.id],
+            )?;
+
+            fetch_card_row(tx, &input.id)
+        })
+    }
+
+    pub fn update_group_fields(&self, input: UpdateGroupFieldsInput) -> Result<Group, VaultError> {
+        let validated_title = match input.title {
+            Some(raw) => {
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(VaultError::Validation(
+                        "Group title cannot be empty".into(),
+                    ));
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let validated_color = match input.color.as_deref() {
+            Some(raw) => Some(validate_pastel_group_color(Some(raw))?),
+            None => None,
+        };
+
+        self.with_tx(|tx, _effects| {
+            let existing = fetch_group_row(tx, &input.id)?;
+            let title = validated_title.unwrap_or(existing.title);
+            let color = validated_color.unwrap_or(existing.color);
+            let now = Utc::now().to_rfc3339();
+
+            tx.execute(
+                "UPDATE groups SET title = ?1, color = ?2, updated_at = ?3 WHERE id = ?4",
+                params![title, color, now, input.id],
+            )?;
+
+            fetch_group_row(tx, &input.id)
+        })
+    }
+
+    pub fn move_group_auto_placed(
+        &self,
+        group_id: &str,
+        target_parent_group_id: Option<&str>,
+        target_index: Option<usize>,
+    ) -> Result<Group, VaultError> {
+        self.with_tx(|tx, _effects| {
+            let existing = fetch_group_row(tx, group_id)?;
+
+            // Never move a Group that is already at the root Canvas.
+            if target_parent_group_id.is_none() && existing.parent_group_id.is_none() {
+                return Ok(existing);
+            }
+
+            let (pos_x, pos_y) = if target_parent_group_id.is_none() {
+                let all_cards = load_cards(tx, &existing.trip_id)?;
+                let all_groups = load_groups(tx, &existing.trip_id)?;
+                let obstacles = estimate_root_footprints_excluding(
+                    &all_cards,
+                    &all_groups,
+                    Some(&existing.id),
+                    None,
+                );
+                let size = estimate_group_footprint(&existing, &all_cards, &all_groups);
+                let (x, y) = find_open_position_for_group(&obstacles, size);
+                (Some(x), Some(y))
+            } else {
+                (None, None)
+            };
+
+            let request = ReparentRequest {
+                child: GroupChild::Group(existing.id.clone()),
+                target_parent_group_id,
+                target_index,
+                pos_x,
+                pos_y,
+            };
+            reparent_canvas_item(tx, &request)?;
+            fetch_group_row(tx, &existing.id)
+        })
+    }
+
+    pub fn move_card_auto_placed(
+        &self,
+        card_id: &str,
+        target_group_id: Option<&str>,
+        target_index: Option<usize>,
+    ) -> Result<Card, VaultError> {
+        self.with_tx(|tx, _effects| {
+            let existing = fetch_card_row(tx, card_id)?;
+
+            // Never move a Card that is already at the root Canvas.
+            if target_group_id.is_none() && existing.group_id.is_none() {
+                return Ok(existing);
+            }
+
+            let (pos_x, pos_y) = if target_group_id.is_none() {
+                let all_cards = load_cards(tx, &existing.trip_id)?;
+                let all_groups = load_groups(tx, &existing.trip_id)?;
+                let obstacles = estimate_root_footprints_excluding(
+                    &all_cards,
+                    &all_groups,
+                    None,
+                    Some(&existing.id),
+                );
+                let size = estimate_card_footprint(&existing);
+                let (x, y) = find_open_position_for_card(&obstacles, size);
+                (Some(x), Some(y))
+            } else {
+                (None, None)
+            };
+
+            let request = ReparentRequest {
+                child: GroupChild::Card(existing.id.clone()),
+                target_parent_group_id: target_group_id,
+                target_index,
+                pos_x,
+                pos_y,
+            };
+            reparent_canvas_item(tx, &request)?;
+            fetch_card_row(tx, &existing.id)
+        })
+    }
+
+    pub fn create_cards_auto_placed(
+        &self,
+        input: CreateCardsBatchInput,
+    ) -> Result<Vec<Card>, VaultError> {
+        if input.cards.is_empty() {
+            return Err(VaultError::Validation(
+                "At least one card is required".into(),
+            ));
+        }
+
+        // Validate every card spec before touching disk or starting a write transaction.
+        let validated_cards: Vec<ValidatedBatchCard> = input
+            .cards
+            .into_iter()
+            .map(validate_batch_card)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // Pre-validate trip & target group existence before writing any image assets.
+        self.with_read(|conn| {
+            ensure_trip_exists(conn, &input.trip_id)?;
+            if let Some(ref gid) = input.group_id {
+                ensure_group_in_trip(conn, gid, &input.trip_id, "Target group")?;
+            }
             Ok(())
+        })?;
+
+        let mut written_assets: Vec<String> = Vec::new();
+        let staged_cards = match self.stage_batch_card_assets(
+            &input.trip_id,
+            validated_cards,
+            &mut written_assets,
+        ) {
+            Ok(staged) => staged,
+            Err(err) => {
+                cleanup_written_assets(&self.vault_root, &written_assets);
+                return Err(err);
+            }
+        };
+
+        let result = self.with_tx(|tx, _effects| {
+            ensure_trip_exists(tx, &input.trip_id)?;
+            let now = Utc::now().to_rfc3339();
+            let mut created = Vec::with_capacity(staged_cards.len());
+
+            if let Some(ref gid) = input.group_id {
+                ensure_group_in_trip(tx, gid, &input.trip_id, "Target group")?;
+                let mut sort_order = next_group_child_sort_order(tx, gid)?;
+                for card_spec in &staged_cards {
+                    let card_id = Uuid::new_v4().to_string();
+                    insert_staged_card(
+                        tx,
+                        &card_id,
+                        &input.trip_id,
+                        Some(gid.as_str()),
+                        sort_order,
+                        0.0,
+                        0.0,
+                        card_spec,
+                        &now,
+                    )?;
+                    sort_order += 1;
+                    created.push(fetch_card_row(tx, &card_id)?);
+                }
+            } else {
+                let all_cards = load_cards(tx, &input.trip_id)?;
+                let all_groups = load_groups(tx, &input.trip_id)?;
+                let mut obstacles = estimate_root_footprints(&all_cards, &all_groups);
+
+                for card_spec in &staged_cards {
+                    let size = card_spec.footprint();
+                    let (pos_x, pos_y) = find_open_position_for_card(&obstacles, size);
+                    let card_id = Uuid::new_v4().to_string();
+                    insert_staged_card(
+                        tx,
+                        &card_id,
+                        &input.trip_id,
+                        None,
+                        0,
+                        pos_x,
+                        pos_y,
+                        card_spec,
+                        &now,
+                    )?;
+                    obstacles.push(RootFootprint {
+                        id: card_id.clone(),
+                        kind: RootItemKind::Card,
+                        rect: Rect {
+                            x: pos_x,
+                            y: pos_y,
+                            width: size.width,
+                            height: size.height,
+                        },
+                    });
+                    created.push(fetch_card_row(tx, &card_id)?);
+                }
+            }
+
+            Ok(created)
+        });
+
+        if result.is_err() {
+            cleanup_written_assets(&self.vault_root, &written_assets);
+        }
+
+        result
+    }
+
+    pub fn create_group_tree_auto_placed(
+        &self,
+        input: CreateGroupTreeInput,
+    ) -> Result<CreatedGroupTree, VaultError> {
+        // Validate entire recursive tree up front before writing any assets or mutating SQLite.
+        let validated_root = validate_group_node(input.root)?;
+
+        self.with_read(|conn| {
+            ensure_trip_exists(conn, &input.trip_id)?;
+            if let Some(ref pid) = input.parent_group_id {
+                ensure_group_in_trip(conn, pid, &input.trip_id, "Parent group")?;
+            }
+            Ok(())
+        })?;
+
+        let mut written_assets: Vec<String> = Vec::new();
+        let staged_root = match self.stage_group_node_assets(
+            &input.trip_id,
+            validated_root,
+            &mut written_assets,
+        ) {
+            Ok(staged) => staged,
+            Err(err) => {
+                cleanup_written_assets(&self.vault_root, &written_assets);
+                return Err(err);
+            }
+        };
+
+        let result = self.with_tx(|tx, _effects| {
+            ensure_trip_exists(tx, &input.trip_id)?;
+            let now = Utc::now().to_rfc3339();
+
+            let (root_sort_order, root_pos_x, root_pos_y) =
+                if let Some(ref pid) = input.parent_group_id {
+                    ensure_group_in_trip(tx, pid, &input.trip_id, "Parent group")?;
+                    let sort_order = next_group_child_sort_order(tx, pid)?;
+                    (sort_order, 0.0, 0.0)
+                } else {
+                    let all_cards = load_cards(tx, &input.trip_id)?;
+                    let all_groups = load_groups(tx, &input.trip_id)?;
+                    let obstacles = estimate_root_footprints(&all_cards, &all_groups);
+                    let planned = staged_root.to_planned_footprint();
+                    let tree_size = estimate_planned_group_tree_footprint(
+                        None,
+                        &planned.card_sizes,
+                        &planned.subgroups,
+                    );
+                    let (x, y) = find_open_position_for_group(&obstacles, tree_size);
+                    (0, x, y)
+                };
+
+            insert_staged_group_tree(
+                tx,
+                &input.trip_id,
+                input.parent_group_id.as_deref(),
+                root_sort_order,
+                root_pos_x,
+                root_pos_y,
+                &staged_root,
+                &now,
+            )
+        });
+
+        if result.is_err() {
+            cleanup_written_assets(&self.vault_root, &written_assets);
+        }
+
+        result
+    }
+
+    fn stage_batch_card_assets(
+        &self,
+        trip_id: &str,
+        cards: Vec<ValidatedBatchCard>,
+        written_assets: &mut Vec<String>,
+    ) -> Result<Vec<StagedBatchCard>, VaultError> {
+        let mut staged = Vec::with_capacity(cards.len());
+        for card in cards {
+            let image_path = if let Some((bytes, ext)) = card.image {
+                let rel_path = self.write_trip_asset(trip_id, &bytes, &ext)?;
+                written_assets.push(rel_path.clone());
+                Some(rel_path)
+            } else {
+                None
+            };
+            staged.push(StagedBatchCard {
+                title: card.title,
+                notes: card.notes,
+                source_url: card.source_url,
+                image_fit: card.image_fit,
+                image_path,
+            });
+        }
+        Ok(staged)
+    }
+
+    fn stage_group_node_assets(
+        &self,
+        trip_id: &str,
+        node: ValidatedGroupNode,
+        written_assets: &mut Vec<String>,
+    ) -> Result<StagedGroupNode, VaultError> {
+        let cards = self.stage_batch_card_assets(trip_id, node.cards, written_assets)?;
+        let mut subgroups = Vec::with_capacity(node.subgroups.len());
+        for sub in node.subgroups {
+            subgroups.push(self.stage_group_node_assets(trip_id, sub, written_assets)?);
+        }
+        Ok(StagedGroupNode {
+            title: node.title,
+            color: node.color,
+            cards,
+            subgroups,
         })
     }
 }
@@ -998,4 +1492,244 @@ fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
     })
+}
+
+struct ValidatedBatchCard {
+    title: Option<String>,
+    notes: Option<String>,
+    source_url: Option<String>,
+    image_fit: String,
+    image: Option<(Vec<u8>, String)>,
+}
+
+struct StagedBatchCard {
+    title: Option<String>,
+    notes: Option<String>,
+    source_url: Option<String>,
+    image_fit: String,
+    image_path: Option<String>,
+}
+
+impl StagedBatchCard {
+    fn footprint(&self) -> Size {
+        estimate_card_fields_footprint(
+            DEFAULT_CARD_WIDTH,
+            DEFAULT_CARD_IMAGE_HEIGHT,
+            self.image_path.is_some(),
+            self.title.as_deref(),
+            self.notes.as_deref(),
+            self.source_url.as_deref(),
+        )
+    }
+}
+
+struct ValidatedGroupNode {
+    title: String,
+    color: String,
+    cards: Vec<ValidatedBatchCard>,
+    subgroups: Vec<ValidatedGroupNode>,
+}
+
+struct StagedGroupNode {
+    title: String,
+    color: String,
+    cards: Vec<StagedBatchCard>,
+    subgroups: Vec<StagedGroupNode>,
+}
+
+impl StagedGroupNode {
+    fn to_planned_footprint(&self) -> PlannedGroupFootprint {
+        PlannedGroupFootprint {
+            card_sizes: self.cards.iter().map(StagedBatchCard::footprint).collect(),
+            subgroups: self
+                .subgroups
+                .iter()
+                .map(StagedGroupNode::to_planned_footprint)
+                .collect(),
+        }
+    }
+}
+
+fn validate_batch_card(card: BatchCardInput) -> Result<ValidatedBatchCard, VaultError> {
+    let image_fit = validate_image_fit(card.image_fit.as_deref())?;
+    let image = match card.image {
+        None => None,
+        Some(img) => {
+            if img.bytes.is_empty() {
+                return Err(VaultError::Validation("Image data cannot be empty".into()));
+            }
+            let ext = normalize_image_extension(&img.extension)?;
+            Some((img.bytes, ext))
+        }
+    };
+    Ok(ValidatedBatchCard {
+        title: normalize_optional_text(card.title),
+        notes: normalize_optional_text(card.notes),
+        source_url: normalize_optional_text(card.source_url),
+        image_fit,
+        image,
+    })
+}
+
+fn validate_group_node(node: CreateGroupNodeInput) -> Result<ValidatedGroupNode, VaultError> {
+    let title = node.title.trim().to_string();
+    if title.is_empty() {
+        return Err(VaultError::Validation(
+            "Group title cannot be empty".into(),
+        ));
+    }
+    let color = validate_pastel_group_color(node.color.as_deref())?;
+    let cards = node
+        .cards
+        .into_iter()
+        .map(validate_batch_card)
+        .collect::<Result<Vec<_>, _>>()?;
+    let subgroups = node
+        .subgroups
+        .into_iter()
+        .map(validate_group_node)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ValidatedGroupNode {
+        title,
+        color,
+        cards,
+        subgroups,
+    })
+}
+
+fn ensure_group_in_trip(
+    conn: &Connection,
+    group_id: &str,
+    trip_id: &str,
+    label: &str,
+) -> Result<(), VaultError> {
+    let group_trip_id: Option<String> = conn
+        .query_row(
+            "SELECT trip_id FROM groups WHERE id = ?1",
+            params![group_id],
+            |row| row.get(0),
+        )
+        .ok();
+    match group_trip_id {
+        None => Err(VaultError::NotFound(format!("{label} {group_id} not found"))),
+        Some(gt) if gt != trip_id => Err(VaultError::Validation(format!(
+            "{label} belongs to a different trip"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_staged_card(
+    tx: &Connection,
+    card_id: &str,
+    trip_id: &str,
+    group_id: Option<&str>,
+    sort_order: i64,
+    pos_x: f64,
+    pos_y: f64,
+    spec: &StagedBatchCard,
+    now: &str,
+) -> Result<(), VaultError> {
+    tx.execute(
+        "INSERT INTO cards (
+            id, trip_id, group_id, sort_order, title, notes, source_url,
+            image_path, image_fit, pos_x, pos_y, width, image_height,
+            created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 240.0, 160.0, ?12, ?12)",
+        params![
+            card_id,
+            trip_id,
+            group_id,
+            sort_order,
+            spec.title,
+            spec.notes,
+            spec.source_url,
+            spec.image_path,
+            spec.image_fit,
+            pos_x,
+            pos_y,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_staged_group_tree(
+    tx: &Connection,
+    trip_id: &str,
+    parent_group_id: Option<&str>,
+    sort_order: i64,
+    pos_x: f64,
+    pos_y: f64,
+    node: &StagedGroupNode,
+    now: &str,
+) -> Result<CreatedGroupTree, VaultError> {
+    let group_id = Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO groups (
+            id, trip_id, parent_group_id, title, color, sort_order,
+            pos_x, pos_y, wrap_width, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?9)",
+        params![
+            group_id,
+            trip_id,
+            parent_group_id,
+            node.title,
+            node.color,
+            sort_order,
+            pos_x,
+            pos_y,
+            now
+        ],
+    )?;
+
+    let mut next_child_order = 0_i64;
+    let mut created_cards = Vec::with_capacity(node.cards.len());
+    for card_spec in &node.cards {
+        let card_id = Uuid::new_v4().to_string();
+        insert_staged_card(
+            tx,
+            &card_id,
+            trip_id,
+            Some(group_id.as_str()),
+            next_child_order,
+            0.0,
+            0.0,
+            card_spec,
+            now,
+        )?;
+        next_child_order += 1;
+        created_cards.push(fetch_card_row(tx, &card_id)?);
+    }
+
+    let mut created_subgroups = Vec::with_capacity(node.subgroups.len());
+    for sub_node in &node.subgroups {
+        let sub_tree = insert_staged_group_tree(
+            tx,
+            trip_id,
+            Some(group_id.as_str()),
+            next_child_order,
+            0.0,
+            0.0,
+            sub_node,
+            now,
+        )?;
+        next_child_order += 1;
+        created_subgroups.push(sub_tree);
+    }
+
+    let group = fetch_group_row(tx, &group_id)?;
+    Ok(CreatedGroupTree {
+        group,
+        cards: created_cards,
+        subgroups: created_subgroups,
+    })
+}
+
+fn cleanup_written_assets(vault_root: &std::path::Path, rel_paths: &[String]) {
+    for rel in rel_paths {
+        let _ = fs::remove_file(vault_root.join(rel));
+    }
 }
