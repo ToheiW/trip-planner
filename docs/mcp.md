@@ -1,0 +1,209 @@
+# Trip Planner MCP Server (`trip-planner-mcp`)
+
+`trip-planner-mcp` is a standalone Rust `stdio` [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for Trip Planner. It opens your local Trip Planner SQLite **Vault** directly, so MCP-compatible AI clients (Claude Desktop, Claude Code, Cursor, Antigravity) can inspect and collaborate on **Trips** whether the Trip Planner desktop app is open or closed.
+
+When the desktop app *is* open side-by-side, it polls SQLite's `PRAGMA data_version` (~750 ms) to detect external commits from `trip-planner-mcp` and live-refresh the **Trips** list, active **Canvas**, and **Schedule** automatically—preserving your camera position and deferring reloads while you are dragging, resizing, or inline-editing.
+
+## Build
+
+Prerequisites: Rust toolchain (1.90 or newer).
+
+From the repository root, compile the release binary (this builds only `trip-planner-core` and `trip-planner-mcp`—no Tauri or WebKit build is required):
+
+```sh
+cargo build --release -p trip-planner-mcp
+```
+
+The compiled binary is written to:
+
+```text
+target/release/trip-planner-mcp
+```
+
+Verify the binary runs cleanly:
+
+```sh
+./target/release/trip-planner-mcp --version
+./target/release/trip-planner-mcp --help
+```
+
+> Tip: If you want a stable path independent of your checkout directory, copy or symlink `target/release/trip-planner-mcp` onto your `PATH` (for example `~/.local/bin/trip-planner-mcp`).
+
+## Configuring the Vault Path
+
+`trip-planner-mcp` resolves which **Vault** directory to open using the following precedence order:
+
+1. **CLI flag** (highest priority): `--vault <path>` or `--vault=<path>`
+2. **Environment variable**: `TRIP_PLANNER_VAULT_ROOT`
+3. **Default**: `~/TripVault` (the same default **Vault** used by the Trip Planner desktop app)
+
+Examples:
+
+```sh
+# Use the default ~/TripVault
+./target/release/trip-planner-mcp
+
+# Target a custom Vault via CLI flag
+./target/release/trip-planner-mcp --vault /Users/<you>/WorkTripVault
+
+# Target a custom Vault via environment variable
+TRIP_PLANNER_VAULT_ROOT=/Users/<you>/WorkTripVault ./target/release/trip-planner-mcp
+```
+
+## MCP Client Setup
+
+Replace `/absolute/path/to/trip_planner/target/release/trip-planner-mcp` with the absolute path to your built binary. Omit `args` and `env` to use the default `~/TripVault`, or set `--vault` / `TRIP_PLANNER_VAULT_ROOT` to target a different **Vault**.
+
+### Claude Desktop
+
+Add `trip-planner` to `mcpServers` in your Claude Desktop config file:
+
+- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "trip-planner": {
+      "command": "/absolute/path/to/trip_planner/target/release/trip-planner-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+To use a custom **Vault**, pass `--vault` in `args` (or set `TRIP_PLANNER_VAULT_ROOT` in `env`):
+
+```json
+{
+  "mcpServers": {
+    "trip-planner": {
+      "command": "/absolute/path/to/trip_planner/target/release/trip-planner-mcp",
+      "args": ["--vault", "/Users/<you>/CustomTripVault"]
+    }
+  }
+}
+```
+
+Restart Claude Desktop after saving the config.
+
+### Claude Code
+
+Add `trip-planner` to your project's `.mcp.json` or your user `~/.claude.json`:
+
+```json
+{
+  "mcpServers": {
+    "trip-planner": {
+      "command": "/absolute/path/to/trip_planner/target/release/trip-planner-mcp",
+      "args": [],
+      "env": {
+        "TRIP_PLANNER_VAULT_ROOT": "/Users/<you>/TripVault"
+      }
+    }
+  }
+}
+```
+
+Or register it from the CLI:
+
+```sh
+claude mcp add trip-planner -- /absolute/path/to/trip_planner/target/release/trip-planner-mcp
+```
+
+### Cursor
+
+Add `trip-planner` to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project-scoped):
+
+```json
+{
+  "mcpServers": {
+    "trip-planner": {
+      "command": "/absolute/path/to/trip_planner/target/release/trip-planner-mcp",
+      "args": ["--vault", "/Users/<you>/TripVault"]
+    }
+  }
+}
+```
+
+### Antigravity
+
+Add `trip-planner` to your Antigravity MCP configuration (for example `~/.gemini/antigravity/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "trip-planner": {
+      "command": "/absolute/path/to/trip_planner/target/release/trip-planner-mcp",
+      "args": [],
+      "env": {
+        "TRIP_PLANNER_VAULT_ROOT": "/Users/<you>/TripVault"
+      }
+    }
+  }
+}
+```
+
+## Available Tools
+
+`trip-planner-mcp` advertises 24 tools plus concise `server_instructions` during MCP `initialize`.
+
+### Trips
+
+| Tool | Purpose |
+| --- | --- |
+| `list_trips` | List all **Trips** in the **Vault** (`id`, `title`, `startDate`, `dayCount`, timestamps; omits camera state). |
+| `get_trip` | Read a full coordinate-free semantic snapshot: nested **Groups**, ungrouped **Cards** (with `hasImage`, resolved `imagePath`, and `scheduledDays`), and ordered 1-based **Schedule** days with computed calendar dates, **Sections**, and **Schedule Entries**. |
+| `create_trip` | Create a new **Trip** with `title`, optional ISO `start_date` (`YYYY-MM-DD`), and optional `day_count` (defaults to `3`). |
+| `update_trip` | Update a **Trip**'s `title`, `start_date`, or `day_count` (requires explicit `trim_mode`: `move_to_last_day_all_day` or `delete_entries` when shortening days that have **Schedule Entries**). |
+
+> **Safety note:** `delete_trip` is intentionally omitted from the MCP server so an AI prompt can never permanently delete an entire **Trip** and its saved photo folder.
+
+### Canvas Groups & Cards
+
+| Tool | Purpose |
+| --- | --- |
+| `create_group` | Create a top-level (auto-placed) or nested (`parent_group_id`) **Group** with a pastel `color` (`sky`, `mint`, `lavender`, `peach`, `rose`, `lemon`, `sand`) and optional atomic `cards` and recursive `subgroups`. |
+| `update_group` | Update a **Group**'s `title` and/or pastel `color`. |
+| `move_group` | Move or reorder a **Group** into `target_parent_group_id` at `target_index`, or extract it to the **Canvas** root (`target_parent_group_id: null`) using overlap-safe auto-placement. |
+| `delete_group` | Non-destructively delete a **Group**, promoting its child **Cards** and sub-**Groups** into the parent **Group** or onto the **Canvas** root in open space. |
+| `create_cards` | Atomically create one or more **Cards** inside a target `group_id` or as a tidy non-overlapping cluster on the **Canvas** root. Each **Card** supports `title`, `notes`, `source_url`, `image_fit` (`fill` or `fit`), and optional `image_path` or `image_url`. |
+| `update_card` | Update a **Card**'s `title`, `notes`, `source_url`, and/or `image_fit` (`fill` or `fit`). Pass `null` to clear `title`, `notes`, or `source_url`. |
+| `move_card` | Move or reorder a **Card** into `target_group_id` at `target_index`, or extract it to the **Canvas** root (`target_group_id: null`) using overlap-safe auto-placement. |
+| `delete_card` | Delete a **Card** from the **Canvas**. Requires `mode` (`delete_entries` or `detach_entries`) whenever the **Card** is linked to **Schedule Entries**. |
+
+### Card Images
+
+| Tool | Purpose |
+| --- | --- |
+| `get_card_image` | Return a **Card**'s saved **Vault** image as MCP `image` content (base64 + verified MIME type) for on-demand multimodal inspection of pasted screenshots. |
+| `attach_card_image` | Attach or replace a **Card**'s image from either a local `image_path` or a direct `http://`/`https://` `image_url` (mutually exclusive), with optional `image_fit` (`fill` or `fit`). Replaced orphaned assets are cleaned up automatically. |
+
+Remote image downloads (on `attach_card_image`, `create_cards`, and `create_group`) enforce:
+- `http://` and `https://` schemes only (including every redirect hop, up to 5 redirects)
+- 15-second total request timeout and 15 MiB streaming download cap
+- Real image-format detection and decode validation (PNG, JPEG, WebP, GIF, BMP, TIFF), rejecting HTML error/login pages or corrupt payloads without modifying the **Vault**
+
+### Schedule, Sections, Days & Itinerary
+
+| Tool | Purpose |
+| --- | --- |
+| `add_schedule_entries` | Atomically create one or more **Card**-linked (`card_id`) or standalone (`title`) **Schedule Entries**. Target each entry by direct `section_id` or semantically by `trip_id` + 1-based `day_number` + optional `section_name` (defaults to `All-Day`, matches existing **Sections** case-insensitively, and auto-creates missing custom **Sections**). |
+| `update_schedule_entry` | Update a **Schedule Entry**'s `title` (standalone entries only) and/or `notes`. |
+| `move_schedule_entry` | Move or reorder a **Schedule Entry** by `section_id` or `day_number` + optional `section_name` (with optional `target_index`). |
+| `delete_schedule_entry` | Remove a **Schedule Entry** without deleting any linked **Card**. |
+| `create_section` | Create a custom **Section** on a day (by `day_id` or `trip_id` + `day_number`). |
+| `rename_section` | Rename a custom **Section** (the default `All-Day` **Section** cannot be renamed). |
+| `reorder_sections` | Reorder all **Sections** on a day, keeping `All-Day` first. |
+| `delete_section` | Delete a custom **Section** and rescue all of its **Schedule Entries** into that day's `All-Day` **Section**. |
+| `reorder_days` | Atomically reorder all days of a **Trip**. |
+| `export_itinerary_html` | Generate a self-contained offline HTML **Itinerary** (optionally including unscheduled **Cards** with `include_backup_ideas: true`) and write it directly to `output_path` (defaulting to `~/Downloads/<trip-slug>-itinerary.html`). Returns `{ path, bytesWritten, tripId, includeBackupIdeas }` instead of dumping raw HTML into context. |
+
+## Coordinate-Free Canvas & Anti-Overlap Behavior
+
+All MCP tools intentionally omit raw pixel coordinates (`pos_x`, `pos_y`), pixel dimensions (`width`, `image_height`, `wrap_width`), and camera parameters:
+
+- **Auto-layout inside Groups:** Creating **Cards** and nested sub-**Groups** inside a **Group** lets the desktop app's CSS flex layout arrange them automatically with zero collisions.
+- **Reserved top-level Group width:** When MCP places a new top-level **Group** on the **Canvas**, the Rust layout engine reserves its full default wrap width (`600px`) horizontally and arranges sibling **Groups** side-by-side (`64px` horizontal gap, wrapping to a new horizontal band `80px` below the tallest item once a row fills). Empty **Groups** populated later expand downward without colliding horizontally into neighbors.
+- **Conservative footprint estimation:** Before placing any new root **Group**, ungrouped root **Card**, or item promoted to root by `move_card`, `move_group`, or `delete_group`, the server computes conservative bounding boxes for every existing root item (accounting for images, wrapped titles/notes, links, footers, and recursive flex-wrapped **Group** children) and chooses verified open **Canvas** space with zero rectangle overlap.
+- **Free-form layout preservation:** MCP operations never reposition pre-existing user-placed root **Groups** or ungrouped **Cards**, and never modify a **Trip**'s saved **Canvas** camera. You keep full free-form drag and resize control in the desktop app.
