@@ -107,7 +107,7 @@
       title={deleteTitle}
       disabled={!canvas.hasSelection}
       onclick={() => void canvas.deleteSelected()}
-      class="h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border border-[var(--danger-border,#fecaca)] text-[var(--danger-ink,#dc2626)] bg-[var(--surface-elevated,#ffffff)] hover:bg-[var(--danger-soft,#fef2f2)] hover:border-red-300 disabled:border-[var(--border-subtle,#e5e2dc)] disabled:text-[var(--text-muted,#78716c)] disabled:bg-transparent disabled:opacity-55 disabled:pointer-events-none transition-[background-color,border-color,color,transform] duration-150 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1"
+      class="h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border border-[var(--danger-border,#fecaca)] text-[var(--danger-ink,#991b1b)] bg-[var(--surface-elevated,#ffffff)] hover:bg-[var(--danger-soft,#fef2f2)] hover:border-[var(--danger)] disabled:border-[var(--border-subtle,#e5e2dc)] disabled:text-[var(--text-muted,#78716c)] disabled:bg-transparent disabled:opacity-55 disabled:pointer-events-none transition-[background-color,border-color,color,transform] duration-150 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1"
     >
       <svg
         viewBox="0 0 16 16"

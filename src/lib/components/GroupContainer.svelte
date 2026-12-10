@@ -94,12 +94,16 @@
         isDragging = true;
       }
     };
+    const handleKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Escape") cleanup();
+    };
     const cleanup = () => {
       isDragging = false;
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", cleanup);
       window.removeEventListener("pointercancel", cleanup);
       window.removeEventListener("blur", cleanup);
+      window.removeEventListener("keydown", handleKeyDown);
       dragCleanup = null;
     };
 
@@ -107,6 +111,7 @@
     window.addEventListener("pointerup", cleanup);
     window.addEventListener("pointercancel", cleanup);
     window.addEventListener("blur", cleanup);
+    window.addEventListener("keydown", handleKeyDown);
     dragCleanup = cleanup;
   }
 
@@ -149,6 +154,13 @@
     if (e.key === "Backspace" || e.key === "Delete") {
       e.stopPropagation();
     }
+    if (
+      (e.code === "Space" || e.key === " ") &&
+      e.target instanceof HTMLElement &&
+      e.target.closest("button")
+    ) {
+      e.stopPropagation();
+    }
   }
 
   let groupStyle = $derived(
@@ -176,7 +188,7 @@
   onpointerdown={handleGroupPointerDown}
   style={groupStyle}
   class="group/grp {isTopLevel
-    ? `absolute rounded-2xl p-4 shadow-[0_2px_10px_rgba(15,23,42,0.05)] ${colorStyle.containerClass}`
+    ? `absolute rounded-2xl p-4 shadow-[0_2px_10px_rgba(28,25,23,0.06)] ${colorStyle.containerClass}`
     : `relative rounded-xl p-3 shadow-none min-w-0 ${colorStyle.nestedContainerClass}`} border {transitionClass} {isEditing ||
   hasActiveOverlayDescendant
     ? 'z-30'
@@ -190,10 +202,10 @@
       ? 'ring-2 ring-[var(--accent-primary,#0f766e)] ring-offset-2 ring-offset-[var(--surface-canvas,#f4f2ec)] border-[var(--accent-primary,#0f766e)]'
       : isDragging
         ? isTopLevel
-          ? 'ring-2 ring-[var(--accent-primary,#0f766e)]/40 border-[var(--accent-primary,#0f766e)]/60 shadow-[var(--shadow-card-lifted,0_10px_28px_rgba(15,23,42,0.14),0_4px_10px_rgba(15,23,42,0.08))]'
+          ? 'ring-2 ring-[var(--accent-primary,#0f766e)]/40 border-[var(--accent-primary,#0f766e)]/60 shadow-[var(--shadow-card-lifted,0_10px_28px_rgba(28,25,23,0.14),0_4px_10px_rgba(28,25,23,0.08))]'
           : 'opacity-70 border-dashed border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-primary,#0f766e)]/35'
         : isSelected
-          ? 'ring-2 ring-[var(--accent-ring,rgba(15,118,110,0.3))] border-[var(--accent-primary,#0f766e)] shadow-[var(--shadow-card-hover,0_4px_12px_rgba(15,23,42,0.08),0_10px_24px_rgba(15,23,42,0.06))]'
+          ? 'ring-2 ring-[var(--accent-ring,rgba(15,118,110,0.3))] border-[var(--accent-primary,#0f766e)] shadow-[var(--shadow-card-hover,0_4px_12px_rgba(28,25,23,0.08),0_10px_24px_rgba(28,25,23,0.06))]'
           : ''}"
 >
   <div
@@ -210,7 +222,7 @@
         class="w-full space-y-2.5 bg-white/95 rounded-xl p-2.5 border border-stone-900/12 shadow-sm"
       >
         {#if editGroupError}
-          <p role="alert" class="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2 py-1.5">
+          <p role="alert" class="text-xs text-[var(--danger-ink,#991b1b)] bg-[var(--danger-soft,#fef2f2)] border border-[var(--danger-border,#fecaca)] rounded-md px-2 py-1.5">
             {editGroupError}
           </p>
         {/if}
@@ -339,7 +351,7 @@
     {#if children.length === 0}
       <div
         class="w-full min-h-[64px] rounded-xl border border-dashed flex items-center justify-center px-3 py-4 text-xs font-medium {transitionClass} {isDropTarget
-          ? 'border-[var(--accent-primary,#0f766e)] bg-teal-50/70 text-teal-900'
+          ? 'border-[var(--accent-primary,#0f766e)] bg-[var(--accent-soft,#e6f4f1)]/70 text-[var(--accent-ink,#115e59)]'
           : `${colorStyle.emptyBorderClass} ${colorStyle.mutedTextClass}`}"
       >
         Drop Cards or Groups here

@@ -31,7 +31,8 @@
     trimmedDayCount: number;
     trimmedEntriesCount: number;
   } | null>(null);
-  let trimming = $state(false);
+  let trimAction = $state<TrimDaysMode | null>(null);
+  let trimming = $derived(trimAction !== null);
 
   let anyModalOpen = $derived(
     tripModalMode !== null ||
@@ -288,6 +289,7 @@
     const handleDragKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopImmediatePropagation();
         vault.scheduleDrag = null;
       }
     };
@@ -296,13 +298,13 @@
     window.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointercancel", handleCancelDrag);
     window.addEventListener("blur", handleCancelDrag);
-    window.addEventListener("keydown", handleDragKeyDown);
+    window.addEventListener("keydown", handleDragKeyDown, true);
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handleCancelDrag);
       window.removeEventListener("blur", handleCancelDrag);
-      window.removeEventListener("keydown", handleDragKeyDown);
+      window.removeEventListener("keydown", handleDragKeyDown, true);
     };
   });
 
@@ -387,7 +389,7 @@
 
   async function handleConfirmTrim(trimMode: TrimDaysMode) {
     if (!pendingTrimConfirm || trimming) return;
-    trimming = true;
+    trimAction = trimMode;
     try {
       await vault.updateTrip({
         id: pendingTrimConfirm.id,
@@ -403,7 +405,7 @@
       pendingTrimConfirm = null;
       restoreFocusOrigin();
     } finally {
-      trimming = false;
+      trimAction = null;
     }
   }
 
@@ -416,8 +418,22 @@
       restoreFocusOrigin();
     } catch (err) {
       vault.reportError(err);
+      showDeleteConfirm = false;
+      restoreFocusOrigin();
     } finally {
       deleting = false;
+    }
+  }
+
+  function handleChromeKeyDown(e: KeyboardEvent) {
+    if (
+      e.code === "Space" ||
+      e.key === " " ||
+      e.key === "Backspace" ||
+      e.key === "Delete" ||
+      ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v")
+    ) {
+      e.stopPropagation();
     }
   }
 </script>
@@ -427,8 +443,10 @@
   inert={anyModalOpen || undefined}
 >
   {#if !sidebarCollapsed}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <aside
       aria-label="Trips"
+      onkeydown={handleChromeKeyDown}
       class="w-64 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)] flex flex-col select-none"
     >
       <div class="h-14 px-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
@@ -462,7 +480,7 @@
           <button
             type="button"
             onclick={openCreateModal}
-            class="tp-btn tp-btn-primary px-2.5 py-1 text-xs"
+            class="tp-btn tp-btn-primary h-7 px-2.5 text-xs"
           >
             + New Trip
           </button>
@@ -633,7 +651,11 @@
         </div>
       </div>
     {:else if vault.activeTrip}
-      <header class="h-14 px-5 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] flex items-center justify-between shrink-0 gap-4 select-none">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <header
+        onkeydown={handleChromeKeyDown}
+        class="h-14 px-5 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] flex items-center justify-between shrink-0 gap-4 select-none"
+      >
         <div class="flex items-center gap-3 min-w-0">
           {#if sidebarCollapsed}
             <button
@@ -641,7 +663,7 @@
               onclick={() => (sidebarCollapsed = false)}
               aria-label="Expand Trips sidebar"
               title="Show Trips sidebar (⌘\)"
-              class="tp-btn tp-btn-secondary w-[30px] h-[30px] p-0 shrink-0"
+              class="tp-btn tp-btn-secondary w-8 h-8 p-0 shrink-0"
             >
               <svg
                 viewBox="0 0 16 16"
@@ -681,7 +703,7 @@
             onclick={() => (vault.scheduleOpen = !vault.scheduleOpen)}
             aria-expanded={vault.scheduleOpen}
             title="Toggle Schedule (⌘.)"
-            class="tp-btn px-3 py-1.5 text-xs {vault.scheduleOpen
+            class="tp-btn h-8 px-3 text-xs {vault.scheduleOpen
               ? 'bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-ink)]'
               : 'tp-btn-secondary'}"
           >
@@ -708,7 +730,7 @@
           <button
             type="button"
             onclick={openEditModal}
-            class="tp-btn tp-btn-secondary px-3 py-1.5 text-xs"
+            class="tp-btn tp-btn-secondary h-8 px-3 text-xs"
           >
             <svg
               viewBox="0 0 16 16"
@@ -728,7 +750,7 @@
           <button
             type="button"
             onclick={openDeleteConfirmModal}
-            class="tp-btn tp-btn-danger-quiet px-2.5 py-1.5 text-xs ml-0.5"
+            class="tp-btn tp-btn-danger-quiet h-8 px-2.5 text-xs ml-0.5"
           >
             <svg
               viewBox="0 0 16 16"
@@ -981,6 +1003,9 @@
           id="trip-form-title"
           type="text"
           bind:value={formTitle}
+          oninput={() => {
+            if (formError) formError = null;
+          }}
           placeholder="e.g. Siquijor Island"
           required
           aria-invalid={formError ? "true" : undefined}
@@ -1287,18 +1312,19 @@
           type="button"
           onclick={() => handleConfirmTrim("move_to_last_day_all_day")}
           disabled={trimming}
-          aria-busy={trimming}
+          aria-busy={trimAction === "move_to_last_day_all_day"}
           class="tp-btn tp-btn-primary w-full px-3.5 py-2 text-sm"
         >
-          {trimming ? "Updating…" : "Move to Last Day's All-Day"}
+          {trimAction === "move_to_last_day_all_day" ? "Moving…" : "Move to Last Day's All-Day"}
         </button>
         <button
           type="button"
           onclick={() => handleConfirmTrim("delete_entries")}
           disabled={trimming}
+          aria-busy={trimAction === "delete_entries"}
           class="tp-btn tp-btn-danger-outline w-full px-3.5 py-2 text-sm"
         >
-          Delete Entries
+          {trimAction === "delete_entries" ? "Deleting…" : "Delete Entries"}
         </button>
         <div class="pt-1 border-t border-[var(--border-subtle)]">
           <button

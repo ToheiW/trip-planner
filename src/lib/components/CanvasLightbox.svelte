@@ -37,6 +37,7 @@
   $effect(() => {
     if (!isOpen) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    window.addEventListener("keydown", handleWindowKeyDown, true);
     queueMicrotask(() => {
       if (closeBtnEl?.isConnected) {
         closeBtnEl.focus();
@@ -45,6 +46,7 @@
       }
     });
     return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown, true);
       if (previouslyFocused?.isConnected) {
         previouslyFocused.focus();
       }
@@ -60,42 +62,60 @@
     }
   }
 
-  function handleDialogKeyDown(event: KeyboardEvent) {
+  function handleWindowKeyDown(event: KeyboardEvent) {
     if (event.key === "ArrowLeft" && hasMultiple) {
       event.preventDefault();
+      event.stopImmediatePropagation();
       stepImage(-1);
       return;
     }
     if (event.key === "ArrowRight" && hasMultiple) {
       event.preventDefault();
+      event.stopImmediatePropagation();
       stepImage(1);
       return;
     }
-    if (event.key !== "Tab" || !dialogEl) return;
+    if (event.key === "Tab" && dialogEl) {
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialogEl.focus();
+        return;
+      }
 
-    const focusables = Array.from(
-      dialogEl.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-      ),
-    );
-    if (focusables.length === 0) {
-      event.preventDefault();
-      dialogEl.focus();
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (event.shiftKey) {
+        if (active === first || active === dialogEl || !dialogEl.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !dialogEl.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
       return;
     }
 
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement as HTMLElement | null;
-
-    if (event.shiftKey) {
-      if (active === first || active === dialogEl || !dialogEl.contains(active)) {
+    if (
+      event.key !== "Escape" &&
+      !(event.target instanceof Node && dialogEl?.contains(event.target))
+    ) {
+      event.stopImmediatePropagation();
+      if (
+        event.code === "Space" ||
+        event.key === " " ||
+        event.key === "Backspace" ||
+        event.key === "Delete"
+      ) {
         event.preventDefault();
-        last.focus();
       }
-    } else if (active === last || !dialogEl.contains(active)) {
-      event.preventDefault();
-      first.focus();
     }
   }
 </script>
@@ -108,7 +128,9 @@
     aria-modal="true"
     aria-label="Image Lightbox"
     tabindex="-1"
-    onkeydown={handleDialogKeyDown}
+    onkeydown={(e) => {
+      if (e.key !== "Escape") e.stopPropagation();
+    }}
     onpointerdown={(e) => e.stopPropagation()}
     onwheel={(e) => e.stopPropagation()}
     onclick={(e) => {

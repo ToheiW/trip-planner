@@ -24,6 +24,7 @@
   $effect(() => {
     if (!canvas.pendingDeleteCard) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    window.addEventListener("keydown", handleWindowKeyDown, true);
     queueMicrotask(() => {
       if (cancelBtnEl?.isConnected) {
         cancelBtnEl.focus();
@@ -32,6 +33,7 @@
       }
     });
     return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown, true);
       if (previouslyFocused?.isConnected) {
         previouslyFocused.focus();
       }
@@ -48,32 +50,54 @@
     }
   }
 
-  function handleDialogKeyDown(event: KeyboardEvent) {
-    if (event.key !== "Tab" || !dialogEl) return;
-
-    const focusables = Array.from(
-      dialogEl.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-      ),
-    );
-    if (focusables.length === 0) {
+  function handleWindowKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape" && pendingAction !== null) {
       event.preventDefault();
-      dialogEl.focus();
+      event.stopImmediatePropagation();
       return;
     }
 
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement as HTMLElement | null;
-
-    if (event.shiftKey) {
-      if (active === first || active === dialogEl || !dialogEl.contains(active)) {
+    if (event.key === "Tab" && dialogEl) {
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) {
         event.preventDefault();
-        last.focus();
+        dialogEl.focus();
+        return;
       }
-    } else if (active === last || !dialogEl.contains(active)) {
-      event.preventDefault();
-      first.focus();
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (event.shiftKey) {
+        if (active === first || active === dialogEl || !dialogEl.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !dialogEl.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+
+    if (
+      event.key !== "Escape" &&
+      !(event.target instanceof Node && dialogEl?.contains(event.target))
+    ) {
+      event.stopImmediatePropagation();
+      if (
+        event.code === "Space" ||
+        event.key === " " ||
+        event.key === "Backspace" ||
+        event.key === "Delete"
+      ) {
+        event.preventDefault();
+      }
     }
   }
 </script>
@@ -82,13 +106,15 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={dialogEl}
-    class="modal-backdrop fixed inset-0 z-50 bg-[var(--scrim-modal,rgba(15,23,42,0.45))] backdrop-blur-[2px] flex items-center justify-center p-4"
+    class="modal-backdrop fixed inset-0 z-50 bg-[var(--scrim-modal,rgba(28,25,23,0.42))] backdrop-blur-[2px] flex items-center justify-center p-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="delete-scheduled-card-heading"
     aria-describedby="delete-scheduled-card-desc"
     tabindex="-1"
-    onkeydown={handleDialogKeyDown}
+    onkeydown={(e) => {
+      if (e.key !== "Escape") e.stopPropagation();
+    }}
     onclick={(e) => {
       if (e.target === e.currentTarget && pendingAction === null) {
         canvas.cancelPendingDelete();
@@ -101,7 +127,7 @@
       <div class="flex items-start justify-between gap-3">
         <div class="flex items-center gap-3 min-w-0">
           <div
-            class="w-8 h-8 rounded-lg bg-[var(--warning-soft,#fffbeb)] border border-[var(--warning-border,#fde68a)] text-[var(--warning-ink,#b45309)] flex items-center justify-center shrink-0"
+            class="w-9 h-9 rounded-full bg-[var(--warning-soft,#fffbeb)] border border-[var(--warning-border,#fde68a)] text-[var(--warning-ink,#b45309)] flex items-center justify-center shrink-0"
             aria-hidden="true"
           >
             <svg
@@ -223,7 +249,7 @@
           </span>
           <span
             id="delete-entries-help"
-            class="block mt-0.5 text-xs font-normal text-[var(--danger-ink,#b91c1c)]/80 group-hover:text-red-50"
+            class="block mt-0.5 text-xs font-normal text-[var(--danger-ink,#991b1b)]/90 group-hover:text-red-50"
           >
             Deletes card from canvas and permanently removes linked entries.
           </span>

@@ -101,12 +101,16 @@
         isDragging = true;
       }
     };
+    const handleKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Escape") cleanup();
+    };
     const cleanup = () => {
       isDragging = false;
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", cleanup);
       window.removeEventListener("pointercancel", cleanup);
       window.removeEventListener("blur", cleanup);
+      window.removeEventListener("keydown", handleKeyDown);
       dragCleanup = null;
     };
 
@@ -114,6 +118,7 @@
     window.addEventListener("pointerup", cleanup);
     window.addEventListener("pointercancel", cleanup);
     window.addEventListener("blur", cleanup);
+    window.addEventListener("keydown", handleKeyDown);
     dragCleanup = cleanup;
   }
 
@@ -205,6 +210,13 @@
     if (e.key === "Backspace" || e.key === "Delete") {
       e.stopPropagation();
     }
+    if (
+      (e.code === "Space" || e.key === " ") &&
+      e.target instanceof HTMLElement &&
+      e.target.closest("button")
+    ) {
+      e.stopPropagation();
+    }
   }
 
   function handlePopoverKeyDown(e: KeyboardEvent) {
@@ -215,6 +227,13 @@
       return;
     }
     if (e.key === "Backspace" || e.key === "Delete") {
+      e.stopPropagation();
+    }
+    if (
+      (e.code === "Space" || e.key === " ") &&
+      e.target instanceof HTMLElement &&
+      e.target.closest("button")
+    ) {
       e.stopPropagation();
     }
   }
@@ -267,16 +286,16 @@
     : isDragging
       ? nested
         ? 'opacity-65 border-dashed border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-primary,#0f766e)]/35'
-        : 'border-[var(--accent-primary,#0f766e)]/60 ring-2 ring-[var(--accent-primary,#0f766e)]/35 shadow-[var(--shadow-card-lifted,0_10px_28px_rgba(15,23,42,0.14),0_4px_10px_rgba(15,23,42,0.08))]'
+        : 'border-[var(--accent-primary,#0f766e)]/60 ring-2 ring-[var(--accent-primary,#0f766e)]/35 shadow-[var(--shadow-card-lifted,0_10px_28px_rgba(28,25,23,0.14),0_4px_10px_rgba(28,25,23,0.08))]'
       : selected
-        ? 'border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-ring,rgba(15,118,110,0.25))] shadow-[var(--shadow-card-hover,0_4px_12px_rgba(15,23,42,0.08),0_10px_24px_rgba(15,23,42,0.06))]'
-        : 'border-[var(--border-hairline,rgba(28,25,23,0.11))] shadow-[var(--shadow-card,0_1px_2px_rgba(15,23,42,0.06),0_4px_12px_rgba(15,23,42,0.04))] hover:border-stone-900/18 hover:shadow-[var(--shadow-card-hover,0_4px_12px_rgba(15,23,42,0.08),0_10px_24px_rgba(15,23,42,0.06))]'}"
+        ? 'border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-ring,rgba(15,118,110,0.25))] shadow-[var(--shadow-card-hover,0_4px_12px_rgba(28,25,23,0.08),0_10px_24px_rgba(28,25,23,0.06))]'
+        : 'border-[var(--border-hairline,rgba(28,25,23,0.11))] shadow-[var(--shadow-card,0_1px_2px_rgba(28,25,23,0.06),0_4px_12px_rgba(28,25,23,0.04))] hover:border-stone-900/18 hover:shadow-[var(--shadow-card-hover,0_4px_12px_rgba(28,25,23,0.08),0_10px_24px_rgba(28,25,23,0.06))]'}"
 >
   {#if editing}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form onsubmit={onSaveEdit} onkeydown={handleEditFormKeyDown} class="p-3 space-y-2.5">
       {#if editError}
-        <p role="alert" class="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2 py-1.5">
+        <p role="alert" class="text-xs text-[var(--danger-ink,#991b1b)] bg-[var(--danger-soft,#fef2f2)] border border-[var(--danger-border,#fecaca)] rounded-md px-2 py-1.5">
           {editError}
         </p>
       {/if}
@@ -494,7 +513,7 @@
 
       {#if card.notes}
         <p
-          class="text-[13px] leading-[1.45] text-[var(--ink-secondary,#57534e)] whitespace-pre-wrap [overflow-wrap:anywhere] {card.title ? 'mt-1.5' : ''}"
+          class="text-[13px] leading-[1.45] text-[var(--ink-secondary,#57534e)] whitespace-pre-wrap [overflow-wrap:anywhere] {card.title ? 'mt-1.5' : ''} {!card.title && !card.imagePath ? 'pr-16' : ''}"
         >
           {card.notes}
         </p>
@@ -507,7 +526,7 @@
             e.stopPropagation();
             if (card.sourceUrl) onOpenUrl(card.sourceUrl);
           }}
-          class="mt-2 inline-flex items-center gap-1.5 max-w-full text-xs font-medium text-[var(--accent-ink,#0f766e)] hover:text-[var(--accent-primary-hover,#115e59)] hover:underline underline-offset-2 rounded-sm {transitionClass} {focusBtnClass}"
+          class="mt-2 inline-flex items-center gap-1.5 max-w-full text-xs font-medium text-[var(--accent-ink,#0f766e)] hover:text-[var(--accent-primary-hover,#115e59)] hover:underline underline-offset-2 rounded-sm {transitionClass} {focusBtnClass} {!card.title && !card.imagePath && !card.notes ? 'pr-16' : ''}"
           title={card.sourceUrl}
         >
           <span class="truncate">{formatDisplayUrl(card.sourceUrl)}</span>
@@ -580,15 +599,15 @@
           if (e.button === 1 || (canvas.spacePanActive && e.button === 0)) return;
           e.stopPropagation();
         }}
-        class="absolute left-0 top-full mt-1.5 z-40 min-w-[248px] w-full p-3 rounded-xl bg-[var(--surface-card,#ffffff)] border border-[var(--border-hairline,rgba(28,25,23,0.12))] shadow-[var(--shadow-popover,0_12px_32px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06))] space-y-2.5 cursor-default focus:outline-none"
+        class="absolute left-0 top-full mt-1.5 z-40 min-w-[248px] w-full p-3 rounded-xl bg-[var(--surface-card,#ffffff)] border border-[var(--border-hairline,rgba(28,25,23,0.12))] shadow-[var(--shadow-popover,0_12px_32px_rgba(28,25,23,0.14),0_2px_6px_rgba(28,25,23,0.06))] space-y-2.5 cursor-default focus:outline-none"
       >
         {#if schedulePopoverError}
-          <p role="alert" class="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2 py-1.5">
+          <p role="alert" class="text-xs text-[var(--danger-ink,#991b1b)] bg-[var(--danger-soft,#fef2f2)] border border-[var(--danger-border,#fecaca)] rounded-md px-2 py-1.5">
             {schedulePopoverError}
           </p>
         {/if}
         {#if schedSummary.badge}
-          <p class="text-[11px] text-teal-900 bg-teal-50 border border-teal-200/80 rounded-md px-2 py-1">
+          <p class="text-[11px] text-[var(--accent-ink,#115e59)] bg-[var(--accent-soft,#e6f4f1)] border border-[var(--accent-border,#99d5cb)] rounded-md px-2 py-1">
             Already on {schedSummary.badge} — adds another entry
           </p>
         {/if}

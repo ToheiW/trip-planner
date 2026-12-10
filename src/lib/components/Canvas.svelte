@@ -93,7 +93,7 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col min-h-0 relative">
+<div class="flex-1 flex flex-col min-h-0 relative @container">
   <CanvasToolbar />
 
   <section
@@ -148,7 +148,21 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         onpointerdown={(e) => e.stopPropagation()}
-        class="pointer-events-auto w-full max-w-sm rounded-2xl border border-[var(--border-subtle,#e5e2dc)] bg-[var(--surface-floating,rgba(255,255,255,0.94))] backdrop-blur-md shadow-[var(--shadow-md,0_8px_28px_rgba(28,25,23,0.06))] px-6 py-6 flex flex-col items-center text-center"
+        ondragenter={(e) => {
+          if (hasDraggedFiles(e)) {
+            e.preventDefault();
+            fileDragDepth += 1;
+          }
+        }}
+        ondragover={(e) => {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        }}
+        ondrop={(e) => {
+          fileDragDepth = 0;
+          void controller.handleCanvasDrop(e);
+        }}
+        class="{fileDragDepth > 0 ? 'pointer-events-none' : 'pointer-events-auto'} w-full max-w-sm rounded-2xl border border-[var(--border-subtle,#e5e2dc)] bg-[var(--surface-floating,rgba(255,255,255,0.94))] backdrop-blur-md shadow-[var(--shadow-md,0_8px_28px_rgba(28,25,23,0.06))] px-6 py-6 flex flex-col items-center text-center"
       >
         <div
           class="w-11 h-11 rounded-xl bg-[var(--accent-soft,rgba(15,118,110,0.09))] border border-[var(--accent-border,rgba(15,118,110,0.22))] text-[var(--accent-primary,#0f766e)] flex items-center justify-center"
@@ -280,7 +294,7 @@
       </div>
     {:else if !isEmptyCanvas}
       <div
-        class="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle,#e5e2dc)] bg-[var(--surface-floating,rgba(255,255,255,0.88))] backdrop-blur-sm text-[11px] text-[var(--text-muted,#78716c)]"
+        class="hidden @[480px]:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle,#e5e2dc)] bg-[var(--surface-floating,rgba(255,255,255,0.88))] backdrop-blur-sm text-[11px] text-[var(--text-muted,#78716c)]"
       >
         <span>Space + drag to pan</span>
         <span aria-hidden="true">·</span>

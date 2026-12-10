@@ -73,6 +73,7 @@
 
   let busyAction = $state<string | null>(null);
   let expandedNoteIds = $state<Record<string, boolean>>({});
+  let failedThumbPaths = $state<Record<string, boolean>>({});
 
   let draggedEntryId = $state<string | null>(null);
   let draggedDayId = $state<string | null>(null);
@@ -126,7 +127,8 @@
     }, 4000);
   }
 
-  function closeExportDialog(restoreFocus = true) {
+  function closeExportDialog(restoreFocus = true, force = false) {
+    if (!force && exportingFormat !== null) return;
     showExportDialog = false;
     exportError = null;
     if (restoreFocus) {
@@ -176,7 +178,7 @@
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         closeExportDialog(true);
       }
     };
@@ -187,39 +189,11 @@
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("pointerdown", handlePointerDown);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("pointerdown", handlePointerDown);
-    };
-  });
-
-  // Escape key dismissal for inline editors and section delete confirmation
-  $effect(() => {
-    const hasInlineOpen =
-      showAddSection ||
-      editingSectionId !== null ||
-      addingEntrySectionId !== null ||
-      editingEntryId !== null ||
-      confirmDeleteSectionId !== null;
-    if (!hasInlineOpen || showExportDialog) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (confirmDeleteSectionId) {
-          cancelDeleteSection(confirmDeleteSectionId);
-        } else {
-          closeInlineEditors();
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
     };
   });
 
@@ -242,11 +216,11 @@
         if (!savedPath) return; // User cancelled native save dialog
         const filename = savedPath.split(/[\\/]/).pop() ?? "itinerary.html";
         setExportSuccess(`Saved ${filename}`);
-        closeExportDialog(true);
+        closeExportDialog(true, true);
       } else {
         await onExportPdf(includeBackupIdeas);
         setExportSuccess("Print dialog opened for PDF Itinerary");
-        closeExportDialog(true);
+        closeExportDialog(true, true);
       }
     } catch (err) {
       exportError = formatError(err);
@@ -730,11 +704,43 @@
   function scrollTabsBy(delta: number) {
     tablistEl?.scrollBy?.({ left: delta, behavior: "smooth" });
   }
+
+  function handlePanelKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape" && !showExportDialog) {
+      const hasInlineOpen =
+        showAddSection ||
+        editingSectionId !== null ||
+        addingEntrySectionId !== null ||
+        editingEntryId !== null ||
+        confirmDeleteSectionId !== null;
+      if (hasInlineOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (confirmDeleteSectionId) {
+          cancelDeleteSection(confirmDeleteSectionId);
+        } else {
+          closeInlineEditors();
+        }
+        return;
+      }
+    }
+    if (
+      event.code === "Space" ||
+      event.key === " " ||
+      event.key === "Backspace" ||
+      event.key === "Delete" ||
+      ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v")
+    ) {
+      event.stopPropagation();
+    }
+  }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
   aria-label="Schedule"
-  class="w-[344px] lg:w-[376px] xl:w-96 max-w-[44vw] shrink-0 border-l border-[var(--border-subtle,#e2e8f0)] bg-[var(--surface-panel,#f8fafc)] shadow-[-6px_0_24px_-12px_rgba(15,23,42,0.08)] flex flex-col h-full"
+  onkeydown={handlePanelKeyDown}
+  class="w-[344px] lg:w-[376px] xl:w-96 max-w-[44vw] shrink-0 border-l border-[var(--border-subtle,#e2e8f0)] bg-[var(--surface-panel,#f8fafc)] shadow-[-6px_0_24px_-12px_rgba(28,25,23,0.08)] flex flex-col h-full"
 >
   <div class="px-4 py-3 border-b border-[var(--border-subtle,#e2e8f0)] bg-[var(--surface-elevated,#ffffff)] flex items-center justify-between gap-2">
     <div class="min-w-0">
@@ -799,7 +805,7 @@
       bind:this={tablistEl}
       role="tablist"
       aria-label="Schedule Days"
-      class="schedule-tabs-scroll px-3 py-2 flex items-center gap-1.5 overflow-x-auto {days.length > 3 ? 'px-7' : ''}"
+      class="schedule-tabs-scroll py-2 flex items-center gap-1.5 overflow-x-auto {days.length > 3 ? 'px-7' : 'px-3'}"
     >
       {#each days as day, idx (day.id)}
         {@const isSelected = activeDay?.id === day.id}
@@ -880,7 +886,7 @@
         type="button"
         aria-label="Dismiss error"
         onclick={() => (sectionError = null)}
-        class="w-7 h-7 -my-1 -mr-1 inline-flex items-center justify-center rounded-md text-[var(--danger,#dc2626)] hover:bg-red-100/80 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger,#dc2626)]"
+        class="w-7 h-7 -my-1 -mr-1 inline-flex items-center justify-center rounded-md text-[var(--danger-ink,#991b1b)] hover:bg-[var(--danger-border,#fecaca)]/60 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger,#b91c1c)]"
       >
         <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
@@ -907,7 +913,7 @@
     id="schedule-tabpanel"
     aria-labelledby={activeDay ? `schedule-tab-${activeDay.id}` : undefined}
     tabindex="0"
-    class="schedule-body-scroll flex-1 overflow-y-auto px-3.5 py-4 space-y-5 focus-visible:outline-none"
+    class="schedule-body-scroll flex-1 overflow-y-auto px-3.5 py-4 space-y-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent,#0f766e)]"
   >
     {#if activeDay}
       {#each activeDay.sections as section, secIdx (section.id)}
@@ -929,6 +935,7 @@
             if (isScheduleDragging) void handleScheduleDragDropSection(section.id);
           }}
           ondragover={(e) => {
+            if (draggedDayId) return;
             e.preventDefault();
             dropTargetId = section.id;
           }}
@@ -1067,7 +1074,7 @@
               aria-label={`Confirm delete ${section.name}`}
               class="rounded-lg border border-[var(--danger-border,#fecaca)] bg-[var(--danger-soft,#fef2f2)] px-3 py-2.5 space-y-2"
             >
-              <p class="text-xs font-medium text-red-900 leading-snug">
+              <p class="text-xs font-medium text-[var(--danger-ink,#991b1b)] leading-snug">
                 Delete "{section.name}" and its {section.entries.length} {section.entries.length === 1 ? "Schedule Entry" : "Schedule Entries"}?
               </p>
               <div class="flex items-center justify-end gap-1.5">
@@ -1084,7 +1091,7 @@
                   type="button"
                   disabled={isDeletingThisSection}
                   onclick={() => void handleDeleteSection(section.id)}
-                  class="min-h-[28px] px-2.5 py-1 text-xs font-medium rounded-md bg-[var(--danger,#dc2626)] text-white hover:bg-red-700 disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger,#dc2626)] focus-visible:ring-offset-1"
+                  class="min-h-[28px] px-2.5 py-1 text-xs font-medium rounded-md bg-[var(--danger,#b91c1c)] text-white hover:bg-[var(--danger-hover,#991b1b)] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger,#b91c1c)] focus-visible:ring-offset-1"
                 >
                   {isDeletingThisSection ? "Deleting…" : "Confirm Delete"}
                 </button>
@@ -1136,6 +1143,7 @@
                   }}
                   ondragend={handleDragEnd}
                   ondragover={(e) => {
+                    if (draggedDayId) return;
                     e.preventDefault();
                     e.stopPropagation();
                     if (draggedEntryId !== entry.id) {
@@ -1149,7 +1157,7 @@
                     }
                   }}
                   ondrop={(e) => void handleDropOnEntry(e, section.id, entryIdx)}
-                  class="group relative rounded-lg border px-2.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[border-color,background-color,box-shadow,opacity,transform] duration-150 motion-reduce:transition-none {isDraggingThis
+                  class="group relative rounded-lg border px-2.5 py-2.5 shadow-[var(--shadow-xs)] transition-[border-color,background-color,box-shadow,opacity,transform] duration-150 motion-reduce:transition-none {isDraggingThis
                     ? 'opacity-45 scale-[0.99]'
                     : ''} {isHighlighted
                     ? 'border-[var(--accent,#2563eb)] bg-[var(--accent-soft,#eff6ff)] ring-2 ring-[var(--focus-ring,rgba(37,99,235,0.28))] shadow-sm'
@@ -1258,13 +1266,30 @@
                       </span>
 
                       {#if entry.linkedCard?.imagePath}
-                        <img
-                          src={vault.resolveImageSrc(entry.linkedCard.imagePath)}
-                          alt=""
-                          loading="lazy"
-                          draggable="false"
-                          class="w-10 h-10 rounded-lg object-cover shrink-0 bg-[var(--surface-subtle,#f1f5f9)] ring-1 ring-slate-900/10"
-                        />
+                        {#if failedThumbPaths[entry.linkedCard.imagePath]}
+                          <div
+                            aria-hidden="true"
+                            class="w-10 h-10 rounded-lg bg-[var(--surface-subtle)] ring-1 ring-[var(--border-hairline)] flex items-center justify-center text-[var(--text-muted)] shrink-0"
+                          >
+                            <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                              <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                              <path d="M2.5 11l3-3 2.5 2.5 2-2 3.5 3.5" />
+                            </svg>
+                          </div>
+                        {:else}
+                          <img
+                            src={vault.resolveImageSrc(entry.linkedCard.imagePath)}
+                            alt=""
+                            loading="lazy"
+                            draggable="false"
+                            onerror={() => {
+                              if (entry.linkedCard?.imagePath) {
+                                failedThumbPaths[entry.linkedCard.imagePath] = true;
+                              }
+                            }}
+                            class="w-10 h-10 rounded-lg object-cover shrink-0 bg-[var(--surface-subtle,#f1f5f9)] ring-1 ring-[var(--border-hairline)]"
+                          />
+                        {/if}
                       {/if}
 
                       <div class="min-w-0 flex-1">
@@ -1426,7 +1451,7 @@
                 e.preventDefault();
                 void submitAddEntry(section.id);
               }}
-              class="rounded-lg border border-[var(--border-subtle,#e2e8f0)] bg-[var(--surface-elevated,#ffffff)] p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-2"
+              class="rounded-lg border border-[var(--border-subtle,#e2e8f0)] bg-[var(--surface-elevated,#ffffff)] p-2.5 shadow-[var(--shadow-xs)] space-y-2"
             >
               <input
                 use:autofocus
@@ -1516,37 +1541,37 @@
               e.preventDefault();
               void handleCreateSection(newSectionName);
             }}
-            class="space-y-1.5"
+            class="space-y-2"
           >
-            <div class="flex items-center gap-1.5">
-              <input
-                use:autofocus
-                type="text"
-                aria-label="New section name"
-                aria-invalid={formError ? "true" : undefined}
-                bind:value={newSectionName}
-                oninput={() => (formError = null)}
-                placeholder="Or type a custom Section name…"
-                class="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-[var(--border-strong,#cbd5e1)] bg-[var(--surface-elevated,#ffffff)] text-[var(--text-primary,#0f172a)] placeholder:text-[var(--text-muted,#64748b)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)]"
-              />
-              <button
-                type="submit"
-                disabled={busyAction !== null}
-                class="min-h-[30px] px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[var(--accent,#2563eb)] text-white hover:bg-[var(--accent-hover,#1d4ed8)] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)] focus-visible:ring-offset-1"
-              >
-                {busyAction === "create-section" ? "Adding…" : "Add Section"}
-              </button>
-              <button
-                type="button"
-                onclick={() => closeInlineEditors()}
-                class="min-h-[30px] px-2 py-1.5 text-xs rounded-lg text-[var(--text-secondary,#475569)] hover:text-[var(--text-primary,#0f172a)] hover:bg-[var(--surface-subtle,#f1f5f9)] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)] focus-visible:ring-offset-1"
-              >
-                Cancel
-              </button>
-            </div>
+            <input
+              use:autofocus
+              type="text"
+              aria-label="New section name"
+              aria-invalid={formError ? "true" : undefined}
+              bind:value={newSectionName}
+              oninput={() => (formError = null)}
+              placeholder="Or type a custom Section name…"
+              class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[var(--border-strong,#cbd5e1)] bg-[var(--surface-elevated,#ffffff)] text-[var(--text-primary,#0f172a)] placeholder:text-[var(--text-muted,#64748b)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)]"
+            />
             {#if formError}
               <p role="alert" class="text-xs text-[var(--danger,#dc2626)]">{formError}</p>
             {/if}
+            <div class="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onclick={() => closeInlineEditors()}
+                class="min-h-[28px] px-2.5 py-1 text-xs rounded-lg text-[var(--text-secondary,#475569)] hover:text-[var(--text-primary,#0f172a)] hover:bg-[var(--surface-subtle,#f1f5f9)] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)] focus-visible:ring-offset-1 whitespace-nowrap"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busyAction !== null}
+                class="min-h-[28px] px-2.5 py-1 text-xs font-medium rounded-lg bg-[var(--accent,#2563eb)] text-white hover:bg-[var(--accent-hover,#1d4ed8)] disabled:opacity-50 transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)] focus-visible:ring-offset-1 whitespace-nowrap"
+              >
+                {busyAction === "create-section" ? "Adding…" : "Add Section"}
+              </button>
+            </div>
           </form>
         </div>
       {:else}
@@ -1602,7 +1627,7 @@
         bind:this={exportDialogEl}
         role="dialog"
         aria-label="Export Shareable Itinerary"
-        class="absolute bottom-full left-3 right-3 mb-2 z-20 rounded-xl border border-[var(--border-subtle,#e2e8f0)] bg-[var(--surface-elevated,#ffffff)] p-3.5 shadow-xl ring-1 ring-slate-900/5 space-y-3"
+        class="absolute bottom-full left-3 right-3 mb-2 z-20 rounded-xl border border-[var(--border-subtle,#e2e8f0)] bg-[var(--surface-elevated,#ffffff)] p-3.5 shadow-[var(--shadow-popover)] space-y-3"
       >
         <div class="flex items-start justify-between gap-2">
           <div>
@@ -1615,9 +1640,10 @@
           </div>
           <button
             type="button"
+            disabled={exportingFormat !== null}
             onclick={() => closeExportDialog(true)}
             aria-label="Close export options"
-            class="w-7 h-7 -mt-1 -mr-1 inline-flex items-center justify-center rounded-md text-[var(--text-secondary,#475569)] hover:text-[var(--text-primary,#0f172a)] hover:bg-[var(--surface-subtle,#f1f5f9)] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)]"
+            class="w-7 h-7 -mt-1 -mr-1 inline-flex items-center justify-center rounded-md text-[var(--text-secondary,#475569)] hover:text-[var(--text-primary,#0f172a)] hover:bg-[var(--surface-subtle,#f1f5f9)] disabled:opacity-40 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)]"
           >
             <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
@@ -1629,7 +1655,7 @@
           <input
             type="checkbox"
             bind:checked={includeBackupIdeas}
-            class="rounded border-[var(--border-strong,#cbd5e1)] text-[var(--accent,#2563eb)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)]"
+            class="rounded border-[var(--border-strong,#cbd5e1)] accent-[var(--accent,#0f766e)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#0f766e)]"
           />
           <span>Include unscheduled backup ideas</span>
         </label>
@@ -1667,6 +1693,7 @@
     <button
       bind:this={exportTriggerEl}
       type="button"
+      disabled={showExportDialog && exportingFormat !== null}
       aria-expanded={showExportDialog}
       aria-haspopup="dialog"
       onclick={() => {
@@ -1677,7 +1704,7 @@
           exportError = null;
         }
       }}
-      class="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)] focus-visible:ring-offset-1 {showExportDialog
+      class="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg disabled:opacity-50 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent,#2563eb)] focus-visible:ring-offset-1 {showExportDialog
         ? 'bg-[var(--surface-subtle,#f1f5f9)] text-[var(--text-primary,#0f172a)] border border-[var(--border-strong,#cbd5e1)]'
         : 'bg-[var(--accent,#2563eb)] text-white hover:bg-[var(--accent-hover,#1d4ed8)] shadow-xs'}"
     >
