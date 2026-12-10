@@ -65,7 +65,7 @@
       }
       if (targetSectionId) {
         void vault.commitScheduleDrag(targetSectionId).catch(vault.reportError.bind(vault));
-      } else vault.scheduleDrag = null;
+      } else vault.cancelScheduleDrag();
     };
 
     window.addEventListener("pointermove", handlePointerMove);

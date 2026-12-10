@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
   DesktopOperations,
@@ -141,6 +142,30 @@ export function createTauriServices(): FrontendServices {
       return () => {
         disposed = true;
         if (unlisten) unlisten();
+      };
+    },
+    onVaultChanged: (handler) => {
+      let unlisten: (() => void) | null = null;
+      let disposed = false;
+      void listen("vault-changed", () => {
+        if (!disposed) handler();
+      })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlisten = fn;
+          }
+        })
+        .catch(() => {
+          // Ignore listener cleanup races during webview teardown.
+        });
+      return () => {
+        disposed = true;
+        if (unlisten) {
+          unlisten();
+          unlisten = null;
+        }
       };
     },
   };

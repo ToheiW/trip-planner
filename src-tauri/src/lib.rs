@@ -1,6 +1,12 @@
 pub mod commands;
 pub use trip_planner_core::{itinerary, vault};
 
+use std::time::Duration;
+use tauri::{Emitter, Manager};
+
+pub const VAULT_CHANGED_EVENT: &str = "vault-changed";
+const VAULT_POLL_INTERVAL: Duration = Duration::from_millis(750);
+
 pub fn run() {
     let vault_root = boundary_vault_root().unwrap_or_else(|| {
         vault::VaultService::default_vault_root().expect("Failed to resolve ~/TripVault")
@@ -14,6 +20,10 @@ pub fn run() {
 
     builder
         .manage(service)
+        .setup(|app| {
+            spawn_vault_watcher(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_vault_path,
             commands::list_trips,
@@ -63,6 +73,44 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+fn poll_vault_version_changed(
+    service: &vault::VaultService,
+    last_version: &mut Option<i64>,
+) -> bool {
+    let Ok(current) = service.data_version() else {
+        return false;
+    };
+    match *last_version {
+        Some(prev) if current != prev => {
+            *last_version = Some(current);
+            true
+        }
+        None => {
+            *last_version = Some(current);
+            false
+        }
+        Some(_) => false,
+    }
+}
+
+fn spawn_vault_watcher(app_handle: tauri::AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("vault-change-watcher".into())
+        .spawn(move || {
+            let mut last_version = app_handle
+                .state::<vault::VaultService>()
+                .data_version()
+                .ok();
+            loop {
+                std::thread::sleep(VAULT_POLL_INTERVAL);
+                let service = app_handle.state::<vault::VaultService>();
+                if poll_vault_version_changed(service.inner(), &mut last_version) {
+                    let _ = app_handle.emit(VAULT_CHANGED_EVENT, ());
+                }
+            }
+        });
+}
+
 fn boundary_vault_root() -> Option<std::path::PathBuf> {
     #[cfg(feature = "boundary-tests")]
     {
@@ -71,4 +119,50 @@ fn boundary_vault_root() -> Option<std::path::PathBuf> {
 
     #[cfg(not(feature = "boundary-tests"))]
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_vault_version_changed_emits_only_on_external_commits() {
+        let vault_root = std::env::temp_dir().join(format!(
+            "trip-planner-watcher-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let desktop_vault = vault::VaultService::open(vault_root.clone()).unwrap();
+        let external_vault = vault::VaultService::open(vault_root.clone()).unwrap();
+
+        let mut last_version = None;
+        // First poll seeds the baseline without emitting a spurious change
+        assert!(!poll_vault_version_changed(&desktop_vault, &mut last_version));
+        assert!(last_version.is_some());
+
+        // Same-connection write must not report a change
+        let trip = desktop_vault
+            .create_trip(vault::CreateTripInput {
+                title: "Palawan".into(),
+                start_date: None,
+                day_count: Some(2),
+            })
+            .unwrap();
+        assert!(!poll_vault_version_changed(&desktop_vault, &mut last_version));
+
+        // External write reports a change exactly once until another external write commits
+        external_vault
+            .create_card(vault::CreateCardInput {
+                trip_id: trip.id,
+                title: Some("El Nido".into()),
+                notes: None,
+                source_url: None,
+                pos_x: 80.0,
+                pos_y: 80.0,
+            })
+            .unwrap();
+        assert!(poll_vault_version_changed(&desktop_vault, &mut last_version));
+        assert!(!poll_vault_version_changed(&desktop_vault, &mut last_version));
+
+        let _ = std::fs::remove_dir_all(&vault_root);
+    }
 }

@@ -70,6 +70,7 @@ export function createStubServices(scenario: StubScenario = {}): FrontendService
       pickImageFiles: async () => [],
       resolveImageSrc: (path: string) => path,
       onNativeFileDrop: () => () => {},
+      onVaultChanged: () => () => {},
       ...scenario.desktop,
     }),
     itinerary: methodProxy("Itinerary", {
