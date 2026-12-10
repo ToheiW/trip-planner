@@ -1,6 +1,6 @@
 # Trip Planner MCP Server
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
