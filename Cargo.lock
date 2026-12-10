@@ -4361,6 +4361,19 @@ dependencies = [
 name = "trip-planner"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-wdio-webdriver",
+ "trip-planner-core",
+ "uuid",
+]
+
+[[package]]
+name = "trip-planner-core"
+version = "0.1.0"
+dependencies = [
  "base64 0.21.7",
  "chrono",
  "dirs 5.0.1",
@@ -4368,12 +4381,20 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-wdio-webdriver",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "trip-planner-mcp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "trip-planner-core",
 ]
 
 [[package]]

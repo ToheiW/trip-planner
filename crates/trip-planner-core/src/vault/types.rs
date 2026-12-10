@@ -72,7 +72,7 @@ pub struct TripSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FullTripSnapshot {
+pub struct FullTripSnapshot {
     pub trip: Trip,
     pub cards: Vec<Card>,
     pub groups: Vec<Group>,

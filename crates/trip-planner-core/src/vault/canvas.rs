@@ -564,7 +564,7 @@ impl VaultService {
     }
 }
 
-pub(crate) fn card_display_title(card: &Card) -> &str {
+pub fn card_display_title(card: &Card) -> &str {
     card.title
         .as_deref()
         .map(str::trim)

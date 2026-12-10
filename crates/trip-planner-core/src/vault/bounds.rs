@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::types::VaultError;
 
-const RAW_CANVAS_BOUNDS: &str = include_str!("../../../canvas-bounds.json");
+const RAW_CANVAS_BOUNDS: &str = include_str!("../../../../canvas-bounds.json");
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]

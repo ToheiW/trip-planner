@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "crates/trip-planner-core",
+    "crates/trip-planner-mcp",
+    "src-tauri",
+]
+resolver = "2"

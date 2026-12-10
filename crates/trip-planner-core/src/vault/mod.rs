@@ -15,9 +15,8 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 
-pub(crate) use canvas::card_display_title;
+pub use canvas::card_display_title;
 pub use types::*;
-pub(crate) use types::FullTripSnapshot;
 
 pub struct VaultService {
     pub(super) vault_root: PathBuf,

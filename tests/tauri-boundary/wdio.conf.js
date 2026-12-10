@@ -19,7 +19,7 @@ export const config = {
     [
       "tauri",
       {
-        appBinaryPath: resolve("src-tauri/target/release/trip-planner"),
+        appBinaryPath: resolve("target/release/trip-planner"),
         driverProvider: "embedded",
         embeddedPort: 4445,
       },

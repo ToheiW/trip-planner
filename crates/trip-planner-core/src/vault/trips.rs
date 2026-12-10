@@ -94,7 +94,7 @@ impl VaultService {
         self.load_full_trip_snapshot(trip_id).map(Into::into)
     }
 
-    pub(crate) fn load_full_trip_snapshot(
+    pub fn load_full_trip_snapshot(
         &self,
         trip_id: &str,
     ) -> Result<FullTripSnapshot, VaultError> {

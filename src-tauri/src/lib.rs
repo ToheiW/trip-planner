@@ -1,6 +1,5 @@
 pub mod commands;
-pub mod itinerary;
-pub mod vault;
+pub use trip_planner_core::{itinerary, vault};
 
 pub fn run() {
     let vault_root = boundary_vault_root().unwrap_or_else(|| {
