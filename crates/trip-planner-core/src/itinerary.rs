@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{Duration, NaiveDate};
@@ -30,6 +31,61 @@ impl VaultService {
         ))
     }
 
+    /// Generates a self-contained HTML Itinerary for the given Trip and writes it
+    /// directly to disk (to `output_path` if provided, or `~/Downloads/<trip-slug>-itinerary.html`).
+    /// Returns the written path and byte count.
+    pub fn export_itinerary_html_to_file(
+        &self,
+        trip_id: &str,
+        output_path: Option<&str>,
+        include_backup_ideas: bool,
+    ) -> Result<(PathBuf, usize), VaultError> {
+        // Validate explicit output_path before loading or writing
+        let explicit_path = match output_path {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(VaultError::Validation(
+                        "output_path cannot be empty".into(),
+                    ));
+                }
+                let expanded = expand_tilde_path(trimmed)?;
+                if expanded.is_dir() {
+                    return Err(VaultError::Validation(format!(
+                        "output_path must be a file path, not a directory: {}",
+                        expanded.display()
+                    )));
+                }
+                Some(expanded)
+            }
+            None => None,
+        };
+
+        let snapshot = self.load_full_trip_snapshot(trip_id)?;
+        let target_path = match explicit_path {
+            Some(path) => path,
+            None => default_itinerary_export_path(&snapshot.trip.title)?,
+        };
+
+        if target_path.is_dir() {
+            return Err(VaultError::Validation(format!(
+                "output_path must be a file path, not a directory: {}",
+                target_path.display()
+            )));
+        }
+
+        if let Some(parent) = target_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+
+        let html = render_itinerary_html(self.vault_root(), &snapshot, include_backup_ideas);
+        let bytes = html.as_bytes();
+        fs::write(&target_path, bytes)?;
+        Ok((target_path, bytes.len()))
+    }
+
     #[cfg(test)]
     fn export_itinerary_html_after_canvas_read<F>(
         &self,
@@ -47,6 +103,47 @@ impl VaultService {
             include_backup_ideas,
         ))
     }
+}
+
+pub fn itinerary_filename_slug(trip_title: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in trip_title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "trip".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn default_itinerary_export_path(trip_title: &str) -> Result<PathBuf, VaultError> {
+    let downloads_dir = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+        .ok_or_else(|| VaultError::Internal("Could not resolve Downloads directory".into()))?;
+    let slug = itinerary_filename_slug(trip_title);
+    Ok(downloads_dir.join(format!("{slug}-itinerary.html")))
+}
+
+fn expand_tilde_path(raw: &str) -> Result<PathBuf, VaultError> {
+    if raw == "~" {
+        return dirs::home_dir()
+            .ok_or_else(|| VaultError::Internal("Could not resolve home directory".into()));
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        let home = dirs::home_dir()
+            .ok_or_else(|| VaultError::Internal("Could not resolve home directory".into()))?;
+        return Ok(home.join(rest));
+    }
+    Ok(PathBuf::from(raw))
 }
 
 fn render_itinerary_html(
