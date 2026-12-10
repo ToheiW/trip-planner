@@ -1,7 +1,8 @@
 use std::path::Path;
 use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, ErrorCode, Transaction, TransactionBehavior};
 
 use super::assets::PostCommitEffects;
 use super::types::VaultError;
@@ -12,24 +13,49 @@ const MIGRATION_0002: &str = include_str!("../../migrations/0002_schedule_entrie
 const MIGRATION_0003: &str = include_str!("../../migrations/0002_cards_and_camera.sql");
 const MIGRATION_0004: &str = include_str!("../../migrations/0004_groups.sql");
 
+const BUSY_TIMEOUT_MS: u64 = 5000;
+
 pub(super) fn open_connection(db_path: &Path) -> Result<Connection, VaultError> {
     let mut conn = Connection::open(db_path)?;
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA journal_mode = WAL;
-         PRAGMA busy_timeout = 5000;",
-    )?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")?;
+    enable_wal_mode(&conn)?;
     run_migrations(&mut conn)?;
     Ok(conn)
 }
 
+/// Switches the connection to WAL mode, retrying briefly if another process is
+/// simultaneously transitioning a brand-new database into WAL mode (SQLite can
+/// return `SQLITE_BUSY` immediately during concurrent journal-mode transitions).
+fn enable_wal_mode(conn: &Connection) -> Result<(), VaultError> {
+    let deadline = Instant::now() + Duration::from_millis(BUSY_TIMEOUT_MS);
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(_) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if matches!(err.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(err) => return Err(VaultError::Db(err)),
+        }
+    }
+}
+
 fn run_migrations(conn: &mut Connection) -> Result<(), VaultError> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS _migrations (
-            version INTEGER PRIMARY KEY,
-            applied_at TEXT NOT NULL
-        );",
-    )?;
+    {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS _migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )?;
+        tx.commit()?;
+    }
 
     let migrations: &[(i64, &str)] = &[
         (1, MIGRATION_0001),
@@ -38,13 +64,13 @@ fn run_migrations(conn: &mut Connection) -> Result<(), VaultError> {
         (4, MIGRATION_0004),
     ];
     for (version, sql) in migrations {
-        let already_applied: bool = conn.query_row(
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let already_applied: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM _migrations WHERE version = ?1)",
             params![version],
             |row| row.get(0),
         )?;
         if !already_applied {
-            let tx = conn.transaction()?;
             tx.execute_batch(sql)?;
             tx.execute(
                 "INSERT INTO _migrations (version, applied_at) VALUES (?1, datetime('now'))",
@@ -95,7 +121,7 @@ impl VaultService {
     {
         let (result, effects) = {
             let mut conn = self.lock_conn()?;
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut effects = PostCommitEffects::new();
             let result = f(&tx, &mut effects)?;
             tx.commit()?;

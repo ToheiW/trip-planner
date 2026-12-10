@@ -153,7 +153,10 @@ export class CanvasController implements CanvasInteraction {
         this.reconcileStaleSelection();
       });
       $effect(() => {
-        const isEditing = this.editingCardId !== null || this.editingGroupId !== null;
+        const isEditing =
+          this.editingCardId !== null ||
+          this.editingGroupId !== null ||
+          this.schedulePopoverCardId !== null;
         untrack(() => this.vault.setInlineEditing("canvas", isEditing));
       });
     });
@@ -234,7 +237,9 @@ export class CanvasController implements CanvasInteraction {
   private syncInlineEditingState(): void {
     this.vault.setInlineEditing(
       "canvas",
-      this.editingCardId !== null || this.editingGroupId !== null
+      this.editingCardId !== null ||
+        this.editingGroupId !== null ||
+        this.schedulePopoverCardId !== null
     );
   }
 

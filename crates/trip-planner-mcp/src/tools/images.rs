@@ -1,5 +1,7 @@
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -7,23 +9,30 @@ use image::ImageFormat;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use trip_planner_core::vault::{
-    read_validated_image_file, validate_image_fit, PreloadedImage, VaultService,
+    decode_image_with_limits, expand_tilde_path, read_validated_image_file, validate_image_fit,
+    PreloadedImage, MAX_IMAGE_FILE_BYTES,
 };
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
 use crate::protocol::{parse_tool_args, ToolCallResult, ToolDefinition, ToolError};
 
 use super::canvas::CanvasCardView;
-use super::ToolRegistry;
+use super::{ToolContext, ToolRegistry};
 
 pub const DEFAULT_REMOTE_IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
-pub const MAX_REMOTE_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+pub const MAX_REMOTE_IMAGE_BYTES: usize = MAX_IMAGE_FILE_BYTES;
 const MAX_REMOTE_IMAGE_REDIRECTS: u32 = 5;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RemoteImagePolicy {
     pub timeout: Duration,
     pub max_bytes: usize,
+    #[cfg(any(test, debug_assertions))]
+    pub allow_loopback_for_tests: bool,
 }
 
 impl Default for RemoteImagePolicy {
@@ -31,8 +40,171 @@ impl Default for RemoteImagePolicy {
         Self {
             timeout: DEFAULT_REMOTE_IMAGE_TIMEOUT,
             max_bytes: MAX_REMOTE_IMAGE_BYTES,
+            #[cfg(any(test, debug_assertions))]
+            allow_loopback_for_tests: false,
         }
     }
+}
+
+impl RemoteImagePolicy {
+    #[cfg(any(test, debug_assertions))]
+    pub fn with_loopback_for_tests() -> Self {
+        Self {
+            allow_loopback_for_tests: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn allows_loopback(&self) -> bool {
+        #[cfg(any(test, debug_assertions))]
+        {
+            self.allow_loopback_for_tests
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        {
+            false
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SafeIpResolver {
+    inner: DefaultResolver,
+    allow_loopback: bool,
+    blocked_reason: Arc<Mutex<Option<String>>>,
+}
+
+impl Resolver for SafeIpResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let resolved = self.inner.resolve(uri, config, timeout)?;
+        for addr in &resolved {
+            if !is_allowed_remote_ip(addr.ip(), self.allow_loopback) {
+                let msg = format!(
+                    "Blocked remote image request to non-public IP address {}",
+                    addr.ip()
+                );
+                if let Ok(mut guard) = self.blocked_reason.lock() {
+                    *guard = Some(msg.clone());
+                }
+                return Err(ureq::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    msg,
+                )));
+            }
+        }
+        Ok(resolved)
+    }
+}
+
+pub fn is_globally_routable_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_globally_routable_ipv4(v4),
+        IpAddr::V6(v6) => is_globally_routable_ipv6(v6),
+    }
+}
+
+fn is_allowed_remote_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    if is_globally_routable_ip(ip) {
+        return true;
+    }
+    if allow_loopback {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => v6.is_loopback(),
+        };
+    }
+    false
+}
+
+fn is_globally_routable_ipv4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    if v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+    {
+        return false;
+    }
+    // 0.0.0.0/8 ("this network")
+    if octets[0] == 0 {
+        return false;
+    }
+    // 100.64.0.0/10 (Shared Address Space / CGNAT)
+    if octets[0] == 100 && (octets[1] & 0b1100_0000) == 64 {
+        return false;
+    }
+    // 192.0.0.0/24 (IETF Protocol Assignments)
+    if octets[0] == 192 && octets[1] == 0 && octets[2] == 0 {
+        return false;
+    }
+    // 198.18.0.0/15 (Benchmarking)
+    if octets[0] == 198 && (octets[1] & 0xfe) == 18 {
+        return false;
+    }
+    // 240.0.0.0/4 (Reserved for future use)
+    if octets[0] >= 240 {
+        return false;
+    }
+    true
+}
+
+fn is_globally_routable_ipv6(v6: Ipv6Addr) -> bool {
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d)
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_globally_routable_ipv4(v4);
+    }
+
+    let segs = v6.segments();
+    // Unspecified (::), loopback (::1), and deprecated IPv4-compatible (::a.b.c.d)
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] {
+        return false;
+    }
+    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+        return false;
+    }
+    // Unique Local Address (fc00::/7)
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    // Link-local unicast (fe80::/10) and deprecated site-local (fec0::/10)
+    if (segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xffc0) == 0xfec0 {
+        return false;
+    }
+    // Documentation (2001:db8::/32)
+    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
+        return false;
+    }
+    // Discard-only (100::/64)
+    if segs[0..4] == [0x0100, 0, 0, 0] {
+        return false;
+    }
+    // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+    if segs[0] == 0x0064 && segs[1] == 0xff9b {
+        return false;
+    }
+    // 6to4 (2002::/16) — inspect embedded IPv4
+    if segs[0] == 0x2002 {
+        let embedded = Ipv4Addr::new(
+            (segs[1] >> 8) as u8,
+            (segs[1] & 0xff) as u8,
+            (segs[2] >> 8) as u8,
+            (segs[2] & 0xff) as u8,
+        );
+        return is_globally_routable_ipv4(embedded);
+    }
+    // Teredo (2001::/32)
+    if segs[0] == 0x2001 && segs[1] == 0x0000 {
+        return false;
+    }
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,18 +280,18 @@ pub fn register(registry: &mut ToolRegistry) {
 }
 
 fn handle_get_card_image(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: GetCardImageArgs = parse_tool_args(arguments)?;
-    let asset = vault.read_card_image(&args.card_id)?;
+    let asset = ctx.vault.read_card_image(&args.card_id)?;
     let mime_type = detect_image_mime_type(&asset.bytes, &asset.relative_path);
     let encoded = BASE64.encode(&asset.bytes);
     Ok(ToolCallResult::image(encoded, mime_type))
 }
 
 fn handle_attach_card_image(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: AttachCardImageArgs = parse_tool_args(arguments)?;
@@ -132,11 +304,13 @@ fn handle_attach_card_image(
     let source = parse_required_image_source(args.image_path, args.image_url)?;
 
     // Confirm the Card exists before performing local/remote image I/O.
-    vault.get_card(&args.card_id)?;
+    ctx.vault.get_card(&args.card_id)?;
 
-    let preloaded = load_image_source(source)?;
-    let updated = vault.attach_card_image_bytes(&args.card_id, preloaded, validated_fit)?;
-    let view = CanvasCardView::from_card(vault.vault_root(), &updated);
+    let preloaded = load_image_source(source, &ctx.remote_image_policy)?;
+    let updated = ctx
+        .vault
+        .attach_card_image_bytes(&args.card_id, preloaded, validated_fit)?;
+    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated);
     ToolCallResult::json(&json!({ "card": view }))
 }
 
@@ -161,24 +335,57 @@ fn parse_required_image_source(
     }
 }
 
-pub(super) fn resolve_optional_image_source(
-    image_path: Option<String>,
-    image_url: Option<String>,
-) -> Result<Option<PreloadedImage>, ToolError> {
+pub(super) fn validate_optional_image_source_spec(
+    image_path: Option<&str>,
+    image_url: Option<&str>,
+    policy: &RemoteImagePolicy,
+) -> Result<(), ToolError> {
     match (image_path, image_url) {
-        (None, None) => Ok(None),
-        (Some(path), None) => Ok(Some(load_local_image(&path)?)),
-        (None, Some(url)) => Ok(Some(fetch_remote_image(&url)?)),
+        (None, None) => Ok(()),
+        (Some(path), None) => {
+            if path.trim().is_empty() {
+                return Err(ToolError::InvalidParams(
+                    "image_path cannot be empty".into(),
+                ));
+            }
+            Ok(())
+        }
+        (None, Some(url)) => {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                return Err(ToolError::InvalidParams("image_url cannot be empty".into()));
+            }
+            parse_http_image_url(trimmed, "image_url", policy.allows_loopback())?;
+            Ok(())
+        }
         (Some(_), Some(_)) => Err(ToolError::InvalidParams(
             "Provide at most one of image_path or image_url, not both".into(),
         )),
     }
 }
 
-fn load_image_source(source: ImageSource) -> Result<PreloadedImage, ToolError> {
+pub(super) fn resolve_optional_image_source_with_policy(
+    image_path: Option<String>,
+    image_url: Option<String>,
+    policy: &RemoteImagePolicy,
+) -> Result<Option<PreloadedImage>, ToolError> {
+    match (image_path, image_url) {
+        (None, None) => Ok(None),
+        (Some(path), None) => Ok(Some(load_local_image(&path)?)),
+        (None, Some(url)) => Ok(Some(fetch_remote_image_with_policy(&url, policy)?)),
+        (Some(_), Some(_)) => Err(ToolError::InvalidParams(
+            "Provide at most one of image_path or image_url, not both".into(),
+        )),
+    }
+}
+
+fn load_image_source(
+    source: ImageSource,
+    policy: &RemoteImagePolicy,
+) -> Result<PreloadedImage, ToolError> {
     match source {
         ImageSource::LocalPath(path) => load_local_image(&path),
-        ImageSource::RemoteUrl(url) => fetch_remote_image(&url),
+        ImageSource::RemoteUrl(url) => fetch_remote_image_with_policy(&url, policy),
     }
 }
 
@@ -189,7 +396,7 @@ pub(super) fn load_local_image(raw_path: &str) -> Result<PreloadedImage, ToolErr
             "image_path cannot be empty".into(),
         ));
     }
-    let path = expand_tilde_path(trimmed);
+    let path = expand_tilde_path(trimmed)?;
     let (bytes, extension) = read_validated_image_file(&path)?;
     Ok(PreloadedImage { bytes, extension })
 }
@@ -207,7 +414,8 @@ pub fn fetch_remote_image_with_policy(
         return Err(ToolError::InvalidParams("image_url cannot be empty".into()));
     }
 
-    let mut current_url = parse_http_image_url(trimmed, "image_url")?;
+    let allow_loopback = policy.allows_loopback();
+    let mut current_url = parse_http_image_url(trimmed, "image_url", allow_loopback)?;
     let deadline = Instant::now() + policy.timeout;
 
     let response = {
@@ -220,27 +428,35 @@ pub fn fetch_remote_image_with_policy(
                 ));
             }
 
-            let is_loopback = match current_url.host() {
-                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-                None => false,
+            let blocked_reason = Arc::new(Mutex::new(None));
+            let resolver = SafeIpResolver {
+                inner: DefaultResolver::default(),
+                allow_loopback,
+                blocked_reason: Arc::clone(&blocked_reason),
             };
 
-            let mut config_builder = ureq::Agent::config_builder()
+            let config = ureq::Agent::config_builder()
                 .timeout_global(Some(remaining))
                 .max_redirects(0)
-                .http_status_as_error(false);
-            if is_loopback {
-                config_builder = config_builder.proxy(None);
-            }
-            let agent: ureq::Agent = config_builder.build().into();
+                .http_status_as_error(false)
+                .proxy(None)
+                .build();
+            let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), resolver);
 
-            let resp = agent.get(current_url.as_str()).call().map_err(|err| match err {
-                ureq::Error::Timeout(kind) => {
-                    ToolError::Execution(format!("Remote image download timed out ({kind:?})"))
+            let resp = agent.get(current_url.as_str()).call().map_err(|err| {
+                if let Ok(guard) = blocked_reason.lock() {
+                    if let Some(reason) = guard.as_ref() {
+                        return ToolError::InvalidParams(reason.clone());
+                    }
                 }
-                other => ToolError::Execution(format!("Failed to download remote image: {other}")),
+                match err {
+                    ureq::Error::Timeout(kind) => {
+                        ToolError::Execution(format!("Remote image download timed out ({kind:?})"))
+                    }
+                    other => {
+                        ToolError::Execution(format!("Failed to download remote image: {other}"))
+                    }
+                }
             })?;
 
             let status = resp.status().as_u16();
@@ -266,7 +482,7 @@ pub fn fetch_remote_image_with_policy(
                         "Invalid redirect URL '{location}': {err}"
                     ))
                 })?;
-                validate_http_url(&next_url, "Remote image redirect target")?;
+                validate_http_url(&next_url, "Remote image redirect target", allow_loopback)?;
                 current_url = next_url;
                 redirects += 1;
                 continue;
@@ -331,7 +547,7 @@ pub fn fetch_remote_image_with_policy(
         ))
     })?;
 
-    image::load_from_memory_with_format(&bytes, format).map_err(|err| {
+    decode_image_with_limits(&bytes, Some(format)).map_err(|err| {
         ToolError::InvalidParams(format!(
             "Remote URL payload is not a valid {extension} image: {err}"
         ))
@@ -343,14 +559,18 @@ pub fn fetch_remote_image_with_policy(
     })
 }
 
-fn parse_http_image_url(raw: &str, label: &str) -> Result<Url, ToolError> {
+fn parse_http_image_url(
+    raw: &str,
+    label: &str,
+    allow_loopback: bool,
+) -> Result<Url, ToolError> {
     let parsed = Url::parse(raw)
         .map_err(|err| ToolError::InvalidParams(format!("Invalid {label} '{raw}': {err}")))?;
-    validate_http_url(&parsed, label)?;
+    validate_http_url(&parsed, label, allow_loopback)?;
     Ok(parsed)
 }
 
-fn validate_http_url(parsed: &Url, label: &str) -> Result<(), ToolError> {
+fn validate_http_url(parsed: &Url, label: &str, allow_loopback: bool) -> Result<(), ToolError> {
     match parsed.scheme() {
         "http" | "https" => {}
         other => {
@@ -359,10 +579,34 @@ fn validate_http_url(parsed: &Url, label: &str) -> Result<(), ToolError> {
             )));
         }
     }
-    if parsed.host_str().is_none() {
-        return Err(ToolError::InvalidParams(format!(
-            "{label} must include a valid host"
-        )));
+    match parsed.host() {
+        None => {
+            return Err(ToolError::InvalidParams(format!(
+                "{label} must include a valid host"
+            )));
+        }
+        Some(url::Host::Ipv4(ip)) => {
+            if !is_allowed_remote_ip(IpAddr::V4(ip), allow_loopback) {
+                return Err(ToolError::InvalidParams(format!(
+                    "{label} host {ip} is a private, loopback, link-local, or non-public IP address"
+                )));
+            }
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if !is_allowed_remote_ip(IpAddr::V6(ip), allow_loopback) {
+                return Err(ToolError::InvalidParams(format!(
+                    "{label} host {ip} is a private, loopback, link-local, or non-public IP address"
+                )));
+            }
+        }
+        Some(url::Host::Domain(domain)) => {
+            let lowered = domain.trim_end_matches('.').to_ascii_lowercase();
+            if !allow_loopback && (lowered == "localhost" || lowered.ends_with(".localhost")) {
+                return Err(ToolError::InvalidParams(format!(
+                    "{label} host '{domain}' is a loopback hostname and is not allowed"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -377,19 +621,6 @@ fn canonical_extension_for_format(format: ImageFormat) -> Option<&'static str> {
         ImageFormat::Tiff => Some("tiff"),
         _ => None,
     }
-}
-
-fn expand_tilde_path(raw: &str) -> PathBuf {
-    if raw == "~" {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home);
-        }
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(raw)
 }
 
 fn detect_image_mime_type(bytes: &[u8], relative_path: &str) -> &'static str {
@@ -412,5 +643,101 @@ fn detect_image_mime_type(bytes: &[u8], relative_path: &str) -> &'static str {
         Some("avif") => "image/avif",
         Some("svg") => "image/svg+xml",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn ip_classifier_blocks_private_loopback_link_local_cgnat_and_mapped_ipv6() {
+        let blocked = [
+            "127.0.0.1",
+            "127.255.255.254",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "0.0.0.0",
+            "0.1.2.3",
+            "224.0.0.1",
+            "255.255.255.255",
+            "192.0.2.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:100.64.0.1",
+            "::127.0.0.1",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "2001:db8::1",
+            "64:ff9b::127.0.0.1",
+            "2002:0a00:0001::1",
+            "2002:7f00:0001::1",
+        ];
+        for raw in blocked {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(
+                !is_globally_routable_ip(ip),
+                "expected {raw} to be blocked as non-public IP"
+            );
+        }
+
+        let allowed = [
+            "93.184.216.34",
+            "1.1.1.1",
+            "8.8.8.8",
+            "2606:2800:220:1:248:1893:25c8:1946",
+            "2001:4860:4860::8888",
+            "::ffff:93.184.216.34",
+        ];
+        for raw in allowed {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(
+                is_globally_routable_ip(ip),
+                "expected {raw} to be allowed as globally routable IP"
+            );
+        }
+    }
+
+    #[test]
+    fn safe_ip_resolver_blocks_loopback_and_private_ips_directly() {
+        let resolver = SafeIpResolver {
+            inner: DefaultResolver::default(),
+            allow_loopback: false,
+            blocked_reason: Arc::new(Mutex::new(None)),
+        };
+        let config = Config::default();
+        let timeout = NextTimeout {
+            after: ureq::unversioned::transport::time::Duration::NotHappening,
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+
+        for raw_uri in [
+            "http://127.0.0.1:8080/pic.png",
+            "http://[::1]:8080/pic.png",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/secret.png",
+            "http://[::ffff:127.0.0.1]:8080/pic.png",
+        ] {
+            let uri: Uri = raw_uri.parse().unwrap();
+            let err = resolver.resolve(&uri, &config, timeout);
+            assert!(
+                err.is_err(),
+                "SafeIpResolver must block {raw_uri}"
+            );
+        }
     }
 }

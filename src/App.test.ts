@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import type { Card, ScheduleDay, Trip } from "./lib/domain/types";
 import type { ScenarioSeed } from "./test/scenarioData";
@@ -25,8 +25,12 @@ function makeCard(overrides: Partial<Card> = {}): Card {
   };
 }
 
-function appScenario(seed: ScenarioSeed = {}, vault: Parameters<typeof createWorkflowScenario>[1] = {}) {
-  const scenario = createWorkflowScenario(seed, vault);
+function appScenario(
+  seed: ScenarioSeed = {},
+  vault: Parameters<typeof createWorkflowScenario>[1] = {},
+  desktop: Parameters<typeof createWorkflowScenario>[2] = {},
+) {
+  const scenario = createWorkflowScenario(seed, vault, desktop);
   return Object.assign(scenario.services, { test: scenario });
 }
 
@@ -114,7 +118,7 @@ describe("Trip Planner App Shell", () => {
     ] });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: "Dated Trip" });
-    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
     expect(await screen.findByRole("tab", { name: /Day 1 · Fri Jun 12/i })).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: /Flexible Trip/i }));
     expect(await screen.findByRole("tab", { name: /^Day 1$/i })).toBeInTheDocument();
@@ -134,7 +138,7 @@ describe("Trip Planner App Shell", () => {
     });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: trip.title });
-    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
     await fireEvent.click(screen.getByRole("button", { name: /\+ Add Section/i }));
     await fireEvent.click(screen.getByRole("button", { name: /^Afternoon$/i }));
     expect(await screen.findByRole("region", { name: "Afternoon" })).toBeInTheDocument();
@@ -155,7 +159,7 @@ describe("Trip Planner App Shell", () => {
     });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: trip.title });
-    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
     await fireEvent.click(screen.getByRole("button", { name: /Add entry to All-Day/i }));
     await fireEvent.input(screen.getByLabelText(/Entry title/i), { target: { value: "Flight arrives 10:30am" } });
     await fireEvent.input(screen.getByLabelText(/Entry notes/i), { target: { value: "Terminal 3" } });
@@ -265,7 +269,7 @@ describe("Trip Planner App Shell", () => {
     });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: trip.title });
-    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
     const day1 = await screen.findByRole("tab", { name: /Day 1/i });
     const day3 = screen.getByRole("tab", { name: /Day 3/i });
     await fireEvent.dragStart(day3);
@@ -303,7 +307,7 @@ describe("Trip Planner App Shell", () => {
     const adapter = appScenario({ initialTrips: [makeTrip()] });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: "Siquijor Island" });
-    await fireEvent.click(screen.getByRole("button", { name: /Schedule/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
     const drawer = await screen.findByRole("complementary", { name: "Schedule" });
     await fireEvent.click(within(drawer).getByRole("button", { name: /Export Shareable Itinerary/i }));
     let dialog = await screen.findByRole("dialog", { name: /Export Shareable Itinerary/i });
@@ -314,5 +318,72 @@ describe("Trip Planner App Shell", () => {
     await fireEvent.click(within(dialog).getByLabelText(/Include unscheduled backup ideas/i));
     await fireEvent.click(within(dialog).getByRole("button", { name: /Print-Ready PDF/i }));
     expect(adapter.test.log.printedPdfCalls[0]).toMatchObject({ tripId: "t1", includeBackupIdeas: true });
+  });
+
+  it("keeps external Vault reloads deferred across SchedulePanel edit-state transitions until all edits finish", async () => {
+    const trip = makeTrip();
+    const days = scheduleFixture(trip);
+    const listeners: Array<() => void> = [];
+    let currentCards = [makeCard({ id: "c1", tripId: trip.id, title: "Initial Card" })];
+
+    const adapter = appScenario(
+      { initialTrips: [trip], initialCards: currentCards, scheduleDays: { [trip.id]: days } },
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => ({
+          cards: structuredClone(currentCards),
+          groups: [],
+          scheduleDays: structuredClone(days),
+        }),
+      },
+      {
+        onVaultChanged: (handler) => {
+          listeners.push(handler);
+          return () => {
+            const idx = listeners.indexOf(handler);
+            if (idx >= 0) listeners.splice(idx, 1);
+          };
+        },
+      },
+    );
+
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: trip.title });
+    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
+    const drawer = await screen.findByRole("complementary", { name: "Schedule" });
+
+    vi.mocked(adapter.vault.listTrips).mockClear();
+
+    // Enter first edit state: open "+ Add Section"
+    await fireEvent.click(within(drawer).getByRole("button", { name: /\+ Add Section/i }));
+    expect(within(drawer).getByPlaceholderText(/Section name/i)).toBeInTheDocument();
+
+    // External Vault change arrives while editing -> must be deferred
+    currentCards = [
+      ...currentCards,
+      makeCard({ id: "c2", tripId: trip.id, title: "External During Edit" }),
+    ];
+    for (const emit of listeners) emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+
+    // Transition to a second concurrent edit state ("Add entry to All-Day") while "+ Add Section" is still open.
+    // Previously, Svelte 5's $effect cleanup synchronously cleared inline editing before re-running,
+    // flushing the deferred external reload mid-edit!
+    await fireEvent.click(within(drawer).getByRole("button", { name: /Add entry to All-Day/i }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+
+    // Close both inline forms -> deferred external reload now flushes
+    const cancelButtons = within(drawer).getAllByRole("button", { name: /^Cancel$/i });
+    for (const btn of cancelButtons) {
+      await fireEvent.click(btn);
+    }
+
+    await waitFor(() => {
+      expect(adapter.vault.listTrips).toHaveBeenCalled();
+    });
   });
 });

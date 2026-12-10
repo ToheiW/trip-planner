@@ -2,15 +2,17 @@ use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trip_planner_core::vault::{
-    card_display_title, BatchScheduleEntryInput, BatchScheduleEntryKind, CreatedSectionSummary,
-    MoveScheduleEntrySemanticInput, PatchScheduleEntryInput, ResolvedScheduleEntry,
-    ScheduleDayTarget, ScheduleSectionTarget, Section, SemanticMoveScheduleEntryTarget,
-    VaultService,
+    schedule_entry_display_title, BatchScheduleEntryInput, BatchScheduleEntryKind,
+    CreatedSectionSummary, MoveScheduleEntrySemanticInput, PatchScheduleEntryInput,
+    ResolvedScheduleEntry, ScheduleDayTarget, ScheduleSectionTarget, Section,
+    SemanticMoveScheduleEntryTarget,
 };
 
-use crate::protocol::{parse_tool_args, ToolCallResult, ToolDefinition, ToolError};
+use crate::protocol::{
+    deserialize_optional_nullable, parse_tool_args, ToolCallResult, ToolDefinition, ToolError,
+};
 
-use super::ToolRegistry;
+use super::{ToolContext, ToolRegistry};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,13 +39,6 @@ struct AddScheduleEntryItemArgs {
     title: Option<String>,
     #[serde(default)]
     notes: Option<String>,
-}
-
-fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,7 +154,7 @@ impl SemanticSectionResult {
             .entries
             .into_iter()
             .map(|entry| {
-                let title = resolve_entry_display_title(&entry);
+                let title = schedule_entry_display_title(&entry).to_string();
                 SemanticSectionBriefEntry {
                     id: entry.id,
                     card_id: entry.card_id,
@@ -212,7 +207,7 @@ struct SemanticCreatedSection {
 
 impl From<ResolvedScheduleEntry> for SemanticScheduleEntryResult {
     fn from(resolved: ResolvedScheduleEntry) -> Self {
-        let title = resolve_entry_display_title(&resolved.entry);
+        let title = schedule_entry_display_title(&resolved.entry).to_string();
         Self {
             id: resolved.entry.id,
             section_id: resolved.entry.section_id,
@@ -235,19 +230,6 @@ impl From<CreatedSectionSummary> for SemanticCreatedSection {
             day_number: created.day_number,
             name: created.name,
         }
-    }
-}
-
-fn resolve_entry_display_title(entry: &trip_planner_core::vault::ScheduleEntry) -> String {
-    match entry.linked_card.as_ref() {
-        Some(card) => card_display_title(card).to_string(),
-        None => entry
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Untitled")
-            .to_string(),
     }
 }
 
@@ -558,7 +540,7 @@ pub fn register(registry: &mut ToolRegistry) {
 }
 
 fn handle_add_schedule_entries(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: AddScheduleEntriesArgs = parse_tool_args(arguments)?;
@@ -637,7 +619,7 @@ fn handle_add_schedule_entries(
         });
     }
 
-    let result = vault.add_schedule_entries_batch(batch_items)?;
+    let result = ctx.vault.add_schedule_entries_batch(batch_items)?;
     let entries: Vec<SemanticScheduleEntryResult> = result
         .entries
         .into_iter()
@@ -656,11 +638,11 @@ fn handle_add_schedule_entries(
 }
 
 fn handle_update_schedule_entry(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: UpdateScheduleEntryArgs = parse_tool_args(arguments)?;
-    let updated = vault.patch_schedule_entry(PatchScheduleEntryInput {
+    let updated = ctx.vault.patch_schedule_entry(PatchScheduleEntryInput {
         id: args.entry_id,
         title: args.title,
         notes: args.notes,
@@ -671,7 +653,7 @@ fn handle_update_schedule_entry(
 }
 
 fn handle_move_schedule_entry(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: MoveScheduleEntryArgs = parse_tool_args(arguments)?;
@@ -694,12 +676,14 @@ fn handle_move_schedule_entry(
         }
     };
 
-    let result = vault.move_schedule_entry_semantic(MoveScheduleEntrySemanticInput {
-        entry_id: args.entry_id,
-        expected_trip_id: args.trip_id,
-        target,
-        target_index: args.target_index,
-    })?;
+    let result = ctx
+        .vault
+        .move_schedule_entry_semantic(MoveScheduleEntrySemanticInput {
+            entry_id: args.entry_id,
+            expected_trip_id: args.trip_id,
+            target,
+            target_index: args.target_index,
+        })?;
 
     ToolCallResult::json(&json!({
         "entry": SemanticScheduleEntryResult::from(result.entry),
@@ -708,11 +692,11 @@ fn handle_move_schedule_entry(
 }
 
 fn handle_delete_schedule_entry(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: DeleteScheduleEntryArgs = parse_tool_args(arguments)?;
-    vault.delete_schedule_entry(&args.entry_id)?;
+    ctx.vault.delete_schedule_entry(&args.entry_id)?;
     ToolCallResult::json(&json!({
         "deletedEntryId": args.entry_id
     }))
@@ -739,35 +723,37 @@ fn parse_day_target(
 }
 
 fn handle_create_section(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: CreateSectionArgs = parse_tool_args(arguments)?;
     let target = parse_day_target(args.day_id, args.trip_id, args.day_number)?;
-    let created = vault.create_section_for_day(target, &args.name)?;
+    let created = ctx.vault.create_section_for_day(target, &args.name)?;
     ToolCallResult::json(&json!({
         "section": SemanticSectionResult::from_section(created.section, Some(created.day_number))
     }))
 }
 
 fn handle_rename_section(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: RenameSectionArgs = parse_tool_args(arguments)?;
-    let renamed = vault.rename_section(&args.section_id, &args.name)?;
+    let renamed = ctx.vault.rename_section(&args.section_id, &args.name)?;
     ToolCallResult::json(&json!({
         "section": SemanticSectionResult::from_section(renamed, None)
     }))
 }
 
 fn handle_reorder_sections(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: ReorderSectionsArgs = parse_tool_args(arguments)?;
     let target = parse_day_target(args.day_id, args.trip_id, args.day_number)?;
-    let (day_id, day_number, sections) = vault.reorder_sections_for_day(target, &args.section_ids)?;
+    let (day_id, day_number, sections) = ctx
+        .vault
+        .reorder_sections_for_day(target, &args.section_ids)?;
     let semantic_sections: Vec<SemanticSectionResult> = sections
         .into_iter()
         .map(|section| SemanticSectionResult::from_section(section, Some(day_number)))
@@ -780,11 +766,11 @@ fn handle_reorder_sections(
 }
 
 fn handle_delete_section(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: DeleteSectionArgs = parse_tool_args(arguments)?;
-    let summary = vault.delete_section_with_summary(&args.section_id)?;
+    let summary = ctx.vault.delete_section_with_summary(&args.section_id)?;
     ToolCallResult::json(&json!({
         "deletedSectionId": summary.deleted_section_id,
         "dayId": summary.day_id,
@@ -794,12 +780,12 @@ fn handle_delete_section(
 }
 
 fn handle_reorder_days(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: ReorderDaysArgs = parse_tool_args(arguments)?;
-    vault.reorder_days(&args.trip_id, &args.day_ids)?;
-    let snapshot = vault.load_full_trip_snapshot(&args.trip_id)?;
+    ctx.vault.reorder_days(&args.trip_id, &args.day_ids)?;
+    let snapshot = ctx.vault.load_full_trip_snapshot(&args.trip_id)?;
     let parsed_start = snapshot
         .trip
         .start_date
@@ -828,12 +814,12 @@ fn handle_reorder_days(
 }
 
 fn handle_export_itinerary_html(
-    vault: &VaultService,
+    ctx: &ToolContext<'_>,
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: ExportItineraryHtmlArgs = parse_tool_args(arguments)?;
     let include_backup_ideas = args.include_backup_ideas.unwrap_or(false);
-    let (written_path, bytes_written) = vault.export_itinerary_html_to_file(
+    let (written_path, bytes_written) = ctx.vault.export_itinerary_html_to_file(
         &args.trip_id,
         args.output_path.as_deref(),
         include_backup_ideas,

@@ -167,7 +167,7 @@ Add `trip-planner` to your Antigravity MCP configuration (for example `~/.gemini
 | `update_group` | Update a **Group**'s `title` and/or pastel `color`. |
 | `move_group` | Move or reorder a **Group** into `target_parent_group_id` at `target_index`, or extract it to the **Canvas** root (`target_parent_group_id: null`) using overlap-safe auto-placement. |
 | `delete_group` | Non-destructively delete a **Group**, promoting its child **Cards** and sub-**Groups** into the parent **Group** or onto the **Canvas** root in open space. |
-| `create_cards` | Atomically create one or more **Cards** inside a target `group_id` or as a tidy non-overlapping cluster on the **Canvas** root. Each **Card** supports `title`, `notes`, `source_url`, `image_fit` (`fill` or `fit`), and optional `image_path` or `image_url`. |
+| `create_cards` | Atomically create one or more **Cards** inside a target `group_id` or in a tidy non-overlapping grid on the **Canvas** root. Each **Card** supports `title`, `notes`, `source_url`, `image_fit` (`fill` or `fit`), and optional `image_path` or `image_url`. |
 | `update_card` | Update a **Card**'s `title`, `notes`, `source_url`, and/or `image_fit` (`fill` or `fit`). Pass `null` to clear `title`, `notes`, or `source_url`. |
 | `move_card` | Move or reorder a **Card** into `target_group_id` at `target_index`, or extract it to the **Canvas** root (`target_group_id: null`) using overlap-safe auto-placement. |
 | `delete_card` | Delete a **Card** from the **Canvas**. Requires `mode` (`delete_entries` or `detach_entries`) whenever the **Card** is linked to **Schedule Entries**. |

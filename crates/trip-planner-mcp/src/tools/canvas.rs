@@ -3,22 +3,24 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trip_planner_core::vault::{
-    validate_image_fit, BatchCardInput, Card, CreateCardsBatchInput, CreateGroupNodeInput,
-    CreateGroupTreeInput, CreatedGroupTree, DeleteCardMode, Group, UpdateCardFieldsInput,
-    UpdateGroupFieldsInput, VaultService, VALID_GROUP_COLORS,
+    validate_image_fit, validate_pastel_group_color, BatchCardInput, Card, CreateCardsBatchInput,
+    CreateGroupNodeInput, CreateGroupTreeInput, CreatedGroupTree, DeleteCardMode, Group,
+    UpdateCardFieldsInput, UpdateGroupFieldsInput, VALID_GROUP_COLORS,
 };
 
-use crate::protocol::{parse_tool_args, ToolCallResult, ToolDefinition, ToolError};
+use crate::protocol::{
+    deserialize_optional_nullable, parse_tool_args, ToolCallResult, ToolDefinition, ToolError,
+};
 
-use super::images::resolve_optional_image_source;
-use super::ToolRegistry;
+use super::images::{
+    resolve_optional_image_source_with_policy, validate_optional_image_source_spec,
+    RemoteImagePolicy,
+};
+use super::{ToolContext, ToolRegistry};
 
-fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
-}
+pub const MAX_BATCH_CARDS: usize = 50;
+pub const MAX_BATCH_GROUPS: usize = 50;
+pub const MAX_BATCH_IMAGE_BYTES: usize = 50 * 1024 * 1024;
 
 /// Shared Card creation specification used by both `create_cards` and `create_group`.
 ///
@@ -41,11 +43,34 @@ pub struct CardSpecInput {
 }
 
 impl CardSpecInput {
-    pub fn into_batch_card_input(self) -> Result<BatchCardInput, ToolError> {
+    fn validate_scalars(&self, policy: &RemoteImagePolicy) -> Result<(), ToolError> {
         if let Some(ref fit) = self.image_fit {
             validate_image_fit(Some(fit))?;
         }
-        let image = resolve_optional_image_source(self.image_path, self.image_url)?;
+        validate_optional_image_source_spec(
+            self.image_path.as_deref(),
+            self.image_url.as_deref(),
+            policy,
+        )
+    }
+
+    pub fn into_batch_card_input(
+        self,
+        policy: &RemoteImagePolicy,
+        total_image_bytes: &mut usize,
+    ) -> Result<BatchCardInput, ToolError> {
+        self.validate_scalars(policy)?;
+        let image =
+            resolve_optional_image_source_with_policy(self.image_path, self.image_url, policy)?;
+        if let Some(ref preloaded) = image {
+            *total_image_bytes = total_image_bytes.saturating_add(preloaded.bytes.len());
+            if *total_image_bytes > MAX_BATCH_IMAGE_BYTES {
+                return Err(ToolError::InvalidParams(format!(
+                    "Total image payload across batch exceeds maximum allowed size of {} bytes",
+                    MAX_BATCH_IMAGE_BYTES
+                )));
+            }
+        }
         Ok(BatchCardInput {
             title: self.title,
             notes: self.notes,
@@ -104,16 +129,53 @@ struct SubgroupSpecInput {
 }
 
 impl SubgroupSpecInput {
-    fn into_group_node_input(self) -> Result<CreateGroupNodeInput, ToolError> {
+    fn validate_scalars(
+        &self,
+        policy: &RemoteImagePolicy,
+        group_count: &mut usize,
+        card_count: &mut usize,
+    ) -> Result<(), ToolError> {
+        if self.title.trim().is_empty() {
+            return Err(ToolError::InvalidParams(
+                "Group title cannot be empty".into(),
+            ));
+        }
+        validate_pastel_group_color(self.color.as_deref())?;
+        *group_count += 1;
+        if *group_count > MAX_BATCH_GROUPS {
+            return Err(ToolError::InvalidParams(format!(
+                "Too many Groups in one create_group call (maximum {MAX_BATCH_GROUPS})"
+            )));
+        }
+        for card in &self.cards {
+            *card_count += 1;
+            if *card_count > MAX_BATCH_CARDS {
+                return Err(ToolError::InvalidParams(format!(
+                    "Too many Cards in one batch (maximum {MAX_BATCH_CARDS})"
+                )));
+            }
+            card.validate_scalars(policy)?;
+        }
+        for sub in &self.subgroups {
+            sub.validate_scalars(policy, group_count, card_count)?;
+        }
+        Ok(())
+    }
+
+    fn into_group_node_input(
+        self,
+        policy: &RemoteImagePolicy,
+        total_image_bytes: &mut usize,
+    ) -> Result<CreateGroupNodeInput, ToolError> {
         let cards = self
             .cards
             .into_iter()
-            .map(CardSpecInput::into_batch_card_input)
+            .map(|c| c.into_batch_card_input(policy, total_image_bytes))
             .collect::<Result<Vec<_>, _>>()?;
         let subgroups = self
             .subgroups
             .into_iter()
-            .map(SubgroupSpecInput::into_group_node_input)
+            .map(|s| s.into_group_node_input(policy, total_image_bytes))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(CreateGroupNodeInput {
             title: self.title,
@@ -330,6 +392,7 @@ fn subgroup_spec_schema() -> Value {
             },
             "subgroups": {
                 "type": "array",
+                "items": { "type": "object" },
                 "description": "Optional recursive nested sub-Groups (same structure)."
             }
         },
@@ -460,7 +523,7 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(
         ToolDefinition {
             name: "create_cards",
-            description: "Atomically create one or more Cards inside an existing Group (group_id) or auto-placed as a non-overlapping cluster at the Canvas root.",
+            description: "Atomically create one or more Cards inside an existing Group (group_id) or auto-placed in a non-overlapping grid at the Canvas root.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -575,20 +638,52 @@ pub fn register(registry: &mut ToolRegistry) {
     );
 }
 
-fn handle_create_group(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_create_group(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: CreateGroupArgs = parse_tool_args(arguments)?;
+
+    // Validate all scalar inputs, batch bounds, and target Trip/parent Group BEFORE image I/O.
+    if args.title.trim().is_empty() {
+        return Err(ToolError::InvalidParams(
+            "Group title cannot be empty".into(),
+        ));
+    }
+    validate_pastel_group_color(args.color.as_deref())?;
+    let mut group_count = 1usize;
+    let mut card_count = 0usize;
+    for card in &args.cards {
+        card_count += 1;
+        if card_count > MAX_BATCH_CARDS {
+            return Err(ToolError::InvalidParams(format!(
+                "Too many Cards in one batch (maximum {MAX_BATCH_CARDS})"
+            )));
+        }
+        card.validate_scalars(&ctx.remote_image_policy)?;
+    }
+    for sub in &args.subgroups {
+        sub.validate_scalars(&ctx.remote_image_policy, &mut group_count, &mut card_count)?;
+    }
+    ctx.vault.ensure_trip_and_optional_group(
+        &args.trip_id,
+        args.parent_group_id.as_deref(),
+        "Parent group",
+    )?;
+
+    let mut total_image_bytes = 0usize;
     let cards = args
         .cards
         .into_iter()
-        .map(CardSpecInput::into_batch_card_input)
+        .map(|c| c.into_batch_card_input(&ctx.remote_image_policy, &mut total_image_bytes))
         .collect::<Result<Vec<_>, _>>()?;
     let subgroups = args
         .subgroups
         .into_iter()
-        .map(SubgroupSpecInput::into_group_node_input)
+        .map(|s| s.into_group_node_input(&ctx.remote_image_policy, &mut total_image_bytes))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let tree = vault.create_group_tree_auto_placed(CreateGroupTreeInput {
+    let tree = ctx.vault.create_group_tree_auto_placed(CreateGroupTreeInput {
         trip_id: args.trip_id,
         parent_group_id: args.parent_group_id,
         root: CreateGroupNodeInput {
@@ -602,7 +697,7 @@ fn handle_create_group(vault: &VaultService, arguments: Value) -> Result<ToolCal
     let mut created_group_ids = Vec::new();
     let mut created_card_ids = Vec::new();
     collect_created_tree_ids(&tree, &mut created_group_ids, &mut created_card_ids);
-    let view = CreatedGroupTreeView::from_tree(vault.vault_root(), &tree);
+    let view = CreatedGroupTreeView::from_tree(ctx.vault.vault_root(), &tree);
 
     ToolCallResult::json(&json!({
         "group": view,
@@ -611,9 +706,12 @@ fn handle_create_group(vault: &VaultService, arguments: Value) -> Result<ToolCal
     }))
 }
 
-fn handle_update_group(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_update_group(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: UpdateGroupArgs = parse_tool_args(arguments)?;
-    let updated = vault.update_group_fields(UpdateGroupFieldsInput {
+    let updated = ctx.vault.update_group_fields(UpdateGroupFieldsInput {
         id: args.group_id,
         title: args.title,
         color: args.color,
@@ -621,9 +719,12 @@ fn handle_update_group(vault: &VaultService, arguments: Value) -> Result<ToolCal
     ToolCallResult::json(&json!({ "group": CanvasGroupView::from(updated) }))
 }
 
-fn handle_move_group(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_move_group(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: MoveGroupArgs = parse_tool_args(arguments)?;
-    let moved = vault.move_group_auto_placed(
+    let moved = ctx.vault.move_group_auto_placed(
         &args.group_id,
         args.target_parent_group_id.as_deref(),
         args.target_index,
@@ -631,9 +732,12 @@ fn handle_move_group(vault: &VaultService, arguments: Value) -> Result<ToolCallR
     ToolCallResult::json(&json!({ "group": CanvasGroupView::from(moved) }))
 }
 
-fn handle_delete_group(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_delete_group(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: DeleteGroupArgs = parse_tool_args(arguments)?;
-    let summary = vault.delete_group_with_summary(&args.group_id)?;
+    let summary = ctx.vault.delete_group_with_summary(&args.group_id)?;
     ToolCallResult::json(&json!({
         "deletedGroupId": summary.deleted_group_id,
         "promotedToParentGroupId": summary.promoted_to_parent_group_id,
@@ -642,15 +746,40 @@ fn handle_delete_group(vault: &VaultService, arguments: Value) -> Result<ToolCal
     }))
 }
 
-fn handle_create_cards(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_create_cards(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: CreateCardsArgs = parse_tool_args(arguments)?;
+
+    // Validate batch bounds, card scalars, and target Trip/Group BEFORE image I/O.
+    if args.cards.is_empty() {
+        return Err(ToolError::InvalidParams(
+            "cards must contain at least one Card".into(),
+        ));
+    }
+    if args.cards.len() > MAX_BATCH_CARDS {
+        return Err(ToolError::InvalidParams(format!(
+            "Too many Cards in one batch (maximum {MAX_BATCH_CARDS})"
+        )));
+    }
+    for card in &args.cards {
+        card.validate_scalars(&ctx.remote_image_policy)?;
+    }
+    ctx.vault.ensure_trip_and_optional_group(
+        &args.trip_id,
+        args.group_id.as_deref(),
+        "Group",
+    )?;
+
+    let mut total_image_bytes = 0usize;
     let cards = args
         .cards
         .into_iter()
-        .map(CardSpecInput::into_batch_card_input)
+        .map(|c| c.into_batch_card_input(&ctx.remote_image_policy, &mut total_image_bytes))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let created = vault.create_cards_auto_placed(CreateCardsBatchInput {
+    let created = ctx.vault.create_cards_auto_placed(CreateCardsBatchInput {
         trip_id: args.trip_id,
         group_id: args.group_id,
         cards,
@@ -659,7 +788,7 @@ fn handle_create_cards(vault: &VaultService, arguments: Value) -> Result<ToolCal
     let created_card_ids: Vec<String> = created.iter().map(|c| c.id.clone()).collect();
     let views: Vec<CanvasCardView> = created
         .iter()
-        .map(|c| CanvasCardView::from_card(vault.vault_root(), c))
+        .map(|c| CanvasCardView::from_card(ctx.vault.vault_root(), c))
         .collect();
 
     ToolCallResult::json(&json!({
@@ -668,33 +797,42 @@ fn handle_create_cards(vault: &VaultService, arguments: Value) -> Result<ToolCal
     }))
 }
 
-fn handle_update_card(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_update_card(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: UpdateCardArgs = parse_tool_args(arguments)?;
-    let updated = vault.update_card_fields(UpdateCardFieldsInput {
+    let updated = ctx.vault.update_card_fields(UpdateCardFieldsInput {
         id: args.card_id,
         title: args.title,
         notes: args.notes,
         source_url: args.source_url,
         image_fit: args.image_fit,
     })?;
-    let view = CanvasCardView::from_card(vault.vault_root(), &updated);
+    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated);
     ToolCallResult::json(&json!({ "card": view }))
 }
 
-fn handle_move_card(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_move_card(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: MoveCardArgs = parse_tool_args(arguments)?;
-    let moved = vault.move_card_auto_placed(
+    let moved = ctx.vault.move_card_auto_placed(
         &args.card_id,
         args.target_group_id.as_deref(),
         args.target_index,
     )?;
-    let view = CanvasCardView::from_card(vault.vault_root(), &moved);
+    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &moved);
     ToolCallResult::json(&json!({ "card": view }))
 }
 
-fn handle_delete_card(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_delete_card(
+    ctx: &ToolContext<'_>,
+    arguments: Value,
+) -> Result<ToolCallResult, ToolError> {
     let args: DeleteCardArgs = parse_tool_args(arguments)?;
-    vault.delete_card(&args.card_id, args.mode)?;
+    ctx.vault.delete_card(&args.card_id, args.mode)?;
     ToolCallResult::json(&json!({
         "deletedCardId": args.card_id,
         "mode": args.mode

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { ScheduleDay, ScheduleEntry, Section } from "../domain/types";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
   import { useVault } from "../state/vaultContext";
@@ -60,12 +60,17 @@
   let exportError = $state<string | null>(null);
 
   $effect(() => {
-    const isEditing =
+    const isBusy =
       editingSectionId !== null ||
       editingEntryId !== null ||
       addingEntrySectionId !== null ||
-      showAddSection;
-    untrack(() => vault.setInlineEditing("schedule", isEditing));
+      showAddSection ||
+      draggedEntryId !== null ||
+      draggedDayId !== null;
+    untrack(() => vault.setInlineEditing("schedule", isBusy));
+  });
+
+  onMount(() => {
     return () => {
       untrack(() => vault.setInlineEditing("schedule", false));
     };

@@ -1,11 +1,12 @@
 use std::fs;
 
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::assets::{
     normalize_image_extension, queue_orphan_asset_cleanup, read_validated_image_file,
+    resolve_vault_asset_path,
 };
 use super::bounds::{canvas_bounds, validate_group_wrap_width};
 use super::layout::{
@@ -78,12 +79,27 @@ impl VaultService {
         self.with_read(|conn| fetch_card_row(conn, card_id))
     }
 
+    pub fn ensure_trip_and_optional_group(
+        &self,
+        trip_id: &str,
+        group_id: Option<&str>,
+        label: &str,
+    ) -> Result<(), VaultError> {
+        self.with_read(|conn| {
+            ensure_trip_exists(conn, trip_id)?;
+            if let Some(gid) = group_id {
+                ensure_group_in_trip(conn, gid, trip_id, label)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn read_card_image(&self, card_id: &str) -> Result<CardImageAsset, VaultError> {
         let card = self.get_card(card_id)?;
         let rel_path = card.image_path.ok_or_else(|| {
             VaultError::Validation(format!("Card {} has no image attached", card.id))
         })?;
-        let full_path = self.vault_root.join(&rel_path);
+        let full_path = resolve_vault_asset_path(&self.vault_root, &rel_path)?;
         let bytes = fs::read(&full_path).map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => VaultError::NotFound(format!(
                 "Image asset for Card {} not found on disk ({rel_path})",
@@ -478,7 +494,7 @@ impl VaultService {
                         params![parent_id],
                         |row| row.get(0),
                     )
-                    .ok();
+                    .optional()?;
                 match parent_trip_id {
                     None => {
                         return Err(VaultError::NotFound(format!(
@@ -1261,7 +1277,7 @@ impl GroupChild {
                         params![cid],
                         |row| row.get(0),
                     )
-                    .ok()
+                    .optional()?
                     .flatten();
             }
         }
@@ -1350,7 +1366,7 @@ fn reparent_canvas_item(
                 params![target_parent_id],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
         match target_trip_id {
             None => {
                 return Err(VaultError::NotFound(format!(
@@ -1660,7 +1676,7 @@ fn ensure_group_in_trip(
             params![group_id],
             |row| row.get(0),
         )
-        .ok();
+        .optional()?;
     match group_trip_id {
         None => Err(VaultError::NotFound(format!("{label} {group_id} not found"))),
         Some(gt) if gt != trip_id => Err(VaultError::Validation(format!(

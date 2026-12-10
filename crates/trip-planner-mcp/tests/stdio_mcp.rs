@@ -898,3 +898,204 @@ fn spawned_binary_communicates_over_stdio_pipes_with_vault_flag_and_env_var() {
     assert_eq!(fetched["schedule"]["days"][0]["date"], "2026-09-12");
     assert_eq!(fetched["schedule"]["days"][4]["date"], "2026-09-16");
 }
+
+#[test]
+fn all_advertised_tool_array_schemas_define_items_including_nested_subgroups() {
+    fn assert_arrays_have_items(schema: &Value, path: &str) {
+        match schema {
+            Value::Object(map) => {
+                let is_array_type = match map.get("type") {
+                    Some(Value::String(s)) => s == "array",
+                    Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some("array")),
+                    _ => false,
+                };
+                if is_array_type {
+                    assert!(
+                        map.get("items").is_some_and(|v| v.is_object()),
+                        "JSON Schema array at {path} is missing an 'items' object: {schema}"
+                    );
+                }
+                for (key, value) in map {
+                    assert_arrays_have_items(value, &format!("{path}.{key}"));
+                }
+            }
+            Value::Array(items) => {
+                for (idx, item) in items.iter().enumerate() {
+                    assert_arrays_have_items(item, &format!("{path}[{idx}]"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let vault = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let server = McpServer::new(vault);
+    let responses = send_stdio_messages(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list"
+        })],
+    );
+    let tools = responses[0]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 24);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_arrays_have_items(&tool["inputSchema"], name);
+    }
+}
+
+#[test]
+fn jsonrpc_strict_validation_and_protocol_version_negotiation_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let vault = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let server = McpServer::new(vault);
+
+    // 1. Valid JSON missing "method" -> INVALID_REQUEST (-32600) preserving id
+    let missing_method: Value = serde_json::from_str(
+        &server
+            .handle_request_line(r#"{"jsonrpc":"2.0","id":42}"#)
+            .expect("missing method must return error"),
+    )
+    .unwrap();
+    assert_eq!(missing_method["error"]["code"], -32600);
+    assert_eq!(missing_method["id"], 42);
+
+    // 2. Omitted "jsonrpc" -> INVALID_REQUEST (-32600) preserving id
+    let missing_jsonrpc: Value = serde_json::from_str(
+        &server
+            .handle_request_line(r#"{"id":"req-1","method":"ping"}"#)
+            .expect("missing jsonrpc must return error"),
+    )
+    .unwrap();
+    assert_eq!(missing_jsonrpc["error"]["code"], -32600);
+    assert_eq!(missing_jsonrpc["id"], "req-1");
+
+    // 3. Explicit "id": null -> INVALID_REQUEST (-32600), NOT silently dropped as notification
+    let null_id: Value = serde_json::from_str(
+        &server
+            .handle_request_line(r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#)
+            .expect("explicit null id must not be treated as notification"),
+    )
+    .unwrap();
+    assert_eq!(null_id["error"]["code"], -32600);
+    assert_eq!(null_id["id"], Value::Null);
+
+    // 4. Valid notification (omitted id) -> no response
+    assert!(server
+        .handle_request_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        .is_none());
+
+    // 5. Unsupported newer protocol version falls back to latest supported version (2025-06-18)
+    let init_future: Value = serde_json::from_str(
+        &server
+            .handle_request_line(
+                r#"{"jsonrpc":"2.0","id":9,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(init_future["result"]["protocolVersion"], "2025-06-18");
+}
+
+#[test]
+fn cli_and_env_expand_tilde_and_absolutize_relative_vault_paths_for_absolute_image_paths() {
+    let relative = parse_cli_and_resolve_vault_root(
+        ["trip-planner-mcp", "--vault", "./relative-vault"],
+        |_| None,
+        || Ok(PathBuf::from("/Users/test/TripVault")),
+    )
+    .expect("relative --vault should succeed");
+    let CliAction::Run { vault_root } = relative else {
+        panic!("expected CliAction::Run");
+    };
+    assert!(
+        vault_root.is_absolute(),
+        "resolved --vault path must be absolute: {}",
+        vault_root.display()
+    );
+    assert!(vault_root.ends_with("relative-vault"));
+
+    let tilde = parse_cli_and_resolve_vault_root(
+        ["trip-planner-mcp"],
+        |key| (key == "TRIP_PLANNER_VAULT_ROOT").then(|| "~/CustomTripVault".into()),
+        || Ok(PathBuf::from("/Users/test/TripVault")),
+    )
+    .expect("tilde env path should expand");
+    let CliAction::Run {
+        vault_root: tilde_root,
+    } = tilde
+    else {
+        panic!("expected CliAction::Run");
+    };
+    assert!(tilde_root.is_absolute());
+    assert!(
+        !tilde_root.to_string_lossy().contains('~'),
+        "tilde must be expanded: {}",
+        tilde_root.display()
+    );
+    assert!(tilde_root.ends_with("CustomTripVault"));
+
+    // End-to-end check: opening VaultService with a relative PathBuf yields absolute imagePath in get_trip
+    let tmp = TempDir::new_in(std::env::current_dir().unwrap()).unwrap();
+    let rel_dir = tmp
+        .path()
+        .strip_prefix(std::env::current_dir().unwrap())
+        .unwrap()
+        .join("RelVault");
+    assert!(!rel_dir.is_absolute());
+
+    let vault = VaultService::open(rel_dir).unwrap();
+    assert!(vault.vault_root().is_absolute());
+    let trip = vault
+        .create_trip(CreateTripInput {
+            title: "Relative Path Trip".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let card = vault
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Photo".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+    vault
+        .attach_image_bytes_to_card(AttachImageBytesInput {
+            card_id: card.id,
+            bytes: b"\x89PNG\r\n\x1a\n1234".to_vec(),
+            extension: "png".into(),
+        })
+        .unwrap();
+
+    let server = McpServer::new(vault);
+    let responses = send_stdio_messages(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "get_trip",
+                "arguments": { "trip_id": trip.id }
+            }
+        })],
+    );
+    let text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let payload: Value = serde_json::from_str(text).unwrap();
+    let image_path = payload["canvas"]["ungroupedCards"][0]["imagePath"]
+        .as_str()
+        .unwrap();
+    assert!(
+        std::path::Path::new(image_path).is_absolute(),
+        "get_trip imagePath must always be absolute, got: {image_path}"
+    );
+}

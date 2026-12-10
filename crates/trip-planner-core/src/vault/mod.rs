@@ -16,10 +16,15 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 
-pub use assets::read_validated_image_file;
+pub use assets::{
+    absolutize_path, decode_image_with_limits, expand_tilde_path, read_validated_image_file,
+    resolve_vault_asset_path, MAX_IMAGE_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION,
+    MAX_IMAGE_FILE_BYTES,
+};
 pub use canvas::{
     card_display_title, validate_image_fit, validate_pastel_group_color, VALID_GROUP_COLORS,
 };
+pub use schedule::schedule_entry_display_title;
 pub use types::*;
 
 pub struct VaultService {
@@ -35,6 +40,7 @@ impl VaultService {
     }
 
     pub fn open(vault_root: PathBuf) -> Result<Self, VaultError> {
+        let vault_root = absolutize_path(vault_root)?;
         fs::create_dir_all(&vault_root)?;
         fs::create_dir_all(vault_root.join("assets"))?;
 

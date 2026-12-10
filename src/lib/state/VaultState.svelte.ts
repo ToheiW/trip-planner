@@ -125,6 +125,8 @@ export class VaultState {
   private externalReloadInFlight = false;
   private pendingExternalReload = false;
   private suppressingExternalFlush = false;
+  private localMutationCount = 0;
+  private mutationEpoch = 0;
   private disposed = false;
 
   constructor(readonly services: FrontendServices) {}
@@ -252,9 +254,27 @@ export class VaultState {
       }) ?? null;
   }
 
+  private beginLocalMutation(): () => void {
+    this.localMutationCount += 1;
+    this.mutationEpoch += 1;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      this.localMutationCount -= 1;
+      this.mutationEpoch += 1;
+      this.flushPendingExternalReload();
+    };
+  }
+
   private handleExternalVaultChange(): void {
     if (this.disposed) return;
-    if (this.loading || this.externalReloadInFlight || this.hasActiveInteraction) {
+    if (
+      this.loading ||
+      this.externalReloadInFlight ||
+      this.hasActiveInteraction ||
+      this.localMutationCount > 0
+    ) {
       this.pendingExternalReload = true;
       return;
     }
@@ -269,7 +289,8 @@ export class VaultState {
         this.loading ||
         this.externalReloadInFlight ||
         this.suppressingExternalFlush ||
-        this.hasActiveInteraction
+        this.hasActiveInteraction ||
+        this.localMutationCount > 0
       ) {
         return;
       }
@@ -281,11 +302,16 @@ export class VaultState {
   private async reloadFromExternalChange(): Promise<void> {
     if (this.disposed || this.externalReloadInFlight) return;
     const sequence = this.requestSequence;
+    const startEpoch = this.mutationEpoch;
     this.externalReloadInFlight = true;
     try {
       const trips = await this.services.vault.listTrips();
       if (sequence !== this.requestSequence || this.disposed) return;
-      if (this.hasActiveInteraction) {
+      if (
+        this.hasActiveInteraction ||
+        this.localMutationCount > 0 ||
+        this.mutationEpoch !== startEpoch
+      ) {
         this.pendingExternalReload = true;
         return;
       }
@@ -299,8 +325,24 @@ export class VaultState {
           if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== currentActiveTripId) {
             return;
           }
+          if (
+            this.hasActiveInteraction ||
+            this.localMutationCount > 0 ||
+            this.mutationEpoch !== startEpoch
+          ) {
+            this.pendingExternalReload = true;
+            return;
+          }
           const latestTrips = await this.services.vault.listTrips();
           if (sequence !== this.requestSequence || this.disposed) return;
+          if (
+            this.hasActiveInteraction ||
+            this.localMutationCount > 0 ||
+            this.mutationEpoch !== startEpoch
+          ) {
+            this.pendingExternalReload = true;
+            return;
+          }
           if (!latestTrips.some((trip) => trip.id === currentActiveTripId)) {
             this.trips = latestTrips;
             await this.selectTrip(latestTrips[0]?.id ?? null);
@@ -311,7 +353,11 @@ export class VaultState {
         if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== currentActiveTripId) {
           return;
         }
-        if (this.hasActiveInteraction) {
+        if (
+          this.hasActiveInteraction ||
+          this.localMutationCount > 0 ||
+          this.mutationEpoch !== startEpoch
+        ) {
           this.pendingExternalReload = true;
           return;
         }
@@ -399,10 +445,15 @@ export class VaultState {
   }
 
   async createTrip(input: CreateTripInput): Promise<Trip> {
-    const trip = await this.services.vault.createTrip(input);
-    this.trips = [trip, ...this.trips];
-    await this.selectTrip(trip.id);
-    return trip;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const trip = await this.services.vault.createTrip(input);
+      this.trips = [trip, ...this.trips];
+      await this.selectTrip(trip.id);
+      return trip;
+    } finally {
+      endMutation();
+    }
   }
 
   async updateTrip(input: UpdateTripInput): Promise<UpdateTripResult> {
@@ -421,68 +472,108 @@ export class VaultState {
         affectedEntryCount: affected,
       };
     }
-    const trip = await this.services.vault.updateTrip({ ...input, title, dayCount });
-    this.trips = replaceById(this.trips, trip);
-    if (trip.id === this.activeTripId) await this.reloadSchedule(trip.id);
-    return { status: "updated", trip };
+    const endMutation = this.beginLocalMutation();
+    try {
+      const trip = await this.services.vault.updateTrip({ ...input, title, dayCount });
+      this.trips = replaceById(this.trips, trip);
+      if (trip.id === this.activeTripId) await this.reloadSchedule(trip.id);
+      return { status: "updated", trip };
+    } finally {
+      endMutation();
+    }
   }
 
   async deleteTrip(tripId: string): Promise<void> {
-    await this.services.vault.deleteTrip(tripId);
-    this.trips = this.trips.filter((trip) => trip.id !== tripId);
-    if (this.activeTripId === tripId) await this.selectTrip(this.trips[0]?.id ?? null);
+    const endMutation = this.beginLocalMutation();
+    try {
+      await this.services.vault.deleteTrip(tripId);
+      this.trips = this.trips.filter((trip) => trip.id !== tripId);
+      if (this.activeTripId === tripId) await this.selectTrip(this.trips[0]?.id ?? null);
+    } finally {
+      endMutation();
+    }
   }
 
   async updateTripCamera(input: UpdateTripCameraInput): Promise<Trip> {
-    const trip = await this.services.vault.updateTripCamera(input);
-    this.trips = replaceById(this.trips, trip);
-    return trip;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const trip = await this.services.vault.updateTripCamera(input);
+      this.trips = replaceById(this.trips, trip);
+      return trip;
+    } finally {
+      endMutation();
+    }
   }
 
   async createCard(input: CreateCardInput): Promise<Card> {
-    const card = await this.services.vault.createCard(input);
-    if (input.tripId === this.activeTripId) this.cards = [...this.cards, card];
-    return card;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const card = await this.services.vault.createCard(input);
+      if (input.tripId === this.activeTripId) this.cards = [...this.cards, card];
+      return card;
+    } finally {
+      endMutation();
+    }
   }
 
   async updateCard(input: UpdateCardInput): Promise<Card> {
-    const linked = this.cardScheduleMap.has(input.id);
-    const card = await this.services.vault.updateCard(input);
-    this.cards = replaceById(this.cards, card);
-    if (linked) await this.reloadSchedule();
-    return card;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const linked = this.cardScheduleMap.has(input.id);
+      const card = await this.services.vault.updateCard(input);
+      this.cards = replaceById(this.cards, card);
+      if (linked) await this.reloadSchedule();
+      return card;
+    } finally {
+      endMutation();
+    }
   }
 
-  private async replaceCardAndSync(promise: Promise<Card>, cardId: string): Promise<Card> {
-    const linked = this.cardScheduleMap.has(cardId);
-    const card = await promise;
-    this.cards = replaceById(this.cards, card);
-    if (linked) await this.reloadSchedule();
-    return card;
+  private async replaceCardAndSync(fn: () => Promise<Card>, cardId: string): Promise<Card> {
+    const endMutation = this.beginLocalMutation();
+    try {
+      const linked = this.cardScheduleMap.has(cardId);
+      const card = await fn();
+      this.cards = replaceById(this.cards, card);
+      if (linked) await this.reloadSchedule();
+      return card;
+    } finally {
+      endMutation();
+    }
   }
 
   attachImageBytes(input: AttachImageBytesInput): Promise<Card> {
-    return this.replaceCardAndSync(this.services.vault.attachImageBytesToCard(input), input.cardId);
+    return this.replaceCardAndSync(() => this.services.vault.attachImageBytesToCard(input), input.cardId);
   }
 
   attachImageFile(input: AttachImageFileInput): Promise<Card> {
-    return this.replaceCardAndSync(this.services.vault.attachImageFileToCard(input), input.cardId);
+    return this.replaceCardAndSync(() => this.services.vault.attachImageFileToCard(input), input.cardId);
   }
 
   updateCardImageFit(input: UpdateCardImageFitInput): Promise<Card> {
-    return this.replaceCardAndSync(this.services.vault.updateCardImageFit(input), input.id);
+    return this.replaceCardAndSync(() => this.services.vault.updateCardImageFit(input), input.id);
   }
 
   async createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card> {
-    const card = await this.services.vault.createCardFromImageBytes(input);
-    this.cards = [...this.cards, card];
-    return card;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const card = await this.services.vault.createCardFromImageBytes(input);
+      this.cards = [...this.cards, card];
+      return card;
+    } finally {
+      endMutation();
+    }
   }
 
   async createCardFromImageFile(input: CreateCardFromImageFileInput): Promise<Card> {
-    const card = await this.services.vault.createCardFromImageFile(input);
-    this.cards = [...this.cards, card];
-    return card;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const card = await this.services.vault.createCardFromImageFile(input);
+      this.cards = [...this.cards, card];
+      return card;
+    } finally {
+      endMutation();
+    }
   }
 
   async pasteFromClipboard(selectedCardId: string | null, position: { x: number; y: number }): Promise<Card | null> {
@@ -550,37 +641,67 @@ export class VaultState {
   async deleteCard(cardId: string, mode?: DeleteCardMode): Promise<DeleteCardResult> {
     const summary = this.cardScheduleMap.get(cardId);
     if (summary && !mode) return { status: "needs_delete_mode", linkedEntryCount: summary.entryCount };
-    await this.services.vault.deleteCard(cardId, mode);
-    this.cards = this.cards.filter((card) => card.id !== cardId);
-    if (summary) await this.reloadSchedule();
-    return { status: "deleted" };
+    const endMutation = this.beginLocalMutation();
+    try {
+      await this.services.vault.deleteCard(cardId, mode);
+      this.cards = this.cards.filter((card) => card.id !== cardId);
+      if (summary) await this.reloadSchedule();
+      return { status: "deleted" };
+    } finally {
+      endMutation();
+    }
   }
 
   async createGroup(input: CreateGroupInput): Promise<Group> {
-    const group = await this.services.vault.createGroup(input);
-    this.groups = [...this.groups, group];
-    return group;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const group = await this.services.vault.createGroup(input);
+      this.groups = [...this.groups, group];
+      return group;
+    } finally {
+      endMutation();
+    }
   }
 
   async updateGroup(input: UpdateGroupInput): Promise<Group> {
-    const group = await this.services.vault.updateGroup(input);
-    this.groups = replaceById(this.groups, group);
-    return group;
+    const endMutation = this.beginLocalMutation();
+    try {
+      const group = await this.services.vault.updateGroup(input);
+      this.groups = replaceById(this.groups, group);
+      return group;
+    } finally {
+      endMutation();
+    }
   }
 
   async moveCard(input: MoveCardInput): Promise<void> {
-    await this.services.vault.moveCard(input);
-    await this.reloadCanvas();
+    const endMutation = this.beginLocalMutation();
+    try {
+      await this.services.vault.moveCard(input);
+      await this.reloadCanvas();
+    } finally {
+      endMutation();
+    }
   }
 
   async moveGroup(input: MoveGroupInput): Promise<void> {
-    await this.services.vault.moveGroup(input);
-    await this.reloadCanvas();
+    const endMutation = this.beginLocalMutation();
+    try {
+      await this.services.vault.moveGroup(input);
+      await this.reloadCanvas();
+    } finally {
+      endMutation();
+    }
   }
 
   async deleteGroup(groupId: string): Promise<void> {
-    await this.services.vault.deleteGroup(groupId);
-    await this.reloadCanvas();
+    const endMutation = this.beginLocalMutation();
+    try {
+      await this.services.vault.deleteGroup(groupId);
+      await this.reloadCanvas();
+    } finally {
+      endMutation();
+    }
   }
 
   beginCardPreview(cardId: string): PreviewSession<Card> {
@@ -627,6 +748,7 @@ export class VaultState {
         if (!active) return;
         const current = (kind === "card" ? this.cards : this.groups).find((item) => item.id === id);
         if (!current) { settle(true); return; }
+        const endMutation = this.beginLocalMutation();
         try {
           if (kind === "card") {
             const card = current as Card;
@@ -634,8 +756,11 @@ export class VaultState {
             if (target.kind === "move" || target.kind === "reparent" || target.targetGroupId !== undefined) {
               await this.services.vault.moveCard({ cardId: id, targetGroupId: target.targetGroupId !== undefined ? target.targetGroupId : card.groupId, targetIndex: target.targetIndex, posX: target.posX ?? card.posX, posY: target.posY ?? card.posY });
               settle(false, false);
-              await this.reloadCanvas();
-              this.flushPendingExternalReload();
+              try {
+                await this.reloadCanvas();
+              } finally {
+                endMutation();
+              }
               return;
             }
             if (target.kind === "resize" || card.width !== original.width || card.imageHeight !== original.imageHeight) {
@@ -651,8 +776,11 @@ export class VaultState {
             if (target.kind === "move" || target.kind === "reparent" || target.targetParentGroupId !== undefined) {
               await this.services.vault.moveGroup({ groupId: id, targetParentGroupId: target.targetParentGroupId !== undefined ? target.targetParentGroupId : group.parentGroupId, targetIndex: target.targetIndex, posX: target.posX ?? group.posX, posY: target.posY ?? group.posY });
               settle(false, false);
-              await this.reloadCanvas();
-              this.flushPendingExternalReload();
+              try {
+                await this.reloadCanvas();
+              } finally {
+                endMutation();
+              }
               return;
             }
             if (target.kind === "wrapWidth" || group.wrapWidth !== original.wrapWidth) {
@@ -663,10 +791,12 @@ export class VaultState {
               this.groups = replaceById(this.groups, saved);
             }
           }
-          settle(false);
+          settle(false, false);
         } catch (error) {
-          settle(true);
+          settle(true, false);
           throw error;
+        } finally {
+          endMutation();
         }
       },
     } satisfies PreviewSession<Card | Group>;
@@ -693,16 +823,16 @@ export class VaultState {
     }
   }
 
-  async createSection(dayId: string, name: string): Promise<void> { await this.services.vault.createSection(dayId, name); await this.reloadSchedule(); }
-  async renameSection(sectionId: string, name: string): Promise<void> { await this.services.vault.renameSection(sectionId, name); await this.reloadSchedule(); }
-  async reorderSections(dayId: string, sectionIds: string[]): Promise<void> { await this.services.vault.reorderSections(dayId, sectionIds); await this.reloadSchedule(); }
-  async deleteSection(sectionId: string): Promise<void> { await this.services.vault.deleteSection(sectionId); await this.reloadSchedule(); }
-  async createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<void> { await this.services.vault.createStandaloneEntry(input); await this.reloadSchedule(); }
-  async createLinkedEntry(input: CreateLinkedEntryInput): Promise<void> { await this.services.vault.createLinkedEntry(input); await this.reloadSchedule(); }
-  async updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<void> { await this.services.vault.updateScheduleEntry(input); await this.reloadSchedule(); }
-  async deleteScheduleEntry(entryId: string): Promise<void> { await this.services.vault.deleteScheduleEntry(entryId); await this.reloadSchedule(); }
-  async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> { await this.services.vault.moveScheduleEntry(input); await this.reloadSchedule(); }
-  async reorderDays(tripId: string, dayIds: string[]): Promise<void> { await this.services.vault.reorderDays(tripId, dayIds); await this.reloadSchedule(tripId); }
+  async createSection(dayId: string, name: string): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.createSection(dayId, name); await this.reloadSchedule(); } finally { end(); } }
+  async renameSection(sectionId: string, name: string): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.renameSection(sectionId, name); await this.reloadSchedule(); } finally { end(); } }
+  async reorderSections(dayId: string, sectionIds: string[]): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.reorderSections(dayId, sectionIds); await this.reloadSchedule(); } finally { end(); } }
+  async deleteSection(sectionId: string): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.deleteSection(sectionId); await this.reloadSchedule(); } finally { end(); } }
+  async createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.createStandaloneEntry(input); await this.reloadSchedule(); } finally { end(); } }
+  async createLinkedEntry(input: CreateLinkedEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.createLinkedEntry(input); await this.reloadSchedule(); } finally { end(); } }
+  async updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.updateScheduleEntry(input); await this.reloadSchedule(); } finally { end(); } }
+  async deleteScheduleEntry(entryId: string): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.deleteScheduleEntry(entryId); await this.reloadSchedule(); } finally { end(); } }
+  async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.moveScheduleEntry(input); await this.reloadSchedule(); } finally { end(); } }
+  async reorderDays(tripId: string, dayIds: string[]): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.reorderDays(tripId, dayIds); await this.reloadSchedule(tripId); } finally { end(); } }
 
   showScheduleEntry(dayId: string, entryId: string | null): void {
     this.scheduleOpen = true;
@@ -734,13 +864,18 @@ export class VaultState {
 
   async commitScheduleDrag(sectionId?: string | null): Promise<void> {
     const drag = this.scheduleDrag;
-    this.scheduleDrag = null;
+    const target = sectionId ?? drag?.hoveredSectionId;
+    if (!drag || !target) {
+      this.scheduleDrag = null;
+      this.flushPendingExternalReload();
+      return;
+    }
+    const endMutation = this.beginLocalMutation();
     try {
-      const target = sectionId ?? drag?.hoveredSectionId;
-      if (!drag || !target) return;
+      this.scheduleDrag = null;
       await this.createLinkedEntry({ sectionId: target, cardId: drag.card.id });
     } finally {
-      this.flushPendingExternalReload();
+      endMutation();
     }
   }
 

@@ -5,13 +5,15 @@ use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trip_planner_core::vault::{
-    card_display_title, Card, CreateTripInput, FullTripSnapshot, Group, ScheduleDay,
-    ScheduleEntry, Section, TrimDaysMode, Trip, UpdateTripInput, VaultService,
+    schedule_entry_display_title, Card, CreateTripInput, FullTripSnapshot, Group, PatchTripInput,
+    ScheduleDay, ScheduleEntry, Section, TrimDaysMode, Trip,
 };
 
-use crate::protocol::{parse_tool_args, ToolCallResult, ToolDefinition, ToolError};
+use crate::protocol::{
+    deserialize_optional_nullable, parse_tool_args, ToolCallResult, ToolDefinition, ToolError,
+};
 
-use super::ToolRegistry;
+use super::{ToolContext, ToolRegistry};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,13 +57,6 @@ struct CreateTripArgs {
     start_date: Option<String>,
     #[serde(default)]
     day_count: Option<usize>,
-}
-
-fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -248,9 +243,10 @@ pub fn register(registry: &mut ToolRegistry) {
     );
 }
 
-fn handle_list_trips(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_list_trips(ctx: &ToolContext<'_>, arguments: Value) -> Result<ToolCallResult, ToolError> {
     let _args: EmptyArgs = parse_tool_args(arguments)?;
-    let trips: Vec<SemanticTripSummary> = vault
+    let trips: Vec<SemanticTripSummary> = ctx
+        .vault
         .list_trips()?
         .into_iter()
         .map(SemanticTripSummary::from)
@@ -258,10 +254,10 @@ fn handle_list_trips(vault: &VaultService, arguments: Value) -> Result<ToolCallR
     ToolCallResult::json(&json!({ "trips": trips }))
 }
 
-fn handle_get_trip(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_get_trip(ctx: &ToolContext<'_>, arguments: Value) -> Result<ToolCallResult, ToolError> {
     let args: GetTripArgs = parse_tool_args(arguments)?;
-    let snapshot = vault.load_full_trip_snapshot(&args.trip_id)?;
-    let view = build_semantic_trip_view(vault.vault_root(), snapshot);
+    let snapshot = ctx.vault.load_full_trip_snapshot(&args.trip_id)?;
+    let view = build_semantic_trip_view(ctx.vault.vault_root(), snapshot);
     ToolCallResult::json(&view)
 }
 
@@ -470,28 +466,17 @@ fn build_semantic_section(section: &Section) -> SemanticSection {
 }
 
 fn build_semantic_entry(entry: &ScheduleEntry) -> SemanticScheduleEntry {
-    let title = match entry.linked_card.as_ref() {
-        Some(card) => card_display_title(card).to_string(),
-        None => entry
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Untitled")
-            .to_string(),
-    };
-
     SemanticScheduleEntry {
         id: entry.id.clone(),
         card_id: entry.card_id.clone(),
-        title,
+        title: schedule_entry_display_title(entry).to_string(),
         notes: entry.notes.clone(),
     }
 }
 
-fn handle_create_trip(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_create_trip(ctx: &ToolContext<'_>, arguments: Value) -> Result<ToolCallResult, ToolError> {
     let args: CreateTripArgs = parse_tool_args(arguments)?;
-    let trip = vault.create_trip(CreateTripInput {
+    let trip = ctx.vault.create_trip(CreateTripInput {
         title: args.title,
         start_date: args.start_date,
         day_count: args.day_count,
@@ -499,26 +484,12 @@ fn handle_create_trip(vault: &VaultService, arguments: Value) -> Result<ToolCall
     ToolCallResult::json(&json!({ "trip": SemanticTripSummary::from(trip) }))
 }
 
-fn handle_update_trip(vault: &VaultService, arguments: Value) -> Result<ToolCallResult, ToolError> {
+fn handle_update_trip(ctx: &ToolContext<'_>, arguments: Value) -> Result<ToolCallResult, ToolError> {
     let args: UpdateTripArgs = parse_tool_args(arguments)?;
-
-    let (title, start_date) = match (args.title, args.start_date) {
-        (Some(title), Some(start_date)) => (title, start_date),
-        (title_opt, start_date_opt) => {
-            let existing = vault.load_full_trip_snapshot(&args.trip_id)?.trip;
-            let title = title_opt.unwrap_or(existing.title);
-            let start_date = match start_date_opt {
-                Some(explicit) => explicit,
-                None => existing.start_date,
-            };
-            (title, start_date)
-        }
-    };
-
-    let updated = vault.update_trip(UpdateTripInput {
+    let updated = ctx.vault.patch_trip(PatchTripInput {
         id: args.trip_id,
-        title,
-        start_date,
+        title: args.title,
+        start_date: args.start_date,
         day_count: args.day_count,
         trim_mode: args.trim_mode,
     })?;

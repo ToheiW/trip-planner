@@ -403,3 +403,53 @@ fn vault_atomic_group_tree_and_card_batches_rollback_on_validation_error_and_nev
     let uc_after = final_cards.iter().find(|c| c.id == user_card.id).unwrap();
     assert_eq!((uc_after.pos_x, uc_after.pos_y), (610.0, 120.0));
 }
+
+#[test]
+fn promoted_cards_from_deleted_group_wrap_multiple_cards_per_row() {
+    use trip_planner_core::vault::layout::{
+        find_open_position_for_promoted_card, Rect, RootFootprint, RootItemKind, Size,
+    };
+
+    let card_size = Size {
+        width: 240.0,
+        height: 200.0,
+    };
+    let anchor = (100.0, 100.0);
+    // Band width holds 2 cards side-by-side (240 + 24 + 240 = 504 <= 528)
+    let band_width = 528.0;
+
+    let mut obstacles: Vec<RootFootprint> = Vec::new();
+    let mut positions: Vec<(f64, f64)> = Vec::new();
+    for idx in 0..5 {
+        let (x, y) = find_open_position_for_promoted_card(&obstacles, card_size, anchor, band_width);
+        positions.push((x, y));
+        obstacles.push(RootFootprint {
+            id: format!("promoted-{idx}"),
+            kind: RootItemKind::Card,
+            rect: Rect {
+                x,
+                y,
+                width: card_size.width,
+                height: card_size.height,
+            },
+        });
+    }
+
+    assert_no_pairwise_overlap(&obstacles.iter().map(|f| f.rect).collect::<Vec<_>>());
+
+    // Row 1: cards 0 and 1 share anchor.y
+    assert_eq!(positions[0].1, anchor.1);
+    assert_eq!(positions[1].1, anchor.1);
+    assert!(positions[1].0 > positions[0].0);
+
+    // Row 2: cards 2 and 3 MUST share row 2's y (not stack 1-per-row onto row 3)
+    assert!(positions[2].1 > anchor.1);
+    assert_eq!(
+        positions[3].1, positions[2].1,
+        "4th promoted card must sit beside 3rd promoted card on row 2, got positions={positions:?}"
+    );
+    assert!(positions[3].0 > positions[2].0);
+
+    // Row 3: card 4 wraps below row 2
+    assert!(positions[4].1 > positions[3].1);
+}

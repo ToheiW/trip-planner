@@ -5,6 +5,20 @@ use trip_planner_core::vault::VaultService;
 use trip_planner_mcp::config::{resolve_from_process_env, usage_text, CliAction};
 use trip_planner_mcp::server::{McpServer, SERVER_NAME, SERVER_VERSION};
 
+fn build_server(vault: VaultService) -> McpServer {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TRIP_PLANNER_TEST_ALLOW_LOOPBACK").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        return McpServer::with_remote_image_policy(
+            vault,
+            trip_planner_mcp::tools::images::RemoteImagePolicy::with_loopback_for_tests(),
+        );
+    }
+
+    McpServer::new(vault)
+}
+
 fn main() -> ExitCode {
     let action = match resolve_from_process_env() {
         Ok(action) => action,
@@ -31,7 +45,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let server = McpServer::new(vault);
+            let server = build_server(vault);
             let stdin = io::stdin();
             let stdout = io::stdout();
             if let Err(err) = server.run_stdio(stdin.lock(), stdout.lock()) {

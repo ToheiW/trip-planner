@@ -1098,7 +1098,12 @@ fn create_card_from_image_bytes_and_file_save_verbatim_and_normalize_size() {
     assert_eq!(fs::read(vault_root.join(rel_path)).unwrap(), raw_png_bytes);
 
     let external_file = tmp.path().join("beach-sunset.JPEG");
-    let raw_jpg_bytes = b"\xff\xd8\xff\xe0fake-jpeg-payload".to_vec();
+    let raw_jpg_bytes = {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([240, 140, 60]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Jpeg).unwrap();
+        buf.into_inner()
+    };
     fs::write(&external_file, &raw_jpg_bytes).unwrap();
 
     let file_card = service
@@ -1170,7 +1175,12 @@ fn attach_and_replace_card_image_and_delete_card_cleans_up_orphans() {
     assert_eq!(fs::read(vault_root.join(&rel1)).unwrap(), img1_bytes);
 
     let external_img2 = tmp.path().join("second.webp");
-    let img2_bytes = b"RIFFxxxxWEBPsecond-image".to_vec();
+    let img2_bytes = {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([60, 180, 120]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::WebP).unwrap();
+        buf.into_inner()
+    };
     fs::write(&external_img2, &img2_bytes).unwrap();
 
     let attached2 = service
@@ -3441,7 +3451,13 @@ fn attach_image_writes_before_tx_cleans_up_new_on_rollback_and_removes_old_post_
     }
 
     let source_img = tmp.path().join("replacement.webp");
-    fs::write(&source_img, b"webp-replacement-bytes").unwrap();
+    let replacement_webp = {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([80, 120, 220]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::WebP).unwrap();
+        buf.into_inner()
+    };
+    fs::write(&source_img, &replacement_webp).unwrap();
     let replaced_first = service
         .attach_image_file_to_card(AttachImageFileInput {
             card_id: card.id.clone(),
@@ -3687,4 +3703,223 @@ fn data_version_increments_on_external_wal_commits_and_ignores_same_connection_w
         v2 > v1,
         "subsequent external WAL commit must increment data_version again (v1={v1}, v2={v2})"
     );
+}
+
+#[test]
+fn concurrent_wal_read_then_write_transactions_succeed_with_immediate_behavior() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+
+    // Simultaneously open & migrate a brand new vault from multiple threads
+    let init_handles: Vec<_> = (0..4)
+        .map(|_| {
+            let root = vault_root.clone();
+            std::thread::spawn(move || VaultService::open(root).expect("concurrent open/migrate"))
+        })
+        .collect();
+    let services: Vec<VaultService> = init_handles
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+
+    let trip = services[0]
+        .create_trip(CreateTripInput {
+            title: "Concurrent WAL".into(),
+            start_date: None,
+            day_count: Some(2),
+        })
+        .unwrap();
+
+    // Run heavy read-then-write operations concurrently across 4 independent VaultService connections.
+    // With DEFERRED transactions this reliably failed with immediate SQLITE_BUSY; with IMMEDIATE
+    // transactions + PRAGMA busy_timeout first, every write waits cleanly and succeeds.
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(services.len()));
+    let write_handles: Vec<_> = services
+        .into_iter()
+        .enumerate()
+        .map(|(worker_idx, service)| {
+            let trip_id = trip.id.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                for iter in 0..10 {
+                    service
+                        .create_cards_auto_placed(CreateCardsBatchInput {
+                            trip_id: trip_id.clone(),
+                            group_id: None,
+                            cards: vec![BatchCardInput {
+                                title: Some(format!("W{worker_idx}-{iter}")),
+                                ..Default::default()
+                            }],
+                        })
+                        .expect("concurrent read-then-write must not fail with SQLITE_BUSY");
+                }
+            })
+        })
+        .collect();
+
+    for handle in write_handles {
+        handle.join().unwrap();
+    }
+
+    let verifier = VaultService::open(vault_root).unwrap();
+    assert_eq!(verifier.list_cards(&trip.id).unwrap().len(), 40);
+}
+
+#[test]
+fn resolve_vault_asset_path_rejects_traversal_absolute_outside_assets_and_symlinks() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let service = VaultService::open(vault_root.clone()).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Asset Guard".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Target".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    let outside_secret = tmp.path().join("secret.txt");
+    fs::write(&outside_secret, b"top-secret").unwrap();
+
+    // Reject path traversal, absolute paths, and non-assets paths
+    assert!(matches!(
+        resolve_vault_asset_path(&vault_root, "../secret.txt"),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        resolve_vault_asset_path(&vault_root, "assets/../trip_planner.db"),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        resolve_vault_asset_path(&vault_root, "trip_planner.db"),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        resolve_vault_asset_path(&vault_root, outside_secret.to_str().unwrap()),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Tamper DB image_path with traversal and confirm read_card_image rejects it
+    {
+        let conn = Connection::open(vault_root.join("trip_planner.db")).unwrap();
+        conn.execute(
+            "UPDATE cards SET image_path = ?1 WHERE id = ?2",
+            params!["../secret.txt", card.id],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        service.read_card_image(&card.id),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Deleting a card with a tampered traversal path must NOT delete outside_secret
+    service.delete_card(&card.id, None).unwrap();
+    assert!(
+        outside_secret.exists(),
+        "PostCommitEffects must never delete files outside vault_root/assets/"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let trip_assets = vault_root.join("assets").join(&trip.id);
+        fs::create_dir_all(&trip_assets).unwrap();
+        let link_path = trip_assets.join("evil.png");
+        symlink(&outside_secret, &link_path).unwrap();
+        assert!(matches!(
+            resolve_vault_asset_path(&vault_root, &format!("assets/{}/evil.png", trip.id)),
+            Err(VaultError::Validation(_))
+        ));
+    }
+}
+
+#[test]
+fn read_validated_image_file_and_decode_limits_reject_non_images_oversized_and_bombs() {
+    let tmp = TempDir::new().unwrap();
+
+    // Non-image text disguised with .png extension
+    let fake_png = tmp.path().join("fake.png");
+    fs::write(&fake_png, b"<html>not an image</html>").unwrap();
+    assert!(matches!(
+        read_validated_image_file(&fake_png),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Directory masquerading with .png suffix
+    let dir_png = tmp.path().join("folder.png");
+    fs::create_dir_all(&dir_png).unwrap();
+    assert!(matches!(
+        read_validated_image_file(&dir_png),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Crafted PNG header claiming 20000x20000 (exceeds MAX_IMAGE_DIMENSION=16384)
+    let mut bomb_png = Vec::new();
+    bomb_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    // IHDR chunk length = 13
+    bomb_png.extend_from_slice(&13u32.to_be_bytes());
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(b"IHDR");
+    ihdr.extend_from_slice(&20_000u32.to_be_bytes());
+    ihdr.extend_from_slice(&20_000u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    bomb_png.extend_from_slice(&ihdr);
+    bomb_png.extend_from_slice(&0u32.to_be_bytes());
+    assert!(matches!(
+        decode_image_with_limits(&bomb_png, Some(image::ImageFormat::Png)),
+        Err(VaultError::Validation(_))
+    ));
+}
+
+#[test]
+fn patch_trip_updates_partial_fields_atomically_without_clobbering_omitted_fields() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Original".into(),
+            start_date: Some("2026-08-10".into()),
+            day_count: Some(3),
+        })
+        .unwrap();
+
+    // Patch only title -> preserves start_date and day_count
+    let patched1 = service
+        .patch_trip(PatchTripInput {
+            id: trip.id.clone(),
+            title: Some("Renamed".into()),
+            start_date: None,
+            day_count: None,
+            trim_mode: None,
+        })
+        .unwrap();
+    assert_eq!(patched1.title, "Renamed");
+    assert_eq!(patched1.start_date.as_deref(), Some("2026-08-10"));
+    assert_eq!(patched1.day_count, 3);
+
+    // Patch start_date to Some(None) -> clears start_date while preserving title
+    let patched2 = service
+        .patch_trip(PatchTripInput {
+            id: trip.id.clone(),
+            title: None,
+            start_date: Some(None),
+            day_count: Some(4),
+            trim_mode: None,
+        })
+        .unwrap();
+    assert_eq!(patched2.title, "Renamed");
+    assert_eq!(patched2.start_date, None);
+    assert_eq!(patched2.day_count, 4);
 }

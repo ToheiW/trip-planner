@@ -749,4 +749,151 @@ describe("VaultState", () => {
 
     vault.dispose();
   });
+
+  it("discards stale in-flight external reloads when a local mutation commits and re-syncs without clobbering local writes", async () => {
+    const trip = makeTrip({ id: "trip-1" });
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Existing" });
+    const days = makeScheduleDays(trip);
+
+    let dbCards: Card[] = [card1];
+    const channel = createVaultChangeChannel();
+    let releaseStaleSnapshot: ((snapshot: TripSnapshot) => void) | null = null;
+    let holdNextSnapshot = false;
+
+    const adapter = stateScenario(
+      {},
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => {
+          if (holdNextSnapshot) {
+            holdNextSnapshot = false;
+            return new Promise<TripSnapshot>((resolve) => {
+              releaseStaleSnapshot = resolve;
+            });
+          }
+          return {
+            cards: structuredClone(dbCards),
+            groups: [],
+            scheduleDays: structuredClone(days),
+          };
+        },
+        createCard: async (input) => {
+          const created = makeCard({
+            id: "card-local",
+            tripId: input.tripId,
+            title: input.title,
+            posX: input.posX,
+            posY: input.posY,
+          });
+          dbCards = [...dbCards, created];
+          return created;
+        },
+      },
+      { onVaultChanged: channel.onVaultChanged },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+
+    // Start an external reload whose snapshot predates the local mutation
+    const externalCard = makeCard({ id: "card-mcp", tripId: "trip-1", title: "From MCP" });
+    dbCards = [card1, externalCard];
+    const stalePreWriteSnapshot: TripSnapshot = {
+      cards: structuredClone(dbCards),
+      groups: [],
+      scheduleDays: structuredClone(days),
+    };
+    holdNextSnapshot = true;
+    channel.emit();
+    await vi.waitFor(() => {
+      expect(releaseStaleSnapshot).not.toBeNull();
+    });
+
+    // Local write commits while the external reload is still in flight
+    await vault.createCard({
+      tripId: "trip-1",
+      title: "Fresh Local Card",
+      notes: null,
+      sourceUrl: null,
+      posX: 40,
+      posY: 50,
+    });
+    expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-local"]);
+
+    // Resolve the stale external snapshot -> MUST NOT clobber card-local; must re-fetch merged DB state
+    releaseStaleSnapshot!(stalePreWriteSnapshot);
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-mcp", "card-local"]);
+    });
+
+    vault.dispose();
+  });
+
+  it("flushes pendingExternalReload even when reloadCanvas rejects inside beginPreview().commit()", async () => {
+    const trip = makeTrip({ id: "trip-1" });
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Initial", posX: 10, posY: 20 });
+    const group1: Group = {
+      id: "group-1",
+      tripId: "trip-1",
+      parentGroupId: null,
+      title: "Stops",
+      color: "sky",
+      sortOrder: 0,
+      posX: 0,
+      posY: 0,
+      wrapWidth: null,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const days = makeScheduleDays(trip);
+
+    let dbCards: Card[] = [card1];
+    let failNextListCards = false;
+    const channel = createVaultChangeChannel();
+
+    const adapter = stateScenario(
+      {},
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => ({
+          cards: structuredClone(dbCards),
+          groups: [group1],
+          scheduleDays: structuredClone(days),
+        }),
+        moveCard: async () => card1,
+        listCards: async () => {
+          if (failNextListCards) {
+            failNextListCards = false;
+            throw new Error("transient listCards failure");
+          }
+          return structuredClone(dbCards);
+        },
+        listGroups: async () => [group1],
+      },
+      { onVaultChanged: channel.onVaultChanged },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+
+    const preview = vault.beginCardPreview("card-1");
+    preview.preview({ posX: 100, posY: 120 });
+
+    // Queue an external reload while the preview is active
+    const externalCard = makeCard({ id: "card-mcp-after-fail", tripId: "trip-1", title: "External" });
+    dbCards = [card1, externalCard];
+    channel.emit();
+
+    failNextListCards = true;
+    await expect(
+      preview.commit({ kind: "move", targetGroupId: "group-1", targetIndex: 0 }),
+    ).rejects.toThrow("transient listCards failure");
+
+    // Pending external reload must NOT be stranded after reloadCanvas throws
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-mcp-after-fail"]);
+    });
+
+    vault.dispose();
+  });
 });

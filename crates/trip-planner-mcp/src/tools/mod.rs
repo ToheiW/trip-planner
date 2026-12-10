@@ -7,8 +7,14 @@ use serde_json::Value;
 use trip_planner_core::vault::VaultService;
 
 use crate::protocol::{ToolCallResult, ToolDefinition, ToolError};
+use crate::tools::images::RemoteImagePolicy;
 
-pub type ToolHandler = fn(&VaultService, Value) -> Result<ToolCallResult, ToolError>;
+pub struct ToolContext<'a> {
+    pub vault: &'a VaultService,
+    pub remote_image_policy: RemoteImagePolicy,
+}
+
+pub type ToolHandler = fn(&ToolContext<'_>, Value) -> Result<ToolCallResult, ToolError>;
 
 pub struct RegisteredTool {
     pub definition: ToolDefinition,
@@ -46,14 +52,14 @@ impl ToolRegistry {
 
     pub fn call(
         &self,
-        vault: &VaultService,
+        ctx: &ToolContext<'_>,
         name: &str,
         arguments: Value,
     ) -> Option<Result<ToolCallResult, ToolError>> {
         self.tools
             .iter()
             .find(|tool| tool.definition.name == name)
-            .map(|tool| (tool.handler)(vault, arguments))
+            .map(|tool| (tool.handler)(ctx, arguments))
     }
 }
 

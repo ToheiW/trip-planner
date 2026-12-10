@@ -1,15 +1,18 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{Duration, NaiveDate};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
+use uuid::Uuid;
 
 use crate::vault::{
-    card_display_title, Card, FullTripSnapshot, Group, ScheduleDay, ScheduleEntry, VaultError,
-    VaultService,
+    absolutize_path, card_display_title, decode_image_with_limits, expand_tilde_path,
+    resolve_vault_asset_path, schedule_entry_display_title, Card, FullTripSnapshot, Group,
+    ScheduleDay, ScheduleEntry, VaultError, VaultService,
 };
 
 const MAX_EXPORT_IMAGE_WIDTH: u32 = 800;
@@ -49,13 +52,8 @@ impl VaultService {
                         "output_path cannot be empty".into(),
                     ));
                 }
-                let expanded = expand_tilde_path(trimmed)?;
-                if expanded.is_dir() {
-                    return Err(VaultError::Validation(format!(
-                        "output_path must be a file path, not a directory: {}",
-                        expanded.display()
-                    )));
-                }
+                let expanded = absolutize_path(expand_tilde_path(trimmed)?)?;
+                validate_itinerary_export_path(self.vault_root(), &expanded)?;
                 Some(expanded)
             }
             None => None,
@@ -64,25 +62,30 @@ impl VaultService {
         let snapshot = self.load_full_trip_snapshot(trip_id)?;
         let target_path = match explicit_path {
             Some(path) => path,
-            None => default_itinerary_export_path(&snapshot.trip.title)?,
+            None => {
+                let default_path = default_itinerary_export_path(&snapshot.trip.title)?;
+                validate_itinerary_export_path(self.vault_root(), &default_path)?;
+                default_path
+            }
         };
 
-        if target_path.is_dir() {
-            return Err(VaultError::Validation(format!(
-                "output_path must be a file path, not a directory: {}",
-                target_path.display()
-            )));
-        }
+        let parent = target_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| {
+                VaultError::Validation(format!(
+                    "output_path must include a parent directory: {}",
+                    target_path.display()
+                ))
+            })?;
+        fs::create_dir_all(parent)?;
 
-        if let Some(parent) = target_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
+        // Re-validate after creating parent directories so canonical boundary checks include them.
+        validate_itinerary_export_path(self.vault_root(), &target_path)?;
 
         let html = render_itinerary_html(self.vault_root(), &snapshot, include_backup_ideas);
         let bytes = html.as_bytes();
-        fs::write(&target_path, bytes)?;
+        write_file_atomically(parent, &target_path, bytes)?;
         Ok((target_path, bytes.len()))
     }
 
@@ -133,17 +136,114 @@ pub fn default_itinerary_export_path(trip_title: &str) -> Result<PathBuf, VaultE
     Ok(downloads_dir.join(format!("{slug}-itinerary.html")))
 }
 
-fn expand_tilde_path(raw: &str) -> Result<PathBuf, VaultError> {
-    if raw == "~" {
-        return dirs::home_dir()
-            .ok_or_else(|| VaultError::Internal("Could not resolve home directory".into()));
+fn validate_itinerary_export_path(vault_root: &Path, target_path: &Path) -> Result<(), VaultError> {
+    if let Ok(meta) = fs::symlink_metadata(target_path) {
+        if meta.file_type().is_symlink() {
+            return Err(VaultError::Validation(format!(
+                "output_path cannot be a symlink: {}",
+                target_path.display()
+            )));
+        }
+        if meta.is_dir() {
+            return Err(VaultError::Validation(format!(
+                "output_path must be a file path, not a directory: {}",
+                target_path.display()
+            )));
+        }
     }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        let home = dirs::home_dir()
-            .ok_or_else(|| VaultError::Internal("Could not resolve home directory".into()))?;
-        return Ok(home.join(rest));
+
+    let ext = target_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if !matches!(ext.as_deref(), Some("html") | Some("htm")) {
+        return Err(VaultError::Validation(format!(
+            "output_path must have an .html or .htm extension: {}",
+            target_path.display()
+        )));
     }
-    Ok(PathBuf::from(raw))
+
+    let resolved_target = normalize_path_for_boundary_check(target_path)?;
+    let resolved_vault = normalize_path_for_boundary_check(vault_root)?;
+    if resolved_target == resolved_vault || resolved_target.starts_with(&resolved_vault) {
+        return Err(VaultError::Validation(format!(
+            "output_path cannot be inside the Vault directory: {}",
+            target_path.display()
+        )));
+    }
+
+    Ok(())
+}
+
+fn normalize_path_for_boundary_check(path: &Path) -> Result<PathBuf, VaultError> {
+    let absolute = absolutize_path(path.to_path_buf())?;
+    let mut lexical = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = lexical.as_path();
+    loop {
+        if cursor.exists() {
+            let mut canonical = fs::canonicalize(cursor)?;
+            for part in suffix.into_iter().rev() {
+                canonical.push(part);
+            }
+            return Ok(canonical);
+        }
+        match cursor.file_name() {
+            Some(name) => {
+                suffix.push(name.to_os_string());
+                match cursor.parent() {
+                    Some(parent) => cursor = parent,
+                    None => return Ok(lexical),
+                }
+            }
+            None => return Ok(lexical),
+        }
+    }
+}
+
+fn write_file_atomically(parent: &Path, target_path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    let tmp_path = parent.join(format!(".trip-planner-export-{}.tmp", Uuid::new_v4()));
+    let write_res = (|| -> Result<(), VaultError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(target_path) {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(VaultError::Validation(format!(
+                "output_path cannot be a symlink: {}",
+                target_path.display()
+            )));
+        }
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(VaultError::Io(err));
+    }
+
+    Ok(())
 }
 
 fn render_itinerary_html(
@@ -389,15 +489,7 @@ fn render_entry(
     image_cache: &mut HashMap<String, Option<String>>,
 ) {
     let card = entry.linked_card.as_ref();
-    let title = match card {
-        Some(card) => card_display_title(card),
-        None => entry
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Untitled"),
-    };
+    let title = schedule_entry_display_title(entry);
     let card_notes = card.and_then(|c| c.notes.as_deref()).filter(|s| !s.trim().is_empty());
     let entry_notes = entry.notes.as_deref().filter(|s| !s.trim().is_empty());
     let source_url = card.and_then(|c| c.source_url.as_deref());
@@ -486,14 +578,15 @@ fn load_downscaled_jpeg_data_uri(
         return cached.clone();
     }
 
-    let result = encode_downscaled_jpeg_data_uri(&vault_root.join(rel_path));
+    let full_path = resolve_vault_asset_path(vault_root, rel_path).ok()?;
+    let result = encode_downscaled_jpeg_data_uri(&full_path);
     cache.insert(rel_path.to_string(), result.clone());
     result
 }
 
 fn encode_downscaled_jpeg_data_uri(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?;
+    let img = decode_image_with_limits(&bytes, None).ok()?;
     let resized = if img.width() > MAX_EXPORT_IMAGE_WIDTH {
         let new_height = ((img.height() as f64)
             * (MAX_EXPORT_IMAGE_WIDTH as f64 / img.width() as f64))
@@ -1534,6 +1627,93 @@ mod tests {
         assert_eq!(
             small_q_off, small_q_on,
             "export_itinerary_html should use the same single atomic snapshot path regardless of include_backup_ideas"
+        );
+    }
+
+    #[test]
+    fn export_itinerary_html_to_file_enforces_extension_vault_boundary_symlink_and_atomic_write() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("TripVault");
+        let service = VaultService::open(vault_root.clone()).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Safe Export".into(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+
+        // 1. Reject non-HTML extensions (e.g. ~/.zshrc or .db)
+        let bad_ext = tmp.path().join("shell.zshrc");
+        assert!(matches!(
+            service.export_itinerary_html_to_file(&trip.id, bad_ext.to_str(), false),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(!bad_ext.exists());
+
+        // 2. Reject target inside the Vault directory (even with .html extension)
+        let in_vault = vault_root.join("itinerary.html");
+        assert!(matches!(
+            service.export_itinerary_html_to_file(&trip.id, in_vault.to_str(), false),
+            Err(VaultError::Validation(_))
+        ));
+        assert!(!in_vault.exists());
+
+        // 3. Reject traversal into the Vault directory
+        let traversal_into_vault = tmp
+            .path()
+            .join("exports")
+            .join("..")
+            .join("TripVault")
+            .join("escape.html");
+        assert!(matches!(
+            service.export_itinerary_html_to_file(&trip.id, traversal_into_vault.to_str(), false),
+            Err(VaultError::Validation(_))
+        ));
+
+        // 4. Reject direct symlink targets and symlinked parent dirs pointing into Vault
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let victim = tmp.path().join("victim.html");
+            std::fs::write(&victim, b"original-content").unwrap();
+            let link_file = tmp.path().join("link.html");
+            symlink(&victim, &link_file).unwrap();
+            assert!(matches!(
+                service.export_itinerary_html_to_file(&trip.id, link_file.to_str(), false),
+                Err(VaultError::Validation(_))
+            ));
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original-content");
+
+            let vault_dir_link = tmp.path().join("vault-alias");
+            symlink(&vault_root, &vault_dir_link).unwrap();
+            let via_dir_link = vault_dir_link.join("sneaky.html");
+            assert!(matches!(
+                service.export_itinerary_html_to_file(&trip.id, via_dir_link.to_str(), false),
+                Err(VaultError::Validation(_))
+            ));
+        }
+
+        // 5. Valid .html and .htm paths outside Vault succeed atomically with no leftover .tmp files
+        let out_dir = tmp.path().join("exports");
+        let valid_html = out_dir.join("safe-export.html");
+        let (written_path, bytes_written) = service
+            .export_itinerary_html_to_file(&trip.id, valid_html.to_str(), false)
+            .unwrap();
+        assert_eq!(written_path, valid_html);
+        assert!(bytes_written > 100);
+        assert!(std::fs::read_to_string(&valid_html)
+            .unwrap()
+            .contains("Safe Export"));
+
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "atomic export must not leave temporary files behind"
         );
     }
 }

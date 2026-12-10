@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
-use super::canvas::{fetch_card_row, normalize_optional_text};
+use super::canvas::{card_display_title, fetch_card_row, normalize_optional_text};
 use super::trips::ensure_trip_exists;
 use super::types::{
     BatchAddScheduleEntriesResult, BatchScheduleEntryInput, BatchScheduleEntryKind, Card,
@@ -88,38 +88,7 @@ impl VaultService {
                 return Err(VaultError::NotFound(format!("Schedule day {day_id} not found")));
             }
 
-            let duplicate: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sections WHERE day_id = ?1 AND LOWER(name) = LOWER(?2))",
-                params![day_id, trimmed],
-                |row| row.get(0),
-            )?;
-            if duplicate {
-                return Err(VaultError::Validation(format!(
-                    "Section \"{trimmed}\" already exists on this day"
-                )));
-            }
-
-            let next_order: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM sections WHERE day_id = ?1",
-                params![day_id],
-                |row| row.get(0),
-            )?;
-
-            let id = Uuid::new_v4().to_string();
-            tx.execute(
-                "INSERT INTO sections (id, day_id, name, is_default_all_day, sort_order)
-                 VALUES (?1, ?2, ?3, 0, ?4)",
-                params![id, day_id, trimmed, next_order],
-            )?;
-
-            Ok(Section {
-                id,
-                day_id: day_id.to_string(),
-                name: trimmed,
-                is_default_all_day: false,
-                sort_order: next_order,
-                entries: Vec::new(),
-            })
+            create_section_in_tx(tx, day_id, trimmed)
         })
     }
 
@@ -139,7 +108,7 @@ impl VaultService {
                         Ok((row.get(0)?, is_default != 0, row.get(2)?))
                     },
                 )
-                .ok();
+                .optional()?;
 
             let (day_id, is_default_all_day, sort_order) = existing
                 .ok_or_else(|| VaultError::NotFound(format!("Section {section_id} not found")))?;
@@ -183,59 +152,7 @@ impl VaultService {
     }
 
     pub fn reorder_sections(&self, day_id: &str, section_ids: &[String]) -> Result<(), VaultError> {
-        self.with_tx(|tx, _effects| {
-            let mut stmt = tx.prepare(
-                "SELECT id, is_default_all_day FROM sections WHERE day_id = ?1 ORDER BY sort_order ASC",
-            )?;
-            let rows = stmt.query_map(params![day_id], |row| {
-                let is_default: i64 = row.get(1)?;
-                Ok((row.get::<_, String>(0)?, is_default != 0))
-            })?;
-            let mut existing: Vec<(String, bool)> = Vec::new();
-            for row in rows {
-                existing.push(row?);
-            }
-            drop(stmt);
-
-            if existing.is_empty() {
-                return Err(VaultError::NotFound(format!("Schedule day {day_id} not found")));
-            }
-
-            if existing.len() != section_ids.len() {
-                return Err(VaultError::Validation(
-                    "Reorder list must include every Section on the day".into(),
-                ));
-            }
-
-            let all_day_id = existing
-                .iter()
-                .find(|(_, is_default)| *is_default)
-                .map(|(id, _)| id.as_str());
-
-            if section_ids.first().map(String::as_str) != all_day_id {
-                return Err(VaultError::Validation(
-                    "All-Day Section must remain first".into(),
-                ));
-            }
-
-            let mut seen = std::collections::HashSet::new();
-            for id in section_ids {
-                if !existing.iter().any(|(eid, _)| eid == id) || !seen.insert(id) {
-                    return Err(VaultError::Validation(
-                        "Invalid Section ID in reorder list".into(),
-                    ));
-                }
-            }
-
-            for (idx, id) in section_ids.iter().enumerate() {
-                tx.execute(
-                    "UPDATE sections SET sort_order = ?1 WHERE id = ?2",
-                    params![idx as i64, id],
-                )?;
-            }
-
-            Ok(())
-        })
+        self.with_tx(|tx, _effects| reorder_sections_in_tx(tx, day_id, section_ids))
     }
 
     pub fn delete_section(&self, section_id: &str) -> Result<(), VaultError> {
@@ -256,7 +173,7 @@ impl VaultService {
                         Ok((row.get(0)?, is_default != 0))
                     },
                 )
-                .ok();
+                .optional()?;
 
             let (day_id, is_default_all_day) = existing
                 .ok_or_else(|| VaultError::NotFound(format!("Section {section_id} not found")))?;
@@ -389,7 +306,7 @@ impl VaultService {
                     params![input.section_id],
                     |row| row.get(0),
                 )
-                .ok();
+                .optional()?;
             let section_trip_id = section_trip_id.ok_or_else(|| {
                 VaultError::NotFound(format!("Section {} not found", input.section_id))
             })?;
@@ -477,7 +394,7 @@ impl VaultService {
                     params![entry_id],
                     |row| row.get(0),
                 )
-                .ok();
+                .optional()?;
 
             let section_id = section_id.ok_or_else(|| {
                 VaultError::NotFound(format!("Schedule Entry {entry_id} not found"))
@@ -500,7 +417,7 @@ impl VaultService {
                     params![input.entry_id],
                     |row| row.get(0),
                 )
-                .ok();
+                .optional()?;
             let source_section_id = source_section_id.ok_or_else(|| {
                 VaultError::NotFound(format!("Schedule Entry {} not found", input.entry_id))
             })?;
@@ -517,57 +434,13 @@ impl VaultService {
                 )));
             }
 
-            if source_section_id == input.target_section_id {
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM schedule_entries WHERE section_id = ?1 ORDER BY sort_order ASC",
-                )?;
-                let mut ids: Vec<String> = stmt
-                    .query_map(params![source_section_id], |row| row.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(stmt);
-
-                ids.retain(|id| id != &input.entry_id);
-                let insert_at = input.target_index.min(ids.len());
-                ids.insert(insert_at, input.entry_id);
-
-                for (idx, id) in ids.iter().enumerate() {
-                    tx.execute(
-                        "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
-                        params![idx as i64, id],
-                    )?;
-                }
-            } else {
-                tx.execute(
-                    "UPDATE schedule_entries SET section_id = ?1 WHERE id = ?2",
-                    params![input.target_section_id, input.entry_id],
-                )?;
-                reindex_section_entries(tx, &source_section_id)?;
-
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM schedule_entries
-                     WHERE section_id = ?1 AND id != ?2
-                     ORDER BY sort_order ASC",
-                )?;
-                let mut target_ids: Vec<String> = stmt
-                    .query_map(
-                        params![input.target_section_id, input.entry_id],
-                        |row| row.get(0),
-                    )?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(stmt);
-
-                let insert_at = input.target_index.min(target_ids.len());
-                target_ids.insert(insert_at, input.entry_id);
-
-                for (idx, id) in target_ids.iter().enumerate() {
-                    tx.execute(
-                        "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
-                        params![idx as i64, id],
-                    )?;
-                }
-            }
-
-            Ok(())
+            move_schedule_entry_in_tx(
+                tx,
+                &input.entry_id,
+                &source_section_id,
+                &input.target_section_id,
+                Some(input.target_index),
+            )
         })
     }
 
@@ -736,7 +609,7 @@ impl VaultService {
                     params![input.entry_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .ok();
+                .optional()?;
             let (source_section_id, entry_trip_id) = source_row.ok_or_else(|| {
                 VaultError::NotFound(format!("Schedule Entry {} not found", input.entry_id))
             })?;
@@ -770,58 +643,13 @@ impl VaultService {
             let (resolved_target, created_section) =
                 resolve_or_create_section_in_tx(tx, &section_target)?;
 
-            if source_section_id == resolved_target.section_id {
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM schedule_entries WHERE section_id = ?1 ORDER BY sort_order ASC",
-                )?;
-                let mut ids: Vec<String> = stmt
-                    .query_map(params![source_section_id], |row| row.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(stmt);
-
-                ids.retain(|id| id != &input.entry_id);
-                let insert_at = input.target_index.unwrap_or(ids.len()).min(ids.len());
-                ids.insert(insert_at, input.entry_id.clone());
-
-                for (idx, id) in ids.iter().enumerate() {
-                    tx.execute(
-                        "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
-                        params![idx as i64, id],
-                    )?;
-                }
-            } else {
-                tx.execute(
-                    "UPDATE schedule_entries SET section_id = ?1 WHERE id = ?2",
-                    params![resolved_target.section_id, input.entry_id],
-                )?;
-                reindex_section_entries(tx, &source_section_id)?;
-
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM schedule_entries
-                     WHERE section_id = ?1 AND id != ?2
-                     ORDER BY sort_order ASC",
-                )?;
-                let mut target_ids: Vec<String> = stmt
-                    .query_map(
-                        params![resolved_target.section_id, input.entry_id],
-                        |row| row.get(0),
-                    )?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(stmt);
-
-                let insert_at = input
-                    .target_index
-                    .unwrap_or(target_ids.len())
-                    .min(target_ids.len());
-                target_ids.insert(insert_at, input.entry_id.clone());
-
-                for (idx, id) in target_ids.iter().enumerate() {
-                    tx.execute(
-                        "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
-                        params![idx as i64, id],
-                    )?;
-                }
-            }
+            move_schedule_entry_in_tx(
+                tx,
+                &input.entry_id,
+                &source_section_id,
+                &resolved_target.section_id,
+                input.target_index,
+            )?;
 
             let moved = fetch_schedule_entry_by_id(tx, &input.entry_id)?;
             Ok(MoveScheduleEntrySemanticResult {
@@ -848,47 +676,9 @@ impl VaultService {
 
         self.with_tx(|tx, _effects| {
             let (day_id, day_number) = resolve_day_target_in_tx(tx, &target)?;
-
-            let mut stmt = tx.prepare(
-                "SELECT name, sort_order FROM sections WHERE day_id = ?1 ORDER BY sort_order ASC",
-            )?;
-            let existing: Vec<(String, i64)> = stmt
-                .query_map(params![day_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(stmt);
-
-            let lowered = trimmed.to_lowercase();
-            if existing
-                .iter()
-                .any(|(existing_name, _)| existing_name.to_lowercase() == lowered)
-            {
-                return Err(VaultError::Validation(format!(
-                    "Section \"{trimmed}\" already exists on this day"
-                )));
-            }
-
-            let next_order = existing
-                .iter()
-                .map(|(_, order)| *order)
-                .max()
-                .unwrap_or(-1)
-                + 1;
-            let id = Uuid::new_v4().to_string();
-            tx.execute(
-                "INSERT INTO sections (id, day_id, name, is_default_all_day, sort_order)
-                 VALUES (?1, ?2, ?3, 0, ?4)",
-                params![id, day_id, trimmed, next_order],
-            )?;
-
+            let section = create_section_in_tx(tx, &day_id, trimmed)?;
             Ok(ResolvedSectionResult {
-                section: Section {
-                    id,
-                    day_id,
-                    name: trimmed,
-                    is_default_all_day: false,
-                    sort_order: next_order,
-                    entries: Vec::new(),
-                },
+                section,
                 day_number,
             })
         })
@@ -901,50 +691,7 @@ impl VaultService {
     ) -> Result<(String, usize, Vec<Section>), VaultError> {
         self.with_tx(|tx, _effects| {
             let (day_id, day_number) = resolve_day_target_in_tx(tx, &target)?;
-
-            let mut stmt = tx.prepare(
-                "SELECT id, is_default_all_day FROM sections WHERE day_id = ?1 ORDER BY sort_order ASC",
-            )?;
-            let existing: Vec<(String, bool)> = stmt
-                .query_map(params![day_id], |row| {
-                    let is_default: i64 = row.get(1)?;
-                    Ok((row.get::<_, String>(0)?, is_default != 0))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(stmt);
-
-            if existing.len() != section_ids.len() {
-                return Err(VaultError::Validation(
-                    "Reorder list must include every Section on the day".into(),
-                ));
-            }
-
-            let all_day_id = existing
-                .iter()
-                .find(|(_, is_default)| *is_default)
-                .map(|(id, _)| id.as_str());
-
-            if section_ids.first().map(String::as_str) != all_day_id {
-                return Err(VaultError::Validation(
-                    "All-Day Section must remain first".into(),
-                ));
-            }
-
-            let mut seen = std::collections::HashSet::new();
-            for id in section_ids {
-                if !existing.iter().any(|(eid, _)| eid == id) || !seen.insert(id) {
-                    return Err(VaultError::Validation(
-                        "Invalid Section ID in reorder list".into(),
-                    ));
-                }
-            }
-
-            for (idx, id) in section_ids.iter().enumerate() {
-                tx.execute(
-                    "UPDATE sections SET sort_order = ?1 WHERE id = ?2",
-                    params![idx as i64, id],
-                )?;
-            }
+            reorder_sections_in_tx(tx, &day_id, section_ids)?;
 
             let mut updated_stmt = tx.prepare(
                 "SELECT id, name, is_default_all_day, sort_order
@@ -978,6 +725,177 @@ impl VaultService {
     }
 }
 
+pub fn schedule_entry_display_title(entry: &ScheduleEntry) -> &str {
+    match entry.linked_card.as_ref() {
+        Some(card) => card_display_title(card),
+        None => entry
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled"),
+    }
+}
+
+fn create_section_in_tx(
+    tx: &Connection,
+    day_id: &str,
+    trimmed_name: String,
+) -> Result<Section, VaultError> {
+    let mut stmt = tx.prepare(
+        "SELECT name, sort_order FROM sections WHERE day_id = ?1 ORDER BY sort_order ASC",
+    )?;
+    let existing: Vec<(String, i64)> = stmt
+        .query_map(params![day_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let lowered = trimmed_name.to_lowercase();
+    if existing
+        .iter()
+        .any(|(existing_name, _)| existing_name.to_lowercase() == lowered)
+    {
+        return Err(VaultError::Validation(format!(
+            "Section \"{trimmed_name}\" already exists on this day"
+        )));
+    }
+
+    let next_order = existing
+        .iter()
+        .map(|(_, order)| *order)
+        .max()
+        .unwrap_or(-1)
+        + 1;
+    let id = Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO sections (id, day_id, name, is_default_all_day, sort_order)
+         VALUES (?1, ?2, ?3, 0, ?4)",
+        params![id, day_id, trimmed_name, next_order],
+    )?;
+
+    Ok(Section {
+        id,
+        day_id: day_id.to_string(),
+        name: trimmed_name,
+        is_default_all_day: false,
+        sort_order: next_order,
+        entries: Vec::new(),
+    })
+}
+
+fn reorder_sections_in_tx(
+    tx: &Connection,
+    day_id: &str,
+    section_ids: &[String],
+) -> Result<(), VaultError> {
+    let mut stmt = tx.prepare(
+        "SELECT id, is_default_all_day FROM sections WHERE day_id = ?1 ORDER BY sort_order ASC",
+    )?;
+    let existing: Vec<(String, bool)> = stmt
+        .query_map(params![day_id], |row| {
+            let is_default: i64 = row.get(1)?;
+            Ok((row.get::<_, String>(0)?, is_default != 0))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    if existing.is_empty() {
+        return Err(VaultError::NotFound(format!("Schedule day {day_id} not found")));
+    }
+
+    if existing.len() != section_ids.len() {
+        return Err(VaultError::Validation(
+            "Reorder list must include every Section on the day".into(),
+        ));
+    }
+
+    let all_day_id = existing
+        .iter()
+        .find(|(_, is_default)| *is_default)
+        .map(|(id, _)| id.as_str());
+
+    if section_ids.first().map(String::as_str) != all_day_id {
+        return Err(VaultError::Validation(
+            "All-Day Section must remain first".into(),
+        ));
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    for id in section_ids {
+        if !existing.iter().any(|(eid, _)| eid == id) || !seen.insert(id) {
+            return Err(VaultError::Validation(
+                "Invalid Section ID in reorder list".into(),
+            ));
+        }
+    }
+
+    for (idx, id) in section_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE sections SET sort_order = ?1 WHERE id = ?2",
+            params![idx as i64, id],
+        )?;
+    }
+
+    Ok(())
+}
+
+fn move_schedule_entry_in_tx(
+    tx: &Connection,
+    entry_id: &str,
+    source_section_id: &str,
+    target_section_id: &str,
+    target_index: Option<usize>,
+) -> Result<(), VaultError> {
+    if source_section_id == target_section_id {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM schedule_entries WHERE section_id = ?1 ORDER BY sort_order ASC",
+        )?;
+        let mut ids: Vec<String> = stmt
+            .query_map(params![source_section_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        ids.retain(|id| id != entry_id);
+        let insert_at = target_index.unwrap_or(ids.len()).min(ids.len());
+        ids.insert(insert_at, entry_id.to_string());
+
+        for (idx, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )?;
+        }
+    } else {
+        tx.execute(
+            "UPDATE schedule_entries SET section_id = ?1 WHERE id = ?2",
+            params![target_section_id, entry_id],
+        )?;
+        reindex_section_entries(tx, source_section_id)?;
+
+        let mut stmt = tx.prepare(
+            "SELECT id FROM schedule_entries
+             WHERE section_id = ?1 AND id != ?2
+             ORDER BY sort_order ASC",
+        )?;
+        let mut target_ids: Vec<String> = stmt
+            .query_map(params![target_section_id, entry_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let insert_at = target_index.unwrap_or(target_ids.len()).min(target_ids.len());
+        target_ids.insert(insert_at, entry_id.to_string());
+
+        for (idx, id) in target_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE schedule_entries SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
 fn resolve_day_target_in_tx(
     conn: &Connection,
     target: &ScheduleDayTarget,
@@ -990,7 +908,7 @@ fn resolve_day_target_in_tx(
                     params![day_id],
                     |row| row.get(0),
                 )
-                .ok();
+                .optional()?;
             let trip_id = trip_id
                 .ok_or_else(|| VaultError::NotFound(format!("Schedule day {day_id} not found")))?;
             let day_ids = load_ordered_day_ids(conn, &trip_id)?;
@@ -1073,7 +991,7 @@ fn resolve_or_create_section_in_tx(
                     params![section_id],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
-                .ok();
+                .optional()?;
             let (id, day_id, name, trip_id) = row
                 .ok_or_else(|| VaultError::NotFound(format!("Section {section_id} not found")))?;
 

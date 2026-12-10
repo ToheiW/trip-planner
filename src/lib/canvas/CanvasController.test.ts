@@ -1911,9 +1911,8 @@ describe("CanvasController", () => {
     expect(controller.zoom).toBe(1.5);
     expect(controller.selectedCardId).toBe("card-1");
 
-    // 2. External reload deletes selected card-1 -> stale selection, lightbox & popover clear cleanly
+    // 2. External reload deletes selected card-1 -> stale selection & lightbox clear cleanly
     controller.openLightbox("card-1");
-    controller.openSchedulePopover("card-1");
     currentCards = [card2];
     emitVaultChanged();
     await vi.waitFor(() => {
@@ -1957,6 +1956,24 @@ describe("CanvasController", () => {
     expect(controller.handleKeyDown({ key: "Escape" })).toBe(true);
     await vi.waitFor(() => {
       expect(vault.cards.map((c) => c.id)).toEqual(["card-2", "card-3", "card-4"]);
+    });
+
+    // 5. Open Schedule popover defers external reload until closed
+    vi.mocked(scenario.services.vault.listTrips).mockClear();
+    controller.openSchedulePopover("card-2");
+    flushSync();
+    const card5 = makeCard({ id: "card-5", tripId: "trip-1", title: "Added During Schedule Popover" });
+    currentCards = [card2, card3, card4, card5];
+    emitVaultChanged();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(scenario.services.vault.listTrips).not.toHaveBeenCalled();
+    expect(vault.cards.map((c) => c.id)).toEqual(["card-2", "card-3", "card-4"]);
+
+    controller.closeSchedulePopover();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(vault.cards.map((c) => c.id)).toEqual(["card-2", "card-3", "card-4", "card-5"]);
     });
 
     controller.dispose();

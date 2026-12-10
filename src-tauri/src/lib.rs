@@ -1,8 +1,10 @@
 pub mod commands;
 pub use trip_planner_core::{itinerary, vault};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, RunEvent};
 
 pub const VAULT_CHANGED_EVENT: &str = "vault-changed";
 const VAULT_POLL_INTERVAL: Duration = Duration::from_millis(750);
@@ -18,10 +20,13 @@ pub fn run() {
     #[cfg(feature = "boundary-tests")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
 
-    builder
+    let stop_watcher = Arc::new(AtomicBool::new(false));
+    let watcher_flag = Arc::clone(&stop_watcher);
+
+    let app = builder
         .manage(service)
-        .setup(|app| {
-            spawn_vault_watcher(app.handle().clone());
+        .setup(move |app| {
+            spawn_vault_watcher(app.handle().clone(), Arc::clone(&watcher_flag));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -69,8 +74,14 @@ pub fn run() {
             commands::save_itinerary_html,
             commands::print_itinerary_pdf,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(move |_handle, event| {
+        if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+            stop_watcher.store(true, Ordering::Relaxed);
+        }
+    });
 }
 
 fn poll_vault_version_changed(
@@ -93,22 +104,28 @@ fn poll_vault_version_changed(
     }
 }
 
-fn spawn_vault_watcher(app_handle: tauri::AppHandle) {
-    let _ = std::thread::Builder::new()
+fn spawn_vault_watcher(app_handle: tauri::AppHandle, stop_flag: Arc<AtomicBool>) {
+    let spawn_result = std::thread::Builder::new()
         .name("vault-change-watcher".into())
         .spawn(move || {
             let mut last_version = app_handle
                 .state::<vault::VaultService>()
                 .data_version()
                 .ok();
-            loop {
+            while !stop_flag.load(Ordering::Relaxed) {
                 std::thread::sleep(VAULT_POLL_INTERVAL);
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
                 let service = app_handle.state::<vault::VaultService>();
                 if poll_vault_version_changed(service.inner(), &mut last_version) {
                     let _ = app_handle.emit(VAULT_CHANGED_EVENT, ());
                 }
             }
         });
+    if let Err(err) = spawn_result {
+        eprintln!("Failed to spawn vault-change-watcher thread: {err}");
+    }
 }
 
 fn boundary_vault_root() -> Option<std::path::PathBuf> {

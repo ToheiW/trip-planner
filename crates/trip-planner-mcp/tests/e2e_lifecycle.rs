@@ -445,7 +445,10 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
 
     // Spawn the real compiled trip-planner-mcp binary over stdio targeting the temporary Vault.
     let vault_arg = vault_root.to_string_lossy().into_owned();
-    let mut client = StdioMcpClient::spawn(&["--vault", &vault_arg], &[]);
+    let mut client = StdioMcpClient::spawn(
+        &["--vault", &vault_arg],
+        &[("TRIP_PLANNER_TEST_ALLOW_LOOPBACK", "1")],
+    );
 
     // 1. Handshake: initialize, notifications/initialized, ping, and full tools/list schema audit.
     let init = client.send_request(

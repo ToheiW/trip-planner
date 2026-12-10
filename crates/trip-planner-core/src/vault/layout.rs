@@ -423,7 +423,8 @@ pub fn find_open_position_for_card(obstacles: &[RootFootprint], size: Size) -> (
 }
 
 /// Finds an open, non-overlapping position for a Card promoted from a deleted top-level Group,
-/// preferring the vacated anchor region when open and falling back to general open Canvas space.
+/// preferring the vacated anchor region (wrapping cleanly across rows) and falling back to general
+/// open Canvas space.
 pub fn find_open_position_for_promoted_card(
     obstacles: &[RootFootprint],
     size: Size,
@@ -431,33 +432,36 @@ pub fn find_open_position_for_promoted_card(
     band_width: f64,
 ) -> (f64, f64) {
     let max_right = anchor.0 + band_width.max(size.width);
-    if let Some(x) = scan_row_for_open_x(
-        obstacles,
-        anchor.1,
-        size,
-        anchor.0,
-        max_right,
-        CARD_CLUSTER_GAP,
-    ) {
-        return (x, anchor.1);
-    }
+    let mut row_y = anchor.1;
 
-    // Try a second row underneath the anchor within the vacated column
-    let anchor_band_bottom = obstacles
-        .iter()
-        .filter(|obs| obs.rect.x < max_right && obs.rect.right() > anchor.0 && obs.rect.y >= anchor.1 - 1.0)
-        .map(|obs| obs.rect.bottom())
-        .fold(anchor.1, f64::max);
-    let next_row_y = anchor_band_bottom + CARD_CLUSTER_GAP;
-    if let Some(x) = scan_row_for_open_x(
-        obstacles,
-        next_row_y,
-        size,
-        anchor.0,
-        max_right,
-        CARD_CLUSTER_GAP,
-    ) {
-        return (x, next_row_y);
+    for _ in 0..=obstacles.len() {
+        if let Some(x) = scan_row_for_open_x(
+            obstacles,
+            row_y,
+            size,
+            anchor.0,
+            max_right,
+            CARD_CLUSTER_GAP,
+        ) {
+            return (x, row_y);
+        }
+
+        let row_bottom = obstacles
+            .iter()
+            .filter(|obs| {
+                obs.rect.x < max_right
+                    && obs.rect.right() > anchor.0
+                    && obs.rect.y < row_y + size.height + CARD_CLUSTER_GAP
+                    && obs.rect.bottom() > row_y - CARD_CLUSTER_GAP
+            })
+            .map(|obs| obs.rect.bottom())
+            .fold(row_y, f64::max);
+
+        let next_row_y = row_bottom + CARD_CLUSTER_GAP;
+        if next_row_y <= row_y {
+            break;
+        }
+        row_y = next_row_y;
     }
 
     find_open_position_for_card(obstacles, size)

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::bounds::canvas_bounds;
@@ -11,7 +11,7 @@ use super::schedule::{
     insert_schedule_day_with_all_day_section, load_schedule_days_with_cards,
 };
 use super::types::{
-    Card, CreateTripInput, FullTripSnapshot, TrimDaysMode, Trip, TripSnapshot,
+    Card, CreateTripInput, FullTripSnapshot, PatchTripInput, TrimDaysMode, Trip, TripSnapshot,
     UpdateTripCameraInput, UpdateTripInput, VaultError,
 };
 use super::VaultService;
@@ -166,114 +166,61 @@ impl VaultService {
             .start_date
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let now = Utc::now().to_rfc3339();
 
         self.with_tx(|tx, _effects| {
-            let updated_rows = tx.execute(
-                "UPDATE trips SET title = ?1, start_date = ?2, updated_at = ?3 WHERE id = ?4",
-                params![title, start_date, now, input.id],
-            )?;
-            if updated_rows == 0 {
-                return Err(VaultError::NotFound(format!("Trip {} not found", input.id)));
-            }
+            update_trip_in_tx(
+                tx,
+                &input.id,
+                &title,
+                start_date.as_deref(),
+                input.day_count,
+                input.trim_mode,
+            )
+        })
+    }
 
-            if let Some(target_days) = input.day_count {
-                let current_days: usize = tx.query_row(
-                    "SELECT COUNT(*) FROM schedule_days WHERE trip_id = ?1",
-                    params![input.id],
-                    |row| row.get::<_, i64>(0),
-                )? as usize;
-
-                if target_days > current_days {
-                    for sort_order in current_days..target_days {
-                        insert_schedule_day_with_all_day_section(tx, &input.id, sort_order as i64)?;
-                    }
-                } else if target_days < current_days {
-                    let to_remove = current_days - target_days;
-
-                    let last_remaining_day_id: String = tx
-                        .query_row(
-                            "SELECT id FROM schedule_days
-                             WHERE trip_id = ?1
-                             ORDER BY sort_order ASC
-                             LIMIT 1 OFFSET ?2",
-                            params![input.id, (target_days - 1) as i64],
-                            |row| row.get(0),
-                        )
-                        .map_err(|e| match e {
-                            rusqlite::Error::QueryReturnedNoRows => {
-                                VaultError::Validation("Trip must have at least 1 day".into())
-                            }
-                            other => VaultError::Db(other),
-                        })?;
-
-                    let mut entry_stmt = tx.prepare(
-                        "SELECT e.id
-                         FROM schedule_entries e
-                         JOIN sections s ON s.id = e.section_id
-                         JOIN schedule_days d ON d.id = s.day_id
-                         WHERE d.trip_id = ?1
-                           AND d.id IN (
-                               SELECT id FROM schedule_days
-                               WHERE trip_id = ?1
-                               ORDER BY sort_order DESC
-                               LIMIT ?2
-                           )
-                         ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC",
-                    )?;
-                    let entry_ids_to_rescue: Vec<String> = entry_stmt
-                        .query_map(params![input.id, to_remove as i64], |row| row.get(0))?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    drop(entry_stmt);
-
-                    if !entry_ids_to_rescue.is_empty() {
-                        match input.trim_mode {
-                            None => {
-                                return Err(VaultError::Validation(
-                                    "Trimmed days contain Schedule Entries; choose move_to_last_day_all_day or delete_entries".into(),
-                                ));
-                            }
-                            Some(TrimDaysMode::MoveToLastDayAllDay) => {
-                                let target_all_day_id: String = tx.query_row(
-                                    "SELECT id FROM sections
-                                     WHERE day_id = ?1 AND is_default_all_day = 1",
-                                    params![last_remaining_day_id],
-                                    |row| row.get(0),
-                                )?;
-                                let next_sort: i64 = tx.query_row(
-                                    "SELECT COALESCE(MAX(sort_order), -1) + 1
-                                     FROM schedule_entries
-                                     WHERE section_id = ?1",
-                                    params![target_all_day_id],
-                                    |row| row.get(0),
-                                )?;
-                                for (idx, entry_id) in entry_ids_to_rescue.iter().enumerate() {
-                                    tx.execute(
-                                        "UPDATE schedule_entries
-                                         SET section_id = ?1, sort_order = ?2
-                                         WHERE id = ?3",
-                                        params![target_all_day_id, next_sort + idx as i64, entry_id],
-                                    )?;
-                                }
-                            }
-                            Some(TrimDaysMode::DeleteEntries) => {}
-                        }
-                    }
-
-                    tx.execute(
-                        "DELETE FROM schedule_days
-                         WHERE id IN (
-                             SELECT id FROM schedule_days
-                             WHERE trip_id = ?1
-                             ORDER BY sort_order DESC
-                             LIMIT ?2
-                         )",
-                        params![input.id, to_remove as i64],
-                    )?;
+    pub fn patch_trip(&self, input: PatchTripInput) -> Result<Trip, VaultError> {
+        if let Some(0) = input.day_count {
+            return Err(VaultError::Validation("Trip must have at least 1 day".into()));
+        }
+        let validated_title = match input.title {
+            Some(raw) => {
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(VaultError::Validation("Trip title cannot be empty".into()));
                 }
+                Some(trimmed)
             }
+            None => None,
+        };
 
-            fetch_trip_by_id(tx, &input.id)
+        self.with_tx(|tx, _effects| {
+            let existing: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT title, start_date FROM trips WHERE id = ?1",
+                    params![input.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let (existing_title, existing_start_date) = existing
+                .ok_or_else(|| VaultError::NotFound(format!("Trip {} not found", input.id)))?;
+
+            let title = validated_title.unwrap_or(existing_title);
+            let start_date = match input.start_date {
+                Some(explicit) => explicit
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                None => existing_start_date,
+            };
+
+            update_trip_in_tx(
+                tx,
+                &input.id,
+                &title,
+                start_date.as_deref(),
+                input.day_count,
+                input.trim_mode,
+            )
         })
     }
 
@@ -320,6 +267,122 @@ impl VaultService {
             fetch_trip_by_id(tx, &input.trip_id)
         })
     }
+}
+
+fn update_trip_in_tx(
+    tx: &Connection,
+    trip_id: &str,
+    title: &str,
+    start_date: Option<&str>,
+    day_count: Option<usize>,
+    trim_mode: Option<TrimDaysMode>,
+) -> Result<Trip, VaultError> {
+    let now = Utc::now().to_rfc3339();
+    let updated_rows = tx.execute(
+        "UPDATE trips SET title = ?1, start_date = ?2, updated_at = ?3 WHERE id = ?4",
+        params![title, start_date, now, trip_id],
+    )?;
+    if updated_rows == 0 {
+        return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
+    }
+
+    if let Some(target_days) = day_count {
+        let current_days: usize = tx.query_row(
+            "SELECT COUNT(*) FROM schedule_days WHERE trip_id = ?1",
+            params![trip_id],
+            |row| row.get::<_, i64>(0),
+        )? as usize;
+
+        if target_days > current_days {
+            for sort_order in current_days..target_days {
+                insert_schedule_day_with_all_day_section(tx, trip_id, sort_order as i64)?;
+            }
+        } else if target_days < current_days {
+            let to_remove = current_days - target_days;
+
+            let last_remaining_day_id: String = tx
+                .query_row(
+                    "SELECT id FROM schedule_days
+                     WHERE trip_id = ?1
+                     ORDER BY sort_order ASC
+                     LIMIT 1 OFFSET ?2",
+                    params![trip_id, (target_days - 1) as i64],
+                    |row| row.get(0),
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        VaultError::Validation("Trip must have at least 1 day".into())
+                    }
+                    other => VaultError::Db(other),
+                })?;
+
+            let mut entry_stmt = tx.prepare(
+                "SELECT e.id
+                 FROM schedule_entries e
+                 JOIN sections s ON s.id = e.section_id
+                 JOIN schedule_days d ON d.id = s.day_id
+                 WHERE d.trip_id = ?1
+                   AND d.id IN (
+                       SELECT id FROM schedule_days
+                       WHERE trip_id = ?1
+                       ORDER BY sort_order DESC
+                       LIMIT ?2
+                   )
+                 ORDER BY d.sort_order ASC, s.sort_order ASC, e.sort_order ASC",
+            )?;
+            let entry_ids_to_rescue: Vec<String> = entry_stmt
+                .query_map(params![trip_id, to_remove as i64], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(entry_stmt);
+
+            if !entry_ids_to_rescue.is_empty() {
+                match trim_mode {
+                    None => {
+                        return Err(VaultError::Validation(
+                            "Trimmed days contain Schedule Entries; choose move_to_last_day_all_day or delete_entries".into(),
+                        ));
+                    }
+                    Some(TrimDaysMode::MoveToLastDayAllDay) => {
+                        let target_all_day_id: String = tx.query_row(
+                            "SELECT id FROM sections
+                             WHERE day_id = ?1 AND is_default_all_day = 1",
+                            params![last_remaining_day_id],
+                            |row| row.get(0),
+                        )?;
+                        let next_sort: i64 = tx.query_row(
+                            "SELECT COALESCE(MAX(sort_order), -1) + 1
+                             FROM schedule_entries
+                             WHERE section_id = ?1",
+                            params![target_all_day_id],
+                            |row| row.get(0),
+                        )?;
+                        for (idx, entry_id) in entry_ids_to_rescue.iter().enumerate() {
+                            tx.execute(
+                                "UPDATE schedule_entries
+                                 SET section_id = ?1, sort_order = ?2
+                                 WHERE id = ?3",
+                                params![target_all_day_id, next_sort + idx as i64, entry_id],
+                            )?;
+                        }
+                    }
+                    Some(TrimDaysMode::DeleteEntries) => {}
+                }
+            }
+
+            tx.execute(
+                "DELETE FROM schedule_days
+                 WHERE id IN (
+                     SELECT id FROM schedule_days
+                     WHERE trip_id = ?1
+                     ORDER BY sort_order DESC
+                     LIMIT ?2
+                 )",
+                params![trip_id, to_remove as i64],
+            )?;
+        }
+    }
+
+    fetch_trip_by_id(tx, trip_id)
 }
 
 pub(super) fn ensure_trip_exists(conn: &Connection, trip_id: &str) -> Result<(), VaultError> {

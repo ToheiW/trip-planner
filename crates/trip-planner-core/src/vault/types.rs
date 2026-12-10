@@ -117,6 +117,17 @@ pub struct UpdateTripInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PatchTripInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub start_date: Option<Option<String>>,
+    pub day_count: Option<usize>,
+    #[serde(default)]
+    pub trim_mode: Option<TrimDaysMode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateStandaloneEntryInput {
     pub section_id: String,
     pub title: String,

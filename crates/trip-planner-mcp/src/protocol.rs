@@ -148,6 +148,15 @@ impl From<VaultError> for ToolError {
     }
 }
 
+pub fn deserialize_optional_nullable<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
 pub fn parse_tool_args<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, ToolError> {
     let normalized = if arguments.is_null() {
         Value::Object(serde_json::Map::new())

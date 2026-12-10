@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use trip_planner_core::vault::{VaultError, VaultService};
+use trip_planner_core::vault::{absolutize_path, expand_tilde_path, VaultError, VaultService};
 
 pub const VAULT_ROOT_ENV_VAR: &str = "TRIP_PLANNER_VAULT_ROOT";
 
@@ -33,6 +33,11 @@ pub fn resolve_from_process_env() -> Result<CliAction, String> {
     )
 }
 
+fn normalize_vault_root_input(raw: &str) -> Result<PathBuf, String> {
+    let expanded = expand_tilde_path(raw).map_err(|err| err.to_string())?;
+    absolutize_path(expanded).map_err(|err| err.to_string())
+}
+
 pub fn parse_cli_and_resolve_vault_root<I, S, FEnv, FDefault>(
     args: I,
     env_lookup: FEnv,
@@ -60,14 +65,14 @@ where
                 if trimmed.is_empty() {
                     return Err("--vault path cannot be empty".to_string());
                 }
-                cli_vault = Some(PathBuf::from(trimmed));
+                cli_vault = Some(normalize_vault_root_input(trimmed)?);
             }
             _ if arg.starts_with("--vault=") => {
                 let trimmed = arg.trim_start_matches("--vault=").trim();
                 if trimmed.is_empty() {
                     return Err("--vault path cannot be empty".to_string());
                 }
-                cli_vault = Some(PathBuf::from(trimmed));
+                cli_vault = Some(normalize_vault_root_input(trimmed)?);
             }
             unknown => {
                 return Err(format!("Unknown argument: {unknown}"));
@@ -84,10 +89,12 @@ where
         .filter(|value| !value.is_empty())
     {
         return Ok(CliAction::Run {
-            vault_root: PathBuf::from(env_path),
+            vault_root: normalize_vault_root_input(&env_path)?,
         });
     }
 
-    let vault_root = default_vault_root().map_err(|err| err.to_string())?;
+    let vault_root = default_vault_root()
+        .and_then(absolutize_path)
+        .map_err(|err| err.to_string())?;
     Ok(CliAction::Run { vault_root })
 }

@@ -5,14 +5,15 @@ use serde_json::{json, Value};
 use trip_planner_core::vault::VaultService;
 
 use crate::protocol::{
-    JsonRpcRequest, JsonRpcResponse, ToolCallResult, INVALID_PARAMS, INVALID_REQUEST,
-    JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
+    JsonRpcResponse, ToolCallResult, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION,
+    METHOD_NOT_FOUND, PARSE_ERROR,
 };
-use crate::tools::ToolRegistry;
+use crate::tools::images::RemoteImagePolicy;
+use crate::tools::{ToolContext, ToolRegistry};
 
 pub const SERVER_NAME: &str = "trip-planner-mcp";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
 pub const SERVER_INSTRUCTIONS: &str = "\
@@ -41,6 +42,7 @@ struct CallToolParams {
 pub struct McpServer {
     vault: VaultService,
     registry: ToolRegistry,
+    remote_image_policy: RemoteImagePolicy,
 }
 
 impl McpServer {
@@ -48,6 +50,16 @@ impl McpServer {
         Self {
             vault,
             registry: ToolRegistry::with_default_tools(),
+            remote_image_policy: RemoteImagePolicy::default(),
+        }
+    }
+
+    #[cfg(any(test, debug_assertions))]
+    pub fn with_remote_image_policy(vault: VaultService, policy: RemoteImagePolicy) -> Self {
+        Self {
+            vault,
+            registry: ToolRegistry::with_default_tools(),
+            remote_image_policy: policy,
         }
     }
 
@@ -81,43 +93,97 @@ impl McpServer {
     }
 
     pub fn handle_request_line(&self, line: &str) -> Option<String> {
-        let response = match serde_json::from_str::<JsonRpcRequest>(line) {
-            Ok(req) => self.handle_request(req)?,
-            Err(err) => JsonRpcResponse::error(
-                Value::Null,
-                PARSE_ERROR,
-                format!("Failed to parse JSON-RPC message: {err}"),
-            ),
+        let raw_value: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(err) => {
+                let response = JsonRpcResponse::error(
+                    Value::Null,
+                    PARSE_ERROR,
+                    format!("Failed to parse JSON-RPC message: {err}"),
+                );
+                return Some(
+                    serde_json::to_string(&response)
+                        .expect("JsonRpcResponse serialization cannot fail"),
+                );
+            }
         };
+
+        let response = self.handle_raw_value(raw_value)?;
         Some(serde_json::to_string(&response).expect("JsonRpcResponse serialization cannot fail"))
     }
 
-    fn handle_request(&self, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
-        if let Some(version) = req.jsonrpc.as_deref() {
-            if version != JSONRPC_VERSION {
-                return req.id.map(|id| {
-                    JsonRpcResponse::error(
-                        id,
-                        INVALID_REQUEST,
-                        format!("Unsupported jsonrpc version: {version}"),
-                    )
-                });
+    fn handle_raw_value(&self, raw: Value) -> Option<JsonRpcResponse> {
+        let Value::Object(mut obj) = raw else {
+            return Some(JsonRpcResponse::error(
+                Value::Null,
+                INVALID_REQUEST,
+                "JSON-RPC message must be a JSON object",
+            ));
+        };
+
+        let has_id = obj.contains_key("id");
+        let raw_id = obj.remove("id");
+
+        let valid_id = match raw_id {
+            None => None,
+            Some(Value::String(s)) => Some(Value::String(s)),
+            Some(Value::Number(n)) => Some(Value::Number(n)),
+            Some(_) => {
+                return Some(JsonRpcResponse::error(
+                    Value::Null,
+                    INVALID_REQUEST,
+                    "JSON-RPC id must be a string or number (not null)",
+                ));
+            }
+        };
+
+        let error_id = valid_id.clone().unwrap_or(Value::Null);
+
+        match obj.get("jsonrpc").and_then(Value::as_str) {
+            Some(JSONRPC_VERSION) => {}
+            Some(other) => {
+                return Some(JsonRpcResponse::error(
+                    error_id,
+                    INVALID_REQUEST,
+                    format!("Unsupported jsonrpc version: {other}"),
+                ));
+            }
+            None => {
+                return Some(JsonRpcResponse::error(
+                    error_id,
+                    INVALID_REQUEST,
+                    "Missing or non-string \"jsonrpc\" field (must be \"2.0\")",
+                ));
             }
         }
 
-        // JSON-RPC notifications have no id and MUST NOT produce a response.
-        let Some(id) = req.id else {
-            return None;
+        let method = match obj.get("method").and_then(Value::as_str) {
+            Some(m) if !m.is_empty() => m.to_string(),
+            _ => {
+                return Some(JsonRpcResponse::error(
+                    error_id,
+                    INVALID_REQUEST,
+                    "Missing or invalid \"method\" field",
+                ));
+            }
         };
 
-        let response = match req.method.as_str() {
-            "initialize" => self.handle_initialize(id, req.params),
+        let params = obj.remove("params");
+
+        // JSON-RPC notifications omit "id" entirely and MUST NOT produce a response.
+        if !has_id {
+            return None;
+        }
+        let id = valid_id.expect("has_id implies valid_id is Some");
+
+        let response = match method.as_str() {
+            "initialize" => self.handle_initialize(id, params),
             "ping" => JsonRpcResponse::success(id, json!({})),
             "tools/list" => {
                 let tools = self.registry.definitions();
                 JsonRpcResponse::success(id, json!({ "tools": tools }))
             }
-            "tools/call" => self.handle_tools_call(id, req.params),
+            "tools/call" => self.handle_tools_call(id, params),
             other => {
                 JsonRpcResponse::error(id, METHOD_NOT_FOUND, format!("Method not found: {other}"))
             }
@@ -167,9 +233,13 @@ impl McpServer {
             }
         };
 
+        let ctx = ToolContext {
+            vault: &self.vault,
+            remote_image_policy: self.remote_image_policy,
+        };
         let Some(result) = self
             .registry
-            .call(&self.vault, &call_params.name, call_params.arguments)
+            .call(&ctx, &call_params.name, call_params.arguments)
         else {
             return JsonRpcResponse::error(
                 id,

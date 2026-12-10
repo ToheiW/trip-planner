@@ -697,9 +697,10 @@ fn attach_card_image_downloads_valid_remote_images_and_rejects_invalid_payloads_
         })
         .unwrap();
 
-    let server = McpServer::new(vault);
-
-    // 1. Reject non-HTTP(S) schemes and invalid URLs without mutating Vault
+    let server = McpServer::with_remote_image_policy(
+        vault,
+        trip_planner_mcp::tools::images::RemoteImagePolicy::with_loopback_for_tests(),
+    );
     for (req_id, bad_url) in [
         (1, "file:///etc/passwd"),
         (2, "ftp://127.0.0.1/photo.png"),
@@ -837,6 +838,7 @@ fn attach_card_image_downloads_valid_remote_images_and_rejects_invalid_payloads_
     let policy = trip_planner_mcp::tools::images::RemoteImagePolicy {
         timeout: std::time::Duration::from_millis(200),
         max_bytes: trip_planner_mcp::tools::images::MAX_REMOTE_IMAGE_BYTES,
+        allow_loopback_for_tests: true,
     };
     let timeout_err = trip_planner_mcp::tools::images::fetch_remote_image_with_policy(
         &http.url("/slow.png"),
@@ -880,7 +882,10 @@ fn create_cards_and_create_group_support_local_and_remote_images_with_atomic_rol
     let local_jpg = tmp.path().join("nested_card.jpg");
     fs::write(&local_jpg, &jpg_bytes).unwrap();
 
-    let server = McpServer::new(vault);
+    let server = McpServer::with_remote_image_policy(
+        vault,
+        trip_planner_mcp::tools::images::RemoteImagePolicy::with_loopback_for_tests(),
+    );
 
     // 1. Atomic rollback tests for create_cards: ZERO cards and ZERO asset files persisted
     let rollback_cases = [
@@ -1143,4 +1148,192 @@ fn create_cards_and_create_group_support_local_and_remote_images_with_atomic_rol
             );
         }
     }
+}
+
+#[test]
+fn ssrf_guard_blocks_private_loopback_link_local_cgnat_mapped_ipv6_and_private_redirects() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let vault = VaultService::open(vault_root).unwrap();
+    let trip = vault
+        .create_trip(CreateTripInput {
+            title: "SSRF Test".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let card = vault
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Target Card".into()),
+            notes: None,
+            source_url: None,
+            pos_x: 0.0,
+            pos_y: 0.0,
+        })
+        .unwrap();
+
+    // Default McpServer::new MUST reject all loopback/private/link-local/CGNAT/mapped-IPv6 targets
+    let server = McpServer::new(vault);
+    for (req_id, url) in [
+        (1, "http://127.0.0.1:9/secret.png"),
+        (2, "http://localhost:9/secret.png"),
+        (3, "http://[::1]:9/secret.png"),
+        (4, "http://169.254.169.254/latest/meta-data/"),
+        (5, "http://10.0.0.1/internal.png"),
+        (6, "http://172.16.0.1/internal.png"),
+        (7, "http://192.168.1.1/router.png"),
+        (8, "http://100.64.0.1/cgnat.png"),
+        (9, "http://[::ffff:127.0.0.1]:9/mapped.png"),
+        (10, "http://[::ffff:169.254.169.254]/mapped-meta.png"),
+        (11, "http://[fc00::1]/ula.png"),
+        (12, "http://[fe80::1]/link-local.png"),
+    ] {
+        let err = assert_tool_error(&call_tool(
+            &server,
+            req_id,
+            "attach_card_image",
+            json!({ "card_id": card.id, "image_url": url }),
+        ));
+        assert!(
+            err.to_lowercase().contains("private")
+                || err.to_lowercase().contains("loopback")
+                || err.to_lowercase().contains("non-public"),
+            "expected SSRF block error for {url}, got: {err}"
+        );
+    }
+
+    // Even when allow_loopback_for_tests is true, redirecting from loopback to cloud metadata or RFC1918 MUST be blocked!
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let req = String::from_utf8_lossy(&buf);
+                let target = if req.contains("/to-metadata") {
+                    "http://169.254.169.254/latest/meta-data/"
+                } else {
+                    "http://10.0.0.5/internal.png"
+                };
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let loopback_policy = trip_planner_mcp::tools::images::RemoteImagePolicy::with_loopback_for_tests();
+    for route in ["/to-metadata", "/to-rfc1918"] {
+        let err = trip_planner_mcp::tools::images::fetch_remote_image_with_policy(
+            &format!("http://127.0.0.1:{port}{route}"),
+            &loopback_policy,
+        )
+        .expect_err("redirect to private/metadata IP must be blocked");
+        assert!(
+            err.message().to_lowercase().contains("private")
+                || err.message().to_lowercase().contains("non-public"),
+            "expected private IP redirect error for {route}, got: {}",
+            err.message()
+        );
+    }
+    let _ = handle.join();
+}
+
+#[test]
+fn create_cards_and_create_group_validate_scalars_ids_and_batch_caps_before_image_downloads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        while !stop_clone.load(Ordering::Relaxed) {
+            if let Ok((_stream, _)) = listener.accept() {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let vault = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = vault
+        .create_trip(CreateTripInput {
+            title: "Prevalidate".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+
+    let server = McpServer::with_remote_image_policy(
+        vault,
+        trip_planner_mcp::tools::images::RemoteImagePolicy::with_loopback_for_tests(),
+    );
+    let probe_url = format!("http://127.0.0.1:{port}/should-not-be-fetched.png");
+
+    // 1. Missing trip_id in create_cards -> must fail BEFORE any HTTP fetch
+    let _ = assert_tool_error(&call_tool(
+        &server,
+        1,
+        "create_cards",
+        json!({
+            "trip_id": "non-existent-trip",
+            "cards": [{ "title": "A", "image_url": probe_url }]
+        }),
+    ));
+    // 2. Missing group_id in create_cards -> must fail BEFORE any HTTP fetch
+    let _ = assert_tool_error(&call_tool(
+        &server,
+        2,
+        "create_cards",
+        json!({
+            "trip_id": trip.id,
+            "group_id": "non-existent-group",
+            "cards": [{ "title": "A", "image_url": probe_url }]
+        }),
+    ));
+    // 3. Invalid color in create_group -> must fail BEFORE any HTTP fetch
+    let _ = assert_tool_error(&call_tool(
+        &server,
+        3,
+        "create_group",
+        json!({
+            "trip_id": trip.id,
+            "title": "Bad Color",
+            "color": "neon-magenta",
+            "cards": [{ "title": "A", "image_url": probe_url }]
+        }),
+    ));
+    // 4. Exceeding MAX_BATCH_CARDS -> must fail BEFORE any HTTP fetch
+    let too_many: Vec<Value> = (0..51)
+        .map(|i| json!({ "title": format!("C{i}"), "image_url": probe_url }))
+        .collect();
+    let cap_err = assert_tool_error(&call_tool(
+        &server,
+        4,
+        "create_cards",
+        json!({
+            "trip_id": trip.id,
+            "cards": too_many
+        }),
+    ));
+    assert!(cap_err.to_lowercase().contains("maximum"));
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "No remote HTTP requests should execute before scalar/entity/batch validation passes"
+    );
 }
