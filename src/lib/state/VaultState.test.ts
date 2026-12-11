@@ -1037,6 +1037,8 @@ describe("VaultState", () => {
     vault.setActiveTab("schedule");
     expect(vault.activeTab).toBe("schedule");
     vault.toggleActiveTab();
+    expect(vault.activeTab).toBe("map");
+    vault.toggleActiveTab();
     expect(vault.activeTab).toBe("canvas");
 
     const day3 = await vault.addDay();

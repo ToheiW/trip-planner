@@ -17,7 +17,9 @@
     parseMajorAmountToMinor,
   } from "./lib/domain/budget";
   import Canvas from "./lib/components/Canvas.svelte";
+  import MapView from "./lib/components/MapView.svelte";
   import ScheduleBoard from "./lib/components/ScheduleBoard.svelte";
+  import type { WorkspaceTab } from "./lib/domain/types";
   import { VaultState } from "./lib/state/VaultState.svelte";
   import { setVaultContext } from "./lib/state/vaultContext";
 
@@ -76,6 +78,9 @@
 
   let canvasTabEl = $state<HTMLButtonElement | null>(null);
   let scheduleTabEl = $state<HTMLButtonElement | null>(null);
+  let mapTabEl = $state<HTMLButtonElement | null>(null);
+
+  const WORKSPACE_TABS: readonly WorkspaceTab[] = ["canvas", "schedule", "map"];
 
   function handleWorkspaceTabKeyDown(event: KeyboardEvent) {
     if (
@@ -85,18 +90,24 @@
       event.key === "End"
     ) {
       event.preventDefault();
-      let nextTab: "canvas" | "schedule";
+      let nextTab: WorkspaceTab;
       if (event.key === "Home") {
         nextTab = "canvas";
       } else if (event.key === "End") {
-        nextTab = "schedule";
+        nextTab = "map";
       } else {
-        nextTab = vault.activeTab === "canvas" ? "schedule" : "canvas";
+        const currentIndex = WORKSPACE_TABS.indexOf(vault.activeTab);
+        const delta = event.key === "ArrowRight" ? 1 : -1;
+        nextTab =
+          WORKSPACE_TABS[
+            (currentIndex + delta + WORKSPACE_TABS.length) % WORKSPACE_TABS.length
+          ];
       }
       vault.setActiveTab(nextTab);
       queueMicrotask(() => {
         if (nextTab === "canvas") canvasTabEl?.focus();
-        else scheduleTabEl?.focus();
+        else if (nextTab === "schedule") scheduleTabEl?.focus();
+        else mapTabEl?.focus();
       });
     }
   }
@@ -333,7 +344,7 @@
     };
   });
 
-  // Shell keyboard accelerators: Cmd/Ctrl+\ (sidebar), Cmd/Ctrl+. (Canvas / Schedule toggle)
+  // Shell keyboard accelerators: Cmd/Ctrl+\ (sidebar), Cmd/Ctrl+1/2/3 (tabs), Cmd/Ctrl+. (cycle tabs)
   $effect(() => {
     const handleShellShortcut = (event: KeyboardEvent) => {
       if (anyModalOpen) return;
@@ -345,6 +356,15 @@
       if (event.key === "\\") {
         event.preventDefault();
         sidebarCollapsed = !sidebarCollapsed;
+      } else if (vault.activeTrip && event.key === "1") {
+        event.preventDefault();
+        vault.setActiveTab("canvas");
+      } else if (vault.activeTrip && event.key === "2") {
+        event.preventDefault();
+        vault.setActiveTab("schedule");
+      } else if (vault.activeTrip && event.key === "3") {
+        event.preventDefault();
+        vault.setActiveTab("map");
       } else if (event.key === "." && vault.activeTrip) {
         event.preventDefault();
         vault.toggleActiveTab();
@@ -817,7 +837,7 @@
             aria-selected={vault.activeTab === "canvas"}
             aria-controls="workspace-panel-canvas"
             tabindex={vault.activeTab === "canvas" ? 0 : -1}
-            title="Canvas (⌘.)"
+            title="Canvas (⌘1)"
             onclick={() => vault.setActiveTab("canvas")}
             onkeydown={handleWorkspaceTabKeyDown}
             class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {vault.activeTab === 'canvas'
@@ -850,7 +870,7 @@
             aria-selected={vault.activeTab === "schedule"}
             aria-controls="workspace-panel-schedule"
             tabindex={vault.activeTab === "schedule" ? 0 : -1}
-            title="Schedule (⌘.)"
+            title="Schedule (⌘2)"
             onclick={() => vault.setActiveTab("schedule")}
             onkeydown={handleWorkspaceTabKeyDown}
             class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {vault.activeTab === 'schedule'
@@ -882,6 +902,38 @@
                 {totalScheduledEntries}
               </span>
             {/if}
+          </button>
+
+          <button
+            bind:this={mapTabEl}
+            id="workspace-tab-map"
+            type="button"
+            role="tab"
+            aria-selected={vault.activeTab === "map"}
+            aria-controls="workspace-panel-map"
+            tabindex={vault.activeTab === "map" ? 0 : -1}
+            title="Map (⌘3)"
+            onclick={() => vault.setActiveTab("map")}
+            onkeydown={handleWorkspaceTabKeyDown}
+            class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {vault.activeTab === 'map'
+              ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] font-semibold shadow-[var(--shadow-xs)]'
+              : 'text-[var(--ink-secondary)] font-medium hover:text-[var(--ink-primary)]'}"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-3.5 h-3.5 shrink-0 {vault.activeTab === 'map' ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}"
+            >
+              <polygon points="1.75,3.5 5.75,2.25 10.25,3.75 14.25,2.5 14.25,12.5 10.25,13.75 5.75,12.25 1.75,13.5" />
+              <line x1="5.75" y1="2.25" x2="5.75" y2="12.25" />
+              <line x1="10.25" y1="3.75" x2="10.25" y2="13.75" />
+            </svg>
+            <span>Map</span>
           </button>
         </div>
 
@@ -937,7 +989,7 @@
         >
           <Canvas />
         </div>
-      {:else}
+      {:else if vault.activeTab === "schedule"}
         <div
           id="workspace-panel-schedule"
           role="tabpanel"
@@ -945,6 +997,15 @@
           class="flex-1 flex min-h-0 overflow-hidden"
         >
           <ScheduleBoard />
+        </div>
+      {:else}
+        <div
+          id="workspace-panel-map"
+          role="tabpanel"
+          aria-labelledby="workspace-tab-map"
+          class="flex-1 flex min-h-0 overflow-hidden"
+        >
+          <MapView modalOpen={anyModalOpen} />
         </div>
       {/if}
     {:else}

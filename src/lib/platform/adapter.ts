@@ -17,9 +17,12 @@ import type {
   Group,
   LocationSearchRegion,
   LocationSearchResult,
+  MapRegion,
   MoveCardInput,
   MoveGroupInput,
   MoveScheduleEntryInput,
+  NativeMapEvent,
+  NativeMapSyncInput,
   RouteEstimate,
   RoutePairQuery,
   ScheduleDay,
@@ -117,6 +120,17 @@ export interface MapOperations {
   ): Promise<LocationSearchResult[]>;
   resolveRoute(query: RoutePairQuery): Promise<RouteEstimate>;
   getCachedRoutes(queries: RoutePairQuery[]): Promise<RouteEstimate[]>;
+  readonly nativeMapSupported?: boolean;
+  syncNativeMap?(input: NativeMapSyncInput): Promise<void>;
+  hideNativeMap?(): Promise<void>;
+  fitNativeMap?(region: MapRegion, animated?: boolean): Promise<void>;
+  focusNativeMapMarker?(
+    markerId: string,
+    latitude: number,
+    longitude: number,
+    animated?: boolean,
+  ): Promise<void>;
+  onNativeMapEvent?(handler: (event: NativeMapEvent) => void): () => void;
 }
 
 export interface FrontendServices {

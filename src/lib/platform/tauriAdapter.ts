@@ -27,9 +27,12 @@ import type {
   Group,
   LocationSearchRegion,
   LocationSearchResult,
+  MapRegion,
   MoveCardInput,
   MoveGroupInput,
   MoveScheduleEntryInput,
+  NativeMapEvent,
+  NativeMapSyncInput,
   RouteEstimate,
   RoutePairQuery,
   ScheduleDay,
@@ -215,7 +218,12 @@ export function createTauriServices(): FrontendServices {
       }),
   };
 
+  const isMacPlatform =
+    typeof navigator !== "undefined" &&
+    /Mac/i.test(navigator.platform || navigator.userAgent);
+
   const maps: MapOperations = {
+    nativeMapSupported: isMacPlatform,
     searchLocations: (query: string, region?: LocationSearchRegion | null) =>
       invoke<LocationSearchResult[]>("search_locations", {
         query,
@@ -225,6 +233,47 @@ export function createTauriServices(): FrontendServices {
       invoke<RouteEstimate>("resolve_route", { query }),
     getCachedRoutes: (queries: RoutePairQuery[]) =>
       invoke<RouteEstimate[]>("get_cached_routes", { queries }),
+    syncNativeMap: (input: NativeMapSyncInput) =>
+      invoke<void>("sync_native_map", { input }),
+    hideNativeMap: () => invoke<void>("hide_native_map"),
+    fitNativeMap: (region: MapRegion, animated = true) =>
+      invoke<void>("fit_native_map", { region, animated }),
+    focusNativeMapMarker: (
+      markerId: string,
+      latitude: number,
+      longitude: number,
+      animated = true,
+    ) =>
+      invoke<void>("focus_native_map_marker", {
+        markerId,
+        latitude,
+        longitude,
+        animated,
+      }),
+    onNativeMapEvent: (handler: (event: NativeMapEvent) => void) => {
+      let unlisten: (() => void) | null = null;
+      let disposed = false;
+      void listen<NativeMapEvent>("native-map-event", (event) => {
+        if (!disposed) handler(event.payload);
+      })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlisten = fn;
+          }
+        })
+        .catch(() => {
+          // Ignore listener cleanup races during webview teardown.
+        });
+      return () => {
+        disposed = true;
+        if (unlisten) {
+          unlisten();
+          unlisten = null;
+        }
+      };
+    },
   };
 
   return { vault, desktop, itinerary, maps };

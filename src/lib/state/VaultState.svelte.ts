@@ -19,6 +19,9 @@ import type {
   Location,
   LocationSearchRegion,
   LocationSearchResult,
+  MapCategoryFilter,
+  MapScopeFilter,
+  MapStyle,
   MoveCardInput,
   MoveGroupInput,
   MoveScheduleEntryInput,
@@ -66,6 +69,15 @@ import {
 } from "../canvas/bounds";
 import { parseClipboardContent } from "../canvas/clipboard";
 import type { FrontendServices } from "../platform/adapter";
+
+export interface MapSessionState {
+  scopeFilter: MapScopeFilter;
+  categoryFilter: MapCategoryFilter;
+  mapStyle: MapStyle;
+  panelCollapsed: boolean;
+  selectedMarkerId: string | null;
+  fittedKey: string | null;
+}
 
 export interface CardScheduleSummary {
   badge: string | null;
@@ -146,6 +158,7 @@ export class VaultState {
   inFlightRouteKeys = $state<Set<string>>(new Set());
 
   private canvasCameraByTrip = new Map<string, { panX: number; panY: number; zoom: number }>();
+  private mapSessionByTrip = new Map<string, MapSessionState>();
 
   private requestSequence = 0;
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1039,6 +1052,7 @@ export class VaultState {
     try {
       await this.services.vault.deleteTrip(tripId);
       this.canvasCameraByTrip.delete(tripId);
+      this.mapSessionByTrip.delete(tripId);
       this.trips = this.trips.filter((trip) => trip.id !== tripId);
       if (this.activeTripId === tripId) await this.selectTrip(this.trips[0]?.id ?? null);
     } finally {
@@ -1073,12 +1087,36 @@ export class VaultState {
     this.canvasCameraByTrip.set(tripId, { ...camera });
   }
 
+  getMapSession(tripId: string): MapSessionState {
+    const existing = this.mapSessionByTrip.get(tripId);
+    if (existing) return existing;
+    return {
+      scopeFilter: "all",
+      categoryFilter: null,
+      mapStyle: "standard",
+      panelCollapsed: false,
+      selectedMarkerId: null,
+      fittedKey: null,
+    };
+  }
+
+  setMapSession(tripId: string, patch: Partial<MapSessionState>): MapSessionState {
+    const next: MapSessionState = {
+      ...this.getMapSession(tripId),
+      ...patch,
+    };
+    this.mapSessionByTrip.set(tripId, next);
+    return next;
+  }
+
   setActiveTab(tab: WorkspaceTab): void {
     this.activeTab = tab;
   }
 
   toggleActiveTab(): void {
-    this.activeTab = this.activeTab === "canvas" ? "schedule" : "canvas";
+    if (this.activeTab === "canvas") this.activeTab = "schedule";
+    else if (this.activeTab === "schedule") this.activeTab = "map";
+    else this.activeTab = "canvas";
   }
 
   setCanvasCategoryFilter(filter: CanvasCategoryFilter): void {

@@ -5,6 +5,7 @@ use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
 
+use crate::mapview::{NativeMapRegion, NativeMapState, NativeMapSyncInput};
 use crate::vault::{
     haversine_meters, normalize_polyline, validate_coordinates, AttachImageBytesInput,
     AttachImageFileInput, Card, Category, CreateCardFromImageBytesInput,
@@ -746,4 +747,43 @@ pub fn print_itinerary_pdf(
 
     let _ = window.set_focus();
     Ok(())
+}
+
+#[tauri::command]
+pub fn sync_native_map(
+    window: tauri::WebviewWindow,
+    map_state: State<'_, NativeMapState>,
+    input: NativeMapSyncInput,
+) -> Result<(), String> {
+    map_state.sync(&window, input)
+}
+
+#[tauri::command]
+pub fn hide_native_map(
+    window: tauri::WebviewWindow,
+    map_state: State<'_, NativeMapState>,
+) -> Result<(), String> {
+    map_state.hide(&window)
+}
+
+#[tauri::command]
+pub fn fit_native_map(
+    window: tauri::WebviewWindow,
+    map_state: State<'_, NativeMapState>,
+    region: NativeMapRegion,
+    animated: bool,
+) -> Result<(), String> {
+    map_state.fit_region(&window, region, animated)
+}
+
+#[tauri::command]
+pub fn focus_native_map_marker(
+    window: tauri::WebviewWindow,
+    map_state: State<'_, NativeMapState>,
+    marker_id: String,
+    latitude: f64,
+    longitude: f64,
+    animated: bool,
+) -> Result<(), String> {
+    map_state.focus_marker(&window, marker_id, latitude, longitude, animated)
 }

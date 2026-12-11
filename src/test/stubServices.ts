@@ -124,8 +124,14 @@ export function createStubServices(scenario: StubScenario = {}): FrontendService
       ...scenario.itinerary,
     }),
     maps: methodProxy("Maps", {
+      nativeMapSupported: false,
       searchLocations: async () => [],
       getCachedRoutes: async () => [],
+      syncNativeMap: async () => undefined,
+      hideNativeMap: async () => undefined,
+      fitNativeMap: async () => undefined,
+      focusNativeMapMarker: async () => undefined,
+      onNativeMapEvent: () => () => {},
       resolveRoute: async (query: RoutePairQuery): Promise<RouteEstimate> => {
         const dist = haversineMeters(
           query.originLat,

@@ -130,9 +130,11 @@ describe("Trip Planner App Shell", () => {
     const tablist = screen.getByRole("tablist", { name: /Trip workspace views/i });
     const canvasTab = within(tablist).getByRole("tab", { name: /^Canvas$/i });
     const scheduleTab = within(tablist).getByRole("tab", { name: /Schedule/i });
+    const mapTab = within(tablist).getByRole("tab", { name: /^Map$/i });
 
     expect(canvasTab).toHaveAttribute("aria-selected", "true");
     expect(scheduleTab).toHaveAttribute("aria-selected", "false");
+    expect(mapTab).toHaveAttribute("aria-selected", "false");
     expect(scheduleTab).toHaveTextContent("1");
     expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
 
@@ -148,7 +150,10 @@ describe("Trip Planner App Shell", () => {
     await fireEvent.click(screen.getByRole("button", { name: /Flexible Trip/i }));
     expect(await screen.findByRole("region", { name: /^Day 1$/i })).toBeInTheDocument();
 
-    // Cmd+. toggles back to Canvas and back to Schedule
+    // Cmd+. cycles Schedule -> Map -> Canvas -> Schedule
+    await fireEvent.keyDown(window, { key: ".", metaKey: true });
+    expect(mapTab).toHaveAttribute("aria-selected", "true");
+
     await fireEvent.keyDown(window, { key: ".", metaKey: true });
     expect(canvasTab).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByTestId("canvas-surface")).toBeInTheDocument();

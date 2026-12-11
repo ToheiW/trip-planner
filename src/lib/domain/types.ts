@@ -135,8 +135,61 @@ export interface TripSnapshot {
   scheduleDays: ScheduleDay[];
 }
 
-export type WorkspaceTab = "canvas" | "schedule";
+export type WorkspaceTab = "canvas" | "schedule" | "map";
 export type CanvasCategoryFilter = string | "uncategorized" | null;
+export type MapScopeFilter = "all" | "unscheduled" | string;
+export type MapCategoryFilter = CanvasCategoryFilter;
+export type MapStyle = "standard" | "satellite" | "hybrid";
+
+export interface MapRegion {
+  centerLat: number;
+  centerLng: number;
+  spanLatDelta: number;
+  spanLngDelta: number;
+}
+
+export interface NativeMapRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type NativeMapDisplayPriority = "low" | "high" | "required";
+
+export interface NativeMapMarker {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  latitude: number;
+  longitude: number;
+  categoryColor: string | null;
+  scheduled: boolean;
+  glyphText: string | null;
+  displayPriority: NativeMapDisplayPriority;
+  clusteringIdentifier: string | null;
+}
+
+export interface NativeMapPolyline {
+  id: string;
+  coordinates: Array<[number, number]>;
+  dashed: boolean;
+  highlighted: boolean;
+  dimmed: boolean;
+}
+
+export interface NativeMapSyncInput {
+  visible: boolean;
+  rect: NativeMapRect;
+  style: MapStyle;
+  markers: NativeMapMarker[];
+  polylines: NativeMapPolyline[];
+  selectedMarkerId: string | null;
+}
+
+export type NativeMapEvent =
+  | { kind: "marker_selected"; markerId: string }
+  | { kind: "background_clicked" };
 
 export interface CreateTripInput {
   title: string;

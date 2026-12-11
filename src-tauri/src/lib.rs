@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod mapview;
 pub use trip_planner_core::{itinerary, vault};
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +26,7 @@ pub fn run() {
 
     let app = builder
         .manage(service)
+        .manage(mapview::NativeMapState::default())
         .setup(move |app| {
             spawn_vault_watcher(app.handle().clone(), Arc::clone(&watcher_flag));
             Ok(())
@@ -85,13 +87,18 @@ pub fn run() {
             commands::pick_image_files,
             commands::save_itinerary_html,
             commands::print_itinerary_pdf,
+            commands::sync_native_map,
+            commands::hide_native_map,
+            commands::fit_native_map,
+            commands::focus_native_map_marker,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(move |_handle, event| {
+    app.run(move |handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
             stop_watcher.store(true, Ordering::Relaxed);
+            handle.state::<mapview::NativeMapState>().destroy();
         }
     });
 }
