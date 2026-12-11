@@ -5,6 +5,7 @@ import type {
   DesktopOperations,
   FrontendServices,
   ItineraryOperations,
+  MapOperations,
   VaultPersistence,
 } from "./adapter";
 import type {
@@ -24,9 +25,13 @@ import type {
   DeleteCardMode,
   ExportItineraryInput,
   Group,
+  LocationSearchRegion,
+  LocationSearchResult,
   MoveCardInput,
   MoveGroupInput,
   MoveScheduleEntryInput,
+  RouteEstimate,
+  RoutePairQuery,
   ScheduleDay,
   ScheduleEntry,
   Section,
@@ -35,13 +40,16 @@ import type {
   UpdateCardCategoryInput,
   UpdateCardImageFitInput,
   UpdateCardInput,
+  UpdateCardLocationInput,
   UpdateCardPositionInput,
+  UpdateCardPriceInput,
   UpdateCardSizeInput,
   UpdateCategoryInput,
   UpdateGroupInput,
   UpdateGroupPositionInput,
   UpdateGroupWrapWidthInput,
   UpdateScheduleEntryInput,
+  UpdateScheduleEntryTravelModeInput,
   UpdateTripCameraInput,
   UpdateTripInput,
 } from "../domain/types";
@@ -88,6 +96,8 @@ export function createTauriServices(): FrontendServices {
       invoke<ScheduleEntry>("create_linked_entry", { input }),
     updateScheduleEntry: (input: UpdateScheduleEntryInput) =>
       invoke<ScheduleEntry>("update_schedule_entry", { input }),
+    updateScheduleEntryTravelMode: (input: UpdateScheduleEntryTravelModeInput) =>
+      invoke<ScheduleEntry>("update_schedule_entry_travel_mode", { input }),
     deleteScheduleEntry: (entryId: string) =>
       invoke<void>("delete_schedule_entry", { entryId }),
     moveScheduleEntry: (input: MoveScheduleEntryInput) =>
@@ -99,6 +109,10 @@ export function createTauriServices(): FrontendServices {
     updateCard: (input: UpdateCardInput) => invoke<Card>("update_card", { input }),
     updateCardCategory: (input: UpdateCardCategoryInput) =>
       invoke<Card>("update_card_category", { input }),
+    updateCardPrice: (input: UpdateCardPriceInput) =>
+      invoke<Card>("update_card_price", { input }),
+    updateCardLocation: (input: UpdateCardLocationInput) =>
+      invoke<Card>("update_card_location", { input }),
     updateCardPosition: (input: UpdateCardPositionInput) =>
       invoke<Card>("update_card_position", { input }),
     deleteCard: (cardId: string, mode?: DeleteCardMode) =>
@@ -190,14 +204,28 @@ export function createTauriServices(): FrontendServices {
       invoke<string | null>("save_itinerary_html", {
         tripId: input.tripId,
         includeBackupIdeas: input.includeBackupIdeas,
+        includeBudget: input.includeBudget ?? false,
         defaultFilename: input.defaultFilename ?? "itinerary.html",
       }),
     printItineraryPdf: (input: ExportItineraryInput) =>
       invoke<void>("print_itinerary_pdf", {
         tripId: input.tripId,
         includeBackupIdeas: input.includeBackupIdeas,
+        includeBudget: input.includeBudget ?? false,
       }),
   };
 
-  return { vault, desktop, itinerary };
+  const maps: MapOperations = {
+    searchLocations: (query: string, region?: LocationSearchRegion | null) =>
+      invoke<LocationSearchResult[]>("search_locations", {
+        query,
+        region: region ?? null,
+      }),
+    resolveRoute: (query: RoutePairQuery) =>
+      invoke<RouteEstimate>("resolve_route", { query }),
+    getCachedRoutes: (queries: RoutePairQuery[]) =>
+      invoke<RouteEstimate[]>("get_cached_routes", { queries }),
+  };
+
+  return { vault, desktop, itinerary, maps };
 }

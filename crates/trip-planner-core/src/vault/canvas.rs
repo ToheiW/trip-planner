@@ -9,6 +9,7 @@ use super::assets::{
     resolve_vault_asset_path,
 };
 use super::bounds::{canvas_bounds, validate_group_wrap_width};
+use super::budget::validate_price_bounds;
 use super::layout::{
     estimate_card_fields_footprint, estimate_card_footprint, estimate_group_footprint,
     estimate_planned_group_tree_footprint, estimate_root_footprints,
@@ -18,6 +19,7 @@ use super::layout::{
     DEFAULT_CARD_WIDTH, DEFAULT_GROUP_WRAP_WIDTH,
 };
 use super::categories::ensure_category_in_trip;
+use super::location::{location_from_columns, validate_optional_location, Location};
 use super::schedule::reindex_section_entries;
 use super::trips::ensure_trip_exists;
 use super::types::{
@@ -26,8 +28,9 @@ use super::types::{
     CreateCardsBatchInput, CreateGroupInput, CreateGroupNodeInput, CreateGroupTreeInput,
     CreatedGroupTree, DeleteCardMode, DeleteGroupResult, Group, MoveCardInput, MoveGroupInput,
     PreloadedImage, UpdateCardCategoryInput, UpdateCardFieldsInput, UpdateCardImageFitInput,
-    UpdateCardInput, UpdateCardPositionInput, UpdateCardSizeInput, UpdateGroupFieldsInput,
-    UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput, VaultError,
+    UpdateCardInput, UpdateCardLocationInput, UpdateCardPositionInput, UpdateCardPriceInput,
+    UpdateCardSizeInput, UpdateGroupFieldsInput, UpdateGroupInput, UpdateGroupPositionInput,
+    UpdateGroupWrapWidthInput, VaultError,
 };
 use super::VaultService;
 
@@ -123,6 +126,20 @@ impl VaultService {
 
     pub fn create_card(&self, input: CreateCardInput) -> Result<Card, VaultError> {
         validate_finite_position("Card", input.pos_x, input.pos_y)?;
+        let price = validate_price_bounds(input.price_min_minor, input.price_max_minor)?;
+        let (price_min_minor, price_max_minor) = price
+            .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+            .unwrap_or((None, None));
+        let location = validate_optional_location(input.location)?;
+        let (location_name, location_address, location_lat, location_lng) = match location {
+            Some(loc) => (
+                Some(loc.name),
+                loc.address,
+                Some(loc.latitude),
+                Some(loc.longitude),
+            ),
+            None => (None, None, None, None),
+        };
 
         self.with_tx(|tx, _effects| {
             ensure_trip_exists(tx, &input.trip_id)?;
@@ -140,9 +157,11 @@ impl VaultService {
             tx.execute(
                 "INSERT INTO cards (
                     id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
+                    price_min_minor, price_max_minor,
+                    location_name, location_address, location_lat, location_lng,
                     image_path, image_fit, pos_x, pos_y, width, image_height,
                     created_at, updated_at
-                 ) VALUES (?1, ?2, NULL, ?3, 0, ?4, ?5, ?6, NULL, 'fill', ?7, ?8, 240.0, 160.0, ?9, ?9)",
+                 ) VALUES (?1, ?2, NULL, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, 'fill', ?13, ?14, 240.0, 160.0, ?15, ?15)",
                 params![
                     card_id,
                     input.trip_id,
@@ -150,6 +169,12 @@ impl VaultService {
                     title,
                     notes,
                     source_url,
+                    price_min_minor,
+                    price_max_minor,
+                    location_name,
+                    location_address,
+                    location_lat,
+                    location_lng,
                     input.pos_x,
                     input.pos_y,
                     now
@@ -161,6 +186,11 @@ impl VaultService {
     }
 
     pub fn update_card(&self, input: UpdateCardInput) -> Result<Card, VaultError> {
+        let validated_location = match input.location {
+            Some(explicit) => Some(validate_optional_location(explicit)?),
+            None => None,
+        };
+
         self.with_tx(|tx, _effects| {
             let existing = fetch_card_row(tx, &input.id)?;
             let now = Utc::now().to_rfc3339();
@@ -177,15 +207,98 @@ impl VaultService {
                 }
                 None => existing.category_id,
             };
+            let raw_min = match input.price_min_minor {
+                Some(explicit) => explicit,
+                None => existing.price_min_minor,
+            };
+            let raw_max = match input.price_max_minor {
+                Some(explicit) => explicit,
+                None => existing.price_max_minor,
+            };
+            let price = validate_price_bounds(raw_min, raw_max)?;
+            let (price_min_minor, price_max_minor) = price
+                .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+                .unwrap_or((None, None));
+            let next_location = match validated_location {
+                Some(explicit) => explicit,
+                None => existing.location,
+            };
+            let (location_name, location_address, location_lat, location_lng) = match next_location
+            {
+                Some(loc) => (
+                    Some(loc.name),
+                    loc.address,
+                    Some(loc.latitude),
+                    Some(loc.longitude),
+                ),
+                None => (None, None, None, None),
+            };
 
             tx.execute(
                 "UPDATE cards
-                 SET title = ?1, notes = ?2, source_url = ?3, category_id = ?4, updated_at = ?5
-                 WHERE id = ?6",
-                params![title, notes, source_url, category_id, now, input.id],
+                 SET title = ?1, notes = ?2, source_url = ?3, category_id = ?4,
+                     price_min_minor = ?5, price_max_minor = ?6,
+                     location_name = ?7, location_address = ?8, location_lat = ?9, location_lng = ?10,
+                     updated_at = ?11
+                 WHERE id = ?12",
+                params![
+                    title,
+                    notes,
+                    source_url,
+                    category_id,
+                    price_min_minor,
+                    price_max_minor,
+                    location_name,
+                    location_address,
+                    location_lat,
+                    location_lng,
+                    now,
+                    input.id
+                ],
             )?;
 
             fetch_card_row(tx, &input.id)
+        })
+    }
+
+    pub fn update_card_location(
+        &self,
+        input: UpdateCardLocationInput,
+    ) -> Result<Card, VaultError> {
+        let location = validate_optional_location(input.location)?;
+        let (location_name, location_address, location_lat, location_lng) = match location {
+            Some(loc) => (
+                Some(loc.name),
+                loc.address,
+                Some(loc.latitude),
+                Some(loc.longitude),
+            ),
+            None => (None, None, None, None),
+        };
+
+        self.with_tx(|tx, _effects| {
+            let now = Utc::now().to_rfc3339();
+            let updated = tx.execute(
+                "UPDATE cards
+                 SET location_name = ?1, location_address = ?2, location_lat = ?3, location_lng = ?4,
+                     updated_at = ?5
+                 WHERE id = ?6",
+                params![
+                    location_name,
+                    location_address,
+                    location_lat,
+                    location_lng,
+                    now,
+                    input.card_id
+                ],
+            )?;
+            if updated == 0 {
+                return Err(VaultError::NotFound(format!(
+                    "Card {} not found",
+                    input.card_id
+                )));
+            }
+            fetch_card_row(tx, &input.card_id)
         })
     }
 
@@ -204,6 +317,30 @@ impl VaultService {
                 "UPDATE cards SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
                 params![category_id, now, input.card_id],
             )?;
+            fetch_card_row(tx, &input.card_id)
+        })
+    }
+
+    pub fn update_card_price(&self, input: UpdateCardPriceInput) -> Result<Card, VaultError> {
+        let price = validate_price_bounds(input.price_min_minor, input.price_max_minor)?;
+        let (price_min_minor, price_max_minor) = price
+            .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+            .unwrap_or((None, None));
+
+        self.with_tx(|tx, _effects| {
+            let now = Utc::now().to_rfc3339();
+            let updated = tx.execute(
+                "UPDATE cards
+                 SET price_min_minor = ?1, price_max_minor = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![price_min_minor, price_max_minor, now, input.card_id],
+            )?;
+            if updated == 0 {
+                return Err(VaultError::NotFound(format!(
+                    "Card {} not found",
+                    input.card_id
+                )));
+            }
             fetch_card_row(tx, &input.card_id)
         })
     }
@@ -285,12 +422,20 @@ impl VaultService {
         self.with_tx(|tx, effects| {
             let card = fetch_card_row(tx, card_id)?;
 
-            let linked_entries: Vec<(String, String, Option<String>)> = {
+            let linked_entries: Vec<(String, String, Option<String>, Option<i64>, Option<i64>)> = {
                 let mut stmt = tx.prepare(
-                    "SELECT id, section_id, notes FROM schedule_entries WHERE card_id = ?1",
+                    "SELECT id, section_id, notes, price_min_minor, price_max_minor
+                     FROM schedule_entries
+                     WHERE card_id = ?1",
                 )?;
                 let rows = stmt.query_map(params![card_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
                 })?;
                 rows.collect::<Result<Vec<_>, _>>()?
             };
@@ -309,7 +454,7 @@ impl VaultService {
                         )?;
                         let mut affected_sections: Vec<String> = linked_entries
                             .into_iter()
-                            .map(|(_, sec_id, _)| sec_id)
+                            .map(|(_, sec_id, _, _, _)| sec_id)
                             .collect();
                         affected_sections.sort();
                         affected_sections.dedup();
@@ -319,7 +464,7 @@ impl VaultService {
                     }
                     Some(DeleteCardMode::DetachEntries) => {
                         let resolved_title = card_display_title(&card);
-                        for (entry_id, _, entry_notes) in linked_entries {
+                        for (entry_id, _, entry_notes, entry_min, entry_max) in linked_entries {
                             let combined_notes =
                                 match (card.notes.as_deref(), entry_notes.as_deref()) {
                                     (Some(c), Some(e)) => Some(format!("{c}\n\n{e}")),
@@ -327,11 +472,39 @@ impl VaultService {
                                     (None, Some(e)) => Some(e.to_string()),
                                     (None, None) => None,
                                 };
+                            let (next_min, next_max) = match (entry_min, entry_max) {
+                                (Some(min), Some(max)) => (Some(min), Some(max)),
+                                _ => (card.price_min_minor, card.price_max_minor),
+                            };
+                            let (loc_name, loc_addr, loc_lat, loc_lng) = match card.location.as_ref()
+                            {
+                                Some(loc) => (
+                                    Some(loc.name.as_str()),
+                                    loc.address.as_deref(),
+                                    Some(loc.latitude),
+                                    Some(loc.longitude),
+                                ),
+                                None => (None, None, None, None),
+                            };
                             tx.execute(
                                 "UPDATE schedule_entries
-                                 SET card_id = NULL, title = ?1, notes = ?2
-                                 WHERE id = ?3",
-                                params![resolved_title, combined_notes, entry_id],
+                                 SET card_id = NULL, title = ?1, notes = ?2,
+                                     price_min_minor = ?3, price_max_minor = ?4, category_id = ?5,
+                                     location_name = ?6, location_address = ?7,
+                                     location_lat = ?8, location_lng = ?9
+                                 WHERE id = ?10",
+                                params![
+                                    resolved_title,
+                                    combined_notes,
+                                    next_min,
+                                    next_max,
+                                    card.category_id,
+                                    loc_name,
+                                    loc_addr,
+                                    loc_lat,
+                                    loc_lng,
+                                    entry_id
+                                ],
                             )?;
                         }
                     }
@@ -789,6 +962,10 @@ impl VaultService {
             Some(fit) => Some(validate_image_fit(Some(fit))?),
             None => None,
         };
+        let validated_location = match input.location {
+            Some(explicit) => Some(validate_optional_location(explicit)?),
+            None => None,
+        };
 
         self.with_tx(|tx, _effects| {
             let existing = fetch_card_row(tx, &input.id)?;
@@ -814,14 +991,57 @@ impl VaultService {
                 }
                 None => existing.category_id,
             };
+            let raw_min = match input.price_min_minor {
+                Some(explicit) => explicit,
+                None => existing.price_min_minor,
+            };
+            let raw_max = match input.price_max_minor {
+                Some(explicit) => explicit,
+                None => existing.price_max_minor,
+            };
+            let price = validate_price_bounds(raw_min, raw_max)?;
+            let (price_min_minor, price_max_minor) = price
+                .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+                .unwrap_or((None, None));
+            let next_location = match validated_location {
+                Some(explicit) => explicit,
+                None => existing.location,
+            };
+            let (location_name, location_address, location_lat, location_lng) = match next_location
+            {
+                Some(loc) => (
+                    Some(loc.name),
+                    loc.address,
+                    Some(loc.latitude),
+                    Some(loc.longitude),
+                ),
+                None => (None, None, None, None),
+            };
             let image_fit = validated_fit.unwrap_or(existing.image_fit);
             let now = Utc::now().to_rfc3339();
 
             tx.execute(
                 "UPDATE cards
-                 SET title = ?1, notes = ?2, source_url = ?3, category_id = ?4, image_fit = ?5, updated_at = ?6
-                 WHERE id = ?7",
-                params![title, notes, source_url, category_id, image_fit, now, input.id],
+                 SET title = ?1, notes = ?2, source_url = ?3, category_id = ?4,
+                     price_min_minor = ?5, price_max_minor = ?6,
+                     location_name = ?7, location_address = ?8, location_lat = ?9, location_lng = ?10,
+                     image_fit = ?11, updated_at = ?12
+                 WHERE id = ?13",
+                params![
+                    title,
+                    notes,
+                    source_url,
+                    category_id,
+                    price_min_minor,
+                    price_max_minor,
+                    location_name,
+                    location_address,
+                    location_lat,
+                    location_lng,
+                    image_fit,
+                    now,
+                    input.id
+                ],
             )?;
 
             fetch_card_row(tx, &input.id)
@@ -1148,6 +1368,9 @@ impl VaultService {
                 notes: card.notes,
                 source_url: card.source_url,
                 category_id: card.category_id,
+                price_min_minor: card.price_min_minor,
+                price_max_minor: card.price_max_minor,
+                location: card.location,
                 image_fit: card.image_fit,
                 image_path,
             });
@@ -1207,6 +1430,8 @@ pub(super) fn normalize_optional_text(value: Option<String>) -> Option<String> {
 pub(super) fn load_cards(conn: &Connection, trip_id: &str) -> Result<Vec<Card>, VaultError> {
     let mut stmt = conn.prepare(
         "SELECT id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
+                price_min_minor, price_max_minor,
+                location_name, location_address, location_lat, location_lng,
                 image_path, image_fit, pos_x, pos_y, width, image_height,
                 created_at, updated_at
          FROM cards
@@ -1576,6 +1801,8 @@ fn row_to_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<Group> {
 pub(super) fn fetch_card_row(conn: &Connection, card_id: &str) -> Result<Card, VaultError> {
     conn.query_row(
         "SELECT id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
+                price_min_minor, price_max_minor,
+                location_name, location_address, location_lat, location_lng,
                 image_path, image_fit, pos_x, pos_y, width, image_height,
                 created_at, updated_at
          FROM cards
@@ -1592,6 +1819,7 @@ pub(super) fn fetch_card_row(conn: &Connection, card_id: &str) -> Result<Card, V
 }
 
 fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {
+    let location = location_from_columns(row.get(10)?, row.get(11)?, row.get(12)?, row.get(13)?);
     Ok(Card {
         id: row.get(0)?,
         trip_id: row.get(1)?,
@@ -1601,14 +1829,17 @@ fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {
         title: row.get(5)?,
         notes: row.get(6)?,
         source_url: row.get(7)?,
-        image_path: row.get(8)?,
-        image_fit: row.get(9)?,
-        pos_x: row.get(10)?,
-        pos_y: row.get(11)?,
-        width: row.get(12)?,
-        image_height: row.get(13)?,
-        created_at: row.get(14)?,
-        updated_at: row.get(15)?,
+        price_min_minor: row.get(8)?,
+        price_max_minor: row.get(9)?,
+        location,
+        image_path: row.get(14)?,
+        image_fit: row.get(15)?,
+        pos_x: row.get(16)?,
+        pos_y: row.get(17)?,
+        width: row.get(18)?,
+        image_height: row.get(19)?,
+        created_at: row.get(20)?,
+        updated_at: row.get(21)?,
     })
 }
 
@@ -1617,6 +1848,9 @@ struct ValidatedBatchCard {
     notes: Option<String>,
     source_url: Option<String>,
     category_id: Option<String>,
+    price_min_minor: Option<i64>,
+    price_max_minor: Option<i64>,
+    location: Option<Location>,
     image_fit: String,
     image: Option<(Vec<u8>, String)>,
 }
@@ -1626,6 +1860,9 @@ struct StagedBatchCard {
     notes: Option<String>,
     source_url: Option<String>,
     category_id: Option<String>,
+    price_min_minor: Option<i64>,
+    price_max_minor: Option<i64>,
+    location: Option<Location>,
     image_fit: String,
     image_path: Option<String>,
 }
@@ -1673,6 +1910,11 @@ impl StagedGroupNode {
 
 fn validate_batch_card(card: BatchCardInput) -> Result<ValidatedBatchCard, VaultError> {
     let image_fit = validate_image_fit(card.image_fit.as_deref())?;
+    let price = validate_price_bounds(card.price_min_minor, card.price_max_minor)?;
+    let (price_min_minor, price_max_minor) = price
+        .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+        .unwrap_or((None, None));
+    let location = validate_optional_location(card.location)?;
     let image = match card.image {
         None => None,
         Some(img) => {
@@ -1688,6 +1930,9 @@ fn validate_batch_card(card: BatchCardInput) -> Result<ValidatedBatchCard, Vault
         notes: normalize_optional_text(card.notes),
         source_url: normalize_optional_text(card.source_url),
         category_id: normalize_optional_text(card.category_id),
+        price_min_minor,
+        price_max_minor,
+        location,
         image_fit,
         image,
     })
@@ -1772,12 +2017,23 @@ fn insert_staged_card(
     if let Some(ref cid) = spec.category_id {
         ensure_category_in_trip(tx, cid, trip_id)?;
     }
+    let (loc_name, loc_addr, loc_lat, loc_lng) = match spec.location.as_ref() {
+        Some(loc) => (
+            Some(loc.name.as_str()),
+            loc.address.as_deref(),
+            Some(loc.latitude),
+            Some(loc.longitude),
+        ),
+        None => (None, None, None, None),
+    };
     tx.execute(
         "INSERT INTO cards (
             id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
+            price_min_minor, price_max_minor,
+            location_name, location_address, location_lat, location_lng,
             image_path, image_fit, pos_x, pos_y, width, image_height,
             created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 240.0, 160.0, ?13, ?13)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 240.0, 160.0, ?19, ?19)",
         params![
             card_id,
             trip_id,
@@ -1787,6 +2043,12 @@ fn insert_staged_card(
             spec.title,
             spec.notes,
             spec.source_url,
+            spec.price_min_minor,
+            spec.price_max_minor,
+            loc_name,
+            loc_addr,
+            loc_lat,
+            loc_lng,
             spec.image_path,
             spec.image_fit,
             pos_x,

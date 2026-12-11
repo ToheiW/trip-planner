@@ -6,8 +6,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::bounds::canvas_bounds;
+use super::budget::{normalize_and_validate_currency, validate_budget_minor};
 use super::canvas::{load_cards, load_groups};
 use super::categories::{load_categories, seed_default_categories_in_tx};
+use super::location::{DistanceUnit, TravelMode};
 use super::schedule::{
     insert_schedule_day_with_all_day_section, load_schedule_days_with_cards,
 };
@@ -21,7 +23,9 @@ impl VaultService {
     pub fn list_trips(&self) -> Result<Vec<Trip>, VaultError> {
         self.with_read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT t.id, t.title, t.start_date, t.camera_x, t.camera_y, t.camera_zoom,
+                "SELECT t.id, t.title, t.start_date, t.currency, t.budget_minor,
+                        t.default_travel_mode, t.distance_unit,
+                        t.camera_x, t.camera_y, t.camera_zoom,
                         t.camera_initialized, COUNT(d.id) AS day_count, t.created_at, t.updated_at
                  FROM trips t
                  LEFT JOIN schedule_days d ON d.trip_id = t.id
@@ -53,6 +57,10 @@ impl VaultService {
             .start_date
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let currency = normalize_and_validate_currency(input.currency.as_deref())?;
+        let budget_minor = validate_budget_minor(input.budget_minor)?;
+        let default_travel_mode = input.default_travel_mode.unwrap_or_default();
+        let distance_unit = input.distance_unit.unwrap_or_default();
 
         let trip_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
@@ -61,9 +69,22 @@ impl VaultService {
 
         let tx_result = self.with_tx(|tx, _effects| {
             tx.execute(
-                "INSERT INTO trips (id, title, start_date, camera_x, camera_y, camera_zoom, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 0.0, 0.0, 1.0, ?4, ?4)",
-                params![trip_id, title, start_date, now],
+                "INSERT INTO trips (
+                    id, title, start_date, currency, budget_minor,
+                    default_travel_mode, distance_unit,
+                    camera_x, camera_y, camera_zoom, created_at, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0.0, 0.0, 1.0, ?8, ?8)",
+                params![
+                    trip_id,
+                    title,
+                    start_date,
+                    currency,
+                    budget_minor,
+                    default_travel_mode.as_str(),
+                    distance_unit.as_str(),
+                    now
+                ],
             )?;
 
             for sort_order in 0..day_count {
@@ -82,6 +103,10 @@ impl VaultService {
             id: trip_id,
             title,
             start_date,
+            currency,
+            budget_minor,
+            default_travel_mode,
+            distance_unit,
             camera_x: 0.0,
             camera_y: 0.0,
             camera_zoom: 1.0,
@@ -170,13 +195,51 @@ impl VaultService {
             .start_date
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let validated_currency = match input.currency.as_deref() {
+            Some(raw) => Some(normalize_and_validate_currency(Some(raw))?),
+            None => None,
+        };
+        let validated_budget = match input.budget_minor {
+            Some(explicit) => Some(validate_budget_minor(explicit)?),
+            None => None,
+        };
 
         self.with_tx(|tx, _effects| {
+            let existing: Option<(String, Option<i64>, String, String)> = tx
+                .query_row(
+                    "SELECT currency, budget_minor, default_travel_mode, distance_unit FROM trips WHERE id = ?1",
+                    params![input.id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            let (
+                existing_currency,
+                existing_budget_minor,
+                existing_travel_mode,
+                existing_distance_unit,
+            ) = existing
+                .ok_or_else(|| VaultError::NotFound(format!("Trip {} not found", input.id)))?;
+
+            let currency = validated_currency.unwrap_or(existing_currency);
+            let budget_minor = validated_budget.unwrap_or(existing_budget_minor);
+            let default_travel_mode = match input.default_travel_mode {
+                Some(mode) => mode,
+                None => TravelMode::parse_str(&existing_travel_mode)?,
+            };
+            let distance_unit = match input.distance_unit {
+                Some(unit) => unit,
+                None => DistanceUnit::parse_str(&existing_distance_unit)?,
+            };
+
             update_trip_in_tx(
                 tx,
                 &input.id,
                 &title,
                 start_date.as_deref(),
+                &currency,
+                budget_minor,
+                default_travel_mode,
+                distance_unit,
                 input.day_count,
                 input.trim_mode,
             )
@@ -197,16 +260,40 @@ impl VaultService {
             }
             None => None,
         };
+        let validated_currency = match input.currency.as_deref() {
+            Some(raw) => Some(normalize_and_validate_currency(Some(raw))?),
+            None => None,
+        };
+        let validated_budget = match input.budget_minor {
+            Some(explicit) => Some(validate_budget_minor(explicit)?),
+            None => None,
+        };
 
         self.with_tx(|tx, _effects| {
-            let existing: Option<(String, Option<String>)> = tx
+            let existing: Option<(String, Option<String>, String, Option<i64>, String, String)> = tx
                 .query_row(
-                    "SELECT title, start_date FROM trips WHERE id = ?1",
+                    "SELECT title, start_date, currency, budget_minor, default_travel_mode, distance_unit FROM trips WHERE id = ?1",
                     params![input.id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
                 )
                 .optional()?;
-            let (existing_title, existing_start_date) = existing
+            let (
+                existing_title,
+                existing_start_date,
+                existing_currency,
+                existing_budget_minor,
+                existing_travel_mode,
+                existing_distance_unit,
+            ) = existing
                 .ok_or_else(|| VaultError::NotFound(format!("Trip {} not found", input.id)))?;
 
             let title = validated_title.unwrap_or(existing_title);
@@ -216,12 +303,26 @@ impl VaultService {
                     .filter(|s| !s.is_empty()),
                 None => existing_start_date,
             };
+            let currency = validated_currency.unwrap_or(existing_currency);
+            let budget_minor = validated_budget.unwrap_or(existing_budget_minor);
+            let default_travel_mode = match input.default_travel_mode {
+                Some(mode) => mode,
+                None => TravelMode::parse_str(&existing_travel_mode)?,
+            };
+            let distance_unit = match input.distance_unit {
+                Some(unit) => unit,
+                None => DistanceUnit::parse_str(&existing_distance_unit)?,
+            };
 
             update_trip_in_tx(
                 tx,
                 &input.id,
                 &title,
                 start_date.as_deref(),
+                &currency,
+                budget_minor,
+                default_travel_mode,
+                distance_unit,
                 input.day_count,
                 input.trim_mode,
             )
@@ -291,18 +392,35 @@ impl VaultService {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_trip_in_tx(
     tx: &Connection,
     trip_id: &str,
     title: &str,
     start_date: Option<&str>,
+    currency: &str,
+    budget_minor: Option<i64>,
+    default_travel_mode: TravelMode,
+    distance_unit: DistanceUnit,
     day_count: Option<usize>,
     trim_mode: Option<TrimDaysMode>,
 ) -> Result<Trip, VaultError> {
     let now = Utc::now().to_rfc3339();
     let updated_rows = tx.execute(
-        "UPDATE trips SET title = ?1, start_date = ?2, updated_at = ?3 WHERE id = ?4",
-        params![title, start_date, now, trip_id],
+        "UPDATE trips
+         SET title = ?1, start_date = ?2, currency = ?3, budget_minor = ?4,
+             default_travel_mode = ?5, distance_unit = ?6, updated_at = ?7
+         WHERE id = ?8",
+        params![
+            title,
+            start_date,
+            currency,
+            budget_minor,
+            default_travel_mode.as_str(),
+            distance_unit.as_str(),
+            now,
+            trip_id
+        ],
     )?;
     if updated_rows == 0 {
         return Err(VaultError::NotFound(format!("Trip {trip_id} not found")));
@@ -422,7 +540,9 @@ pub(super) fn ensure_trip_exists(conn: &Connection, trip_id: &str) -> Result<(),
 
 fn fetch_trip_by_id(conn: &Connection, trip_id: &str) -> Result<Trip, VaultError> {
     conn.query_row(
-        "SELECT t.id, t.title, t.start_date, t.camera_x, t.camera_y, t.camera_zoom,
+        "SELECT t.id, t.title, t.start_date, t.currency, t.budget_minor,
+                t.default_travel_mode, t.distance_unit,
+                t.camera_x, t.camera_y, t.camera_zoom,
                 t.camera_initialized, COUNT(d.id) AS day_count, t.created_at, t.updated_at
          FROM trips t
          LEFT JOIN schedule_days d ON d.trip_id = t.id
@@ -440,18 +560,26 @@ fn fetch_trip_by_id(conn: &Connection, trip_id: &str) -> Result<Trip, VaultError
 }
 
 fn row_to_trip(row: &rusqlite::Row<'_>) -> rusqlite::Result<Trip> {
-    let camera_initialized: i64 = row.get(6)?;
-    let day_count: i64 = row.get(7)?;
+    let raw_mode: String = row.get(5)?;
+    let raw_unit: String = row.get(6)?;
+    let default_travel_mode = TravelMode::parse_str(&raw_mode).unwrap_or_default();
+    let distance_unit = DistanceUnit::parse_str(&raw_unit).unwrap_or_default();
+    let camera_initialized: i64 = row.get(10)?;
+    let day_count: i64 = row.get(11)?;
     Ok(Trip {
         id: row.get(0)?,
         title: row.get(1)?,
         start_date: row.get(2)?,
-        camera_x: row.get(3)?,
-        camera_y: row.get(4)?,
-        camera_zoom: row.get(5)?,
+        currency: row.get(3)?,
+        budget_minor: row.get(4)?,
+        default_travel_mode,
+        distance_unit,
+        camera_x: row.get(7)?,
+        camera_y: row.get(8)?,
+        camera_zoom: row.get(9)?,
         camera_initialized: camera_initialized != 0,
         day_count: day_count.max(0) as usize,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
     })
 }

@@ -10,7 +10,7 @@ function makeTrip(overrides: Partial<Trip> = {}): Trip {
     id: "trip-1",
     title: "Siquijor",
     startDate: "2026-06-12",
-    cameraX: 0,
+    currency: "CNY", budgetMinor: null, cameraX: 0,
     cameraY: 0,
     cameraZoom: 1,
     cameraInitialized: true,
@@ -1145,5 +1145,416 @@ describe("VaultState", () => {
     expect(vault.getCachedCanvasCamera("trip-1")).toBeNull();
     expect(vault.getCachedCanvasCamera("trip-2")).toEqual({ panX: 10, panY: 20, zoom: 0.9 });
     vault.dispose();
+  });
+
+  it("computes reactive budgetSummary and syncs schedule when updating card price or deleting standalone entry category", async () => {
+    const trip = makeTrip({ id: "trip-1", title: "Kyoto", currency: "CNY", budgetMinor: 100_000 });
+    const stayCat = {
+      id: "cat-stay",
+      tripId: "trip-1",
+      name: "Places to Stay",
+      color: "lavender",
+      sortOrder: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const eatCat = {
+      id: "cat-eat",
+      tripId: "trip-1",
+      name: "Places to Eat",
+      color: "peach",
+      sortOrder: 1,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    let hotel = makeCard({
+      id: "card-hotel",
+      tripId: "trip-1",
+      categoryId: stayCat.id,
+      priceMinMinor: 40_000,
+      priceMaxMinor: 50_000,
+    });
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      {
+        id: "entry-hotel",
+        sectionId: days[0].sections[0].id,
+        cardId: hotel.id,
+        title: null,
+        notes: null,
+        priceMinMinor: null,
+        priceMaxMinor: null,
+        categoryId: null,
+        sortOrder: 0,
+        linkedCard: hotel,
+      },
+      {
+        id: "entry-ramen",
+        sectionId: days[0].sections[0].id,
+        cardId: null,
+        title: "Ramen",
+        notes: null,
+        priceMinMinor: 10_000,
+        priceMaxMinor: 15_000,
+        categoryId: eatCat.id,
+        sortOrder: 1,
+        linkedCard: null,
+      },
+    ];
+
+    const adapter = stateScenario(
+      {
+        initialTrips: [trip],
+        initialCards: [hotel],
+        initialCategories: [stayCat, eatCat],
+        scheduleDays: { "trip-1": days },
+      },
+      {
+        updateCardPrice: async (input) => {
+          hotel = { ...hotel, priceMinMinor: input.priceMinMinor, priceMaxMinor: input.priceMaxMinor };
+          days[0].sections[0].entries[0] = {
+            ...days[0].sections[0].entries[0],
+            linkedCard: hotel,
+          };
+          return hotel;
+        },
+        deleteCategory: async (categoryId) => {
+          for (const day of days) {
+            for (const sec of day.sections) {
+              sec.entries = sec.entries.map((e) =>
+                e.categoryId === categoryId ? { ...e, categoryId: null } : e,
+              );
+            }
+          }
+        },
+        getTripScheduleDays: async () => structuredClone(days),
+      },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+
+    expect(vault.budgetSummary.total).toEqual({
+      minMinor: 50_000,
+      maxMinor: 65_000,
+      pricedCount: 2,
+      unpricedCount: 0,
+    });
+    expect(vault.budgetSummary.status).toEqual({
+      kind: "within",
+      remainingMinMinor: 35_000,
+      remainingMaxMinor: 50_000,
+    });
+    expect(vault.dayBudgetMap.get(days[0].id)?.rollup.minMinor).toBe(50_000);
+    expect(vault.sectionBudgetMap.get(days[0].sections[0].id)?.rollup.maxMinor).toBe(65_000);
+
+    // Updating linked card price reloads schedule and updates reactive budgetSummary
+    await vault.updateCardPrice({
+      cardId: hotel.id,
+      priceMinMinor: 95_000,
+      priceMaxMinor: 120_000,
+    });
+    expect(vault.budgetSummary.total).toEqual({
+      minMinor: 105_000,
+      maxMinor: 135_000,
+      pricedCount: 2,
+      unpricedCount: 0,
+    });
+    expect(vault.budgetSummary.status).toEqual({
+      kind: "over",
+      overageMinMinor: 5_000,
+      overageMaxMinor: 35_000,
+    });
+
+    // Deleting a category used only by a standalone entry still triggers reloadSchedule
+    await vault.deleteCategory(eatCat.id);
+    expect(adapter.vault.getTripScheduleDays).toHaveBeenCalled();
+    expect(vault.budgetSummary.categories.map((c) => c.categoryName)).toEqual([
+      "Places to Stay",
+      "Uncategorized",
+    ]);
+
+    // Export forwards includeBudget flag
+    await vault.saveItineraryHtml(false, true);
+    expect(adapter.itinerary.saveItineraryHtml).toHaveBeenCalledWith({
+      tripId: "trip-1",
+      includeBackupIdeas: false,
+      includeBudget: true,
+      defaultFilename: "kyoto.html",
+    });
+
+    vault.dispose();
+  });
+
+  it("hydrates cached routes on Trip load, enforces max-2 concurrency, and negatively caches unroutable pairs", async () => {
+    const locA = { name: "Kyoto Station", address: null, latitude: 34.98585, longitude: 135.75877 };
+    const locB = { name: "Fushimi Inari", address: null, latitude: 34.96714, longitude: 135.77267 };
+    const locC = { name: "Kiyomizu-dera", address: null, latitude: 34.99486, longitude: 135.78505 };
+    const locD = { name: "Arashiyama", address: null, latitude: 35.01164, longitude: 135.67676 };
+
+    const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      { id: "e1", sectionId: days[0].sections[0].id, cardId: null, title: "Station", notes: null, location: locA, sortOrder: 0 },
+      { id: "e2", sectionId: days[0].sections[0].id, cardId: null, title: "Inari", notes: null, location: locB, sortOrder: 1 },
+      { id: "e3", sectionId: days[0].sections[0].id, cardId: null, title: "Kiyomizu", notes: null, location: locC, sortOrder: 2 },
+      { id: "e4", sectionId: days[0].sections[0].id, cardId: null, title: "Arashiyama", notes: null, location: locD, sortOrder: 3 },
+    ];
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    const resolveRoute = vi.fn(async (query) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>((resolve) => resolvers.push(resolve));
+      inFlight -= 1;
+      // Make C->D unroutable (straight_line_fallback)
+      if (Math.round(query.destLat * 100_000) === 3501164) {
+        return {
+          originLatE5: Math.round(query.originLat * 100_000),
+          originLngE5: Math.round(query.originLng * 100_000),
+          destLatE5: Math.round(query.destLat * 100_000),
+          destLngE5: Math.round(query.destLng * 100_000),
+          travelMode: query.travelMode,
+          distanceMeters: 9_800,
+          durationSeconds: null,
+          source: "straight_line_fallback" as const,
+          fetchedAt: null,
+        };
+      }
+      return {
+        originLatE5: Math.round(query.originLat * 100_000),
+        originLngE5: Math.round(query.originLng * 100_000),
+        destLatE5: Math.round(query.destLat * 100_000),
+        destLngE5: Math.round(query.destLng * 100_000),
+        travelMode: query.travelMode,
+        distanceMeters: 4_500,
+        durationSeconds: 720,
+        source: "mapkit" as const,
+        fetchedAt: "2026-01-01T00:00:00Z",
+      };
+    });
+
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], scheduleDays: { "trip-1": days } },
+      {},
+      {},
+      {},
+      {
+        getCachedRoutes: async () => [
+          {
+            originLatE5: 3498585,
+            originLngE5: 13575877,
+            destLatE5: 3496714,
+            destLngE5: 13577267,
+            travelMode: "driving",
+            distanceMeters: 3_100,
+            durationSeconds: 540,
+            source: "cache",
+            fetchedAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+        resolveRoute,
+      },
+    );
+
+    const vault = new VaultState(test.services);
+    await vault.load();
+    // Flush microtask for hydrateTripRoutes
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // A->B came from SQLite cache immediately; B->C and C->D are queued with max 2 in-flight
+    expect(vault.scheduleTravelLegsMap.get("e2")?.distanceMeters).toBe(3_100);
+    expect(vault.scheduleTravelLegsMap.get("e2")?.isEstimate).toBe(false);
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(resolveRoute).toHaveBeenCalledTimes(2);
+
+    while (resolvers.length > 0) {
+      resolvers.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(vault.scheduleTravelLegsMap.get("e3")?.distanceMeters).toBe(4_500);
+    expect(vault.scheduleTravelLegsMap.get("e3")?.durationSeconds).toBe(720);
+    expect(vault.scheduleTravelLegsMap.get("e4")?.isEstimate).toBe(true);
+    expect(vault.dayTravelSummaryMap.get(days[0].id)?.legCount).toBe(3);
+
+    // Re-queueing C->D should NOT hit resolveRoute again due to session negative cache
+    vault.queueRouteResolutions([
+      { originLat: locC.latitude, originLng: locC.longitude, destLat: locD.latitude, destLng: locD.longitude, travelMode: "driving" },
+    ]);
+    await Promise.resolve();
+    expect(resolveRoute).toHaveBeenCalledTimes(2);
+
+    vault.dispose();
+  });
+
+  it("updates Card location with untitled auto-fill, per-leg travel mode, and Trip default travel mode", async () => {
+    const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+    const untitledCard = makeCard({ id: "card-1", title: null, location: null });
+    const sensoji = {
+      name: "Senso-ji",
+      address: "Asakusa, Tokyo",
+      latitude: 35.71476,
+      longitude: 139.79665,
+    };
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      { id: "e1", sectionId: days[0].sections[0].id, cardId: null, title: "Stop 1", notes: null, location: sensoji, sortOrder: 0 },
+    ];
+
+    const updatedCard = { ...untitledCard, title: "Senso-ji", location: sensoji };
+    const updatedTrip = { ...trip, defaultTravelMode: "walking" as const };
+    const updatedDays = structuredClone(days);
+    updatedDays[0].sections[0].entries[0].travelModeOverride = "transit";
+
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], initialCards: [untitledCard], scheduleDays: { "trip-1": days } },
+      {
+        updateCard: async () => updatedCard,
+        updateTrip: async () => updatedTrip,
+        updateScheduleEntryTravelMode: async () => updatedDays[0].sections[0].entries[0],
+        getTripScheduleDays: async () => updatedDays,
+      },
+    );
+
+    const vault = new VaultState(test.services);
+    await vault.load();
+
+    // Auto-fills title on untitled card
+    await vault.updateCardLocation("card-1", sensoji, { autoFillTitle: true });
+    expect(test.services.vault.updateCard).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "card-1", title: "Senso-ji", location: sensoji }),
+    );
+    expect(vault.cards[0].location).toEqual(sensoji);
+    expect(vault.tripLocationRegion).not.toBeNull();
+
+    // Updates per-leg travel mode override
+    await vault.updateScheduleEntryTravelMode("e1", "transit");
+    expect(test.services.vault.updateScheduleEntryTravelMode).toHaveBeenCalledWith({
+      entryId: "e1",
+      travelModeOverride: "transit",
+    });
+
+    // Switches Trip default travel mode
+    await vault.setTripDefaultTravelMode("walking");
+    expect(vault.defaultTravelMode).toBe("walking");
+
+    vault.dispose();
+  });
+
+  it("hydrates Canvas cached routes in batch and drops stale Canvas anchor queries on switch or clear", async () => {
+    vi.useFakeTimers();
+    try {
+      const locA = { name: "A", address: null, latitude: 34.98585, longitude: 135.75877 };
+      const locB = { name: "B", address: null, latitude: 34.96714, longitude: 135.77267 };
+      const locC = { name: "C", address: null, latitude: 34.99486, longitude: 135.78505 };
+
+      const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+      const getCachedRoutes = vi.fn(async () => [
+        {
+          originLatE5: 3498585,
+          originLngE5: 13575877,
+          destLatE5: 3496714,
+          destLngE5: 13577267,
+          travelMode: "driving" as const,
+          distanceMeters: 3_100,
+          durationSeconds: 540,
+          source: "cache" as const,
+          fetchedAt: "2026-01-01T00:00:00Z",
+        },
+      ]);
+      const resolveRoute = vi.fn(async (query) => ({
+        originLatE5: Math.round(query.originLat * 100_000),
+        originLngE5: Math.round(query.originLng * 100_000),
+        destLatE5: Math.round(query.destLat * 100_000),
+        destLngE5: Math.round(query.destLng * 100_000),
+        travelMode: query.travelMode,
+        distanceMeters: 4_000,
+        durationSeconds: 600,
+        source: "mapkit" as const,
+        fetchedAt: "2026-01-01T00:00:00Z",
+      }));
+
+      const test = createWorkflowScenario(
+        { initialTrips: [trip] },
+        {},
+        {},
+        {},
+        { getCachedRoutes, resolveRoute },
+      );
+
+      const vault = new VaultState(test.services);
+      await vault.load();
+
+      // Batch hydrate A->B from SQLite cache
+      await vault.hydrateCachedRoutes([
+        {
+          originLat: locA.latitude,
+          originLng: locA.longitude,
+          destLat: locB.latitude,
+          destLng: locB.longitude,
+          travelMode: "driving",
+        },
+      ]);
+      expect(getCachedRoutes).toHaveBeenCalledTimes(1);
+      expect(vault.getRouteEstimate(locA, locB, "driving")?.distanceMeters).toBe(3_100);
+
+      // Queue Canvas anchor A->C with 200ms debounce, then switch anchor to B->C before debounce fires
+      vault.replaceCanvasRouteQueue(
+        [
+          {
+            originLat: locA.latitude,
+            originLng: locA.longitude,
+            destLat: locC.latitude,
+            destLng: locC.longitude,
+            travelMode: "driving",
+          },
+        ],
+        { debounceMs: 200 },
+      );
+      vault.replaceCanvasRouteQueue(
+        [
+          {
+            originLat: locB.latitude,
+            originLng: locB.longitude,
+            destLat: locC.latitude,
+            destLng: locC.longitude,
+            travelMode: "driving",
+          },
+        ],
+        { debounceMs: 200 },
+      );
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(resolveRoute).toHaveBeenCalledTimes(1);
+      expect(resolveRoute).toHaveBeenCalledWith(
+        expect.objectContaining({ originLat: locB.latitude, destLat: locC.latitude }),
+      );
+
+      // Queue another Canvas pair and clear before debounce fires -> 0 additional resolveRoute calls
+      vault.replaceCanvasRouteQueue(
+        [
+          {
+            originLat: locC.latitude,
+            originLng: locC.longitude,
+            destLat: locA.latitude,
+            destLng: locA.longitude,
+            travelMode: "driving",
+          },
+        ],
+        { debounceMs: 200 },
+      );
+      vault.clearCanvasRouteQueue();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(resolveRoute).toHaveBeenCalledTimes(1);
+
+      vault.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

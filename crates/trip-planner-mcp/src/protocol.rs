@@ -194,13 +194,14 @@ impl From<VaultError> for ToolError {
     }
 }
 
-pub fn deserialize_optional_nullable<'de, D>(
+pub fn deserialize_optional_nullable<'de, D, T>(
     deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
+) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
 pub fn parse_tool_args<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, ToolError> {

@@ -107,7 +107,7 @@ fn tools_list_and_server_instructions_advertise_category_tools() {
     );
 
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 28);
+    assert_eq!(tools.len(), 29);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "list_categories",
@@ -131,6 +131,10 @@ fn category_crud_tools_list_create_update_delete_and_validate() {
             title: "Lisbon Spring".into(),
             start_date: None,
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let server = McpServer::new(vault);
@@ -276,6 +280,9 @@ fn category_crud_tools_list_create_update_delete_and_validate() {
             category_id: Some(viewpoints_id.clone()),
             pos_x: 0.0,
             pos_y: 0.0,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     assert_eq!(card.category_id.as_deref(), Some(viewpoints_id.as_str()));
@@ -314,6 +321,10 @@ fn get_trip_and_card_tools_handle_categories_atomically_and_distinguish_omitted_
             title: "Kyoto".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let trip_b = vault
@@ -321,6 +332,10 @@ fn get_trip_and_card_tools_handle_categories_atomically_and_distinguish_omitted_
             title: "Osaka".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let server = McpServer::new(vault);

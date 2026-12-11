@@ -1,20 +1,63 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import type { Card, ScheduleDay, ScheduleEntry, Section } from "../domain/types";
+  import type {
+    Card,
+    DayTravelSummary,
+    Location,
+    RoutePairQuery,
+    ScheduleDay,
+    ScheduleEntry,
+    Section,
+    TravelLeg,
+    TravelMode,
+  } from "../domain/types";
+  import {
+    DEFAULT_TRIP_CURRENCY,
+    formatMinorAmount,
+    formatMinorToInputValue,
+    formatPriceRange,
+    getCurrencySymbol,
+    parseMajorAmountToMinor,
+    resolveEffectiveEntryPrice,
+    type BudgetRollup,
+    type BudgetStatus,
+    type EffectiveEntryPrice,
+  } from "../domain/budget";
+  import {
+    buildAppleMapsUrl,
+    formatDistance,
+    formatDuration,
+    formatRouteLabel,
+    TRAVEL_MODE_LABELS,
+    TRAVEL_MODES,
+  } from "../domain/location";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
   import { getCategoryColorStyle } from "../domain/categories";
   import { useVault } from "../state/vaultContext";
+  import LocationSearchInput from "./LocationSearchInput.svelte";
   import ScheduleCardsTray from "./ScheduleCardsTray.svelte";
+  import TravelModeIcon from "./TravelModeIcon.svelte";
 
   const QUICK_PICK_SECTIONS = ["Morning", "Afternoon", "Evening"] as const;
 
   const vault = useVault();
 
   let trip = $derived(vault.activeTrip);
+  let currency = $derived(trip?.currency ?? DEFAULT_TRIP_CURRENCY);
+  let currencySymbol = $derived(getCurrencySymbol(currency));
   let days = $derived(vault.scheduleDays);
+  let categories = $derived(vault.categories);
   let highlightedEntryId = $derived(vault.highlightedEntryId);
   let categoryMap = $derived(vault.categoryMap);
   let cardById = $derived(new Map(vault.cards.map((c) => [c.id, c])));
+  let budgetSummary = $derived(vault.budgetSummary);
+  let dayBudgetMap = $derived(vault.dayBudgetMap);
+  let sectionBudgetMap = $derived(vault.sectionBudgetMap);
+  let overallTotalLabel = $derived(formatRollupLabel(budgetSummary.total));
+  let defaultTravelMode = $derived(vault.defaultTravelMode);
+  let distanceUnit = $derived(vault.distanceUnit);
+  let dayTravelSummaryMap = $derived(vault.dayTravelSummaryMap);
+  let scheduleTravelLegsMap = $derived(vault.scheduleTravelLegsMap);
 
   let totalTripEntries = $derived(
     days.reduce(
@@ -47,11 +90,38 @@
   let addingEntrySectionId = $state<string | null>(null);
   let newEntryTitle = $state("");
   let newEntryNotes = $state("");
+  let newEntryPriceMin = $state("");
+  let newEntryPriceMax = $state("");
+  let newEntryCategoryId = $state("");
+  let newEntryLocation = $state<Location | null>(null);
 
   let editingEntryId = $state<string | null>(null);
   let editingEntryIsLinked = $state(false);
+  let editingEntryFocusTarget = $state<"default" | "price">("default");
   let editEntryTitle = $state("");
   let editEntryNotes = $state("");
+  let editEntryPriceMin = $state("");
+  let editEntryPriceMax = $state("");
+  let editEntryCategoryId = $state("");
+  let editEntryLocation = $state<Location | null>(null);
+  let editEntryInitialPriceMin = $state<number | null>(null);
+  let editEntryInitialPriceMax = $state<number | null>(null);
+  let editEntryInitialCategoryId = $state<string | null>(null);
+  let editEntryInitialLocation = $state<Location | null>(null);
+  let editEntryHasOverride = $state(false);
+  let editEntryLinkedCardPriceLabel = $state<string | null>(null);
+  let formErrorField = $state<"title" | "price" | "section" | null>(null);
+
+  // Travel mode switcher & per-leg override popover state
+  let savingTravelMode = $state(false);
+  let legPickerEntryId = $state<string | null>(null);
+  let legPickerPosition = $state<{ top: number; left: number } | null>(null);
+  let legPickerEl = $state<HTMLDivElement | null>(null);
+  let legPickerTriggerEl: HTMLButtonElement | null = null;
+  let updatingLegEntryId = $state<string | null>(null);
+  let activePickerLeg = $derived(
+    legPickerEntryId ? scheduleTravelLegsMap.get(legPickerEntryId) ?? null : null
+  );
 
   let expandedNoteIds = $state<Record<string, boolean>>({});
   let failedImagePaths = $state<Record<string, boolean>>({});
@@ -64,14 +134,24 @@
   let dropTargetEntryId = $state<string | null>(null);
   let dropTargetDayId = $state<string | null>(null);
 
+  // Budget & Category breakdown popover state
+  let showBudgetDialog = $state(false);
+  let budgetInput = $state("");
+  let budgetError = $state<string | null>(null);
+  let savingBudget = $state(false);
+
   // Export Itinerary popover state
   let showExportDialog = $state(false);
   let includeBackupIdeas = $state(false);
+  let includeBudget = $state(false);
   let exportingFormat = $state<"html" | "pdf" | null>(null);
   let exportError = $state<string | null>(null);
   let exportSuccessMessage = $state<string | null>(null);
 
   let boardScrollEl = $state<HTMLDivElement | null>(null);
+  let budgetAnchorEl = $state<HTMLDivElement | null>(null);
+  let budgetTriggerEl = $state<HTMLButtonElement | null>(null);
+  let budgetDialogEl = $state<HTMLDivElement | null>(null);
   let exportAnchorEl = $state<HTMLDivElement | null>(null);
   let exportTriggerEl = $state<HTMLButtonElement | null>(null);
   let exportDialogEl = $state<HTMLDivElement | null>(null);
@@ -99,10 +179,280 @@
     addingEntrySectionId = null;
     newEntryTitle = "";
     newEntryNotes = "";
+    newEntryPriceMin = "";
+    newEntryPriceMax = "";
+    newEntryCategoryId = "";
+    newEntryLocation = null;
     editingEntryId = null;
+    editingEntryFocusTarget = "default";
     editEntryTitle = "";
     editEntryNotes = "";
+    editEntryPriceMin = "";
+    editEntryPriceMax = "";
+    editEntryCategoryId = "";
+    editEntryLocation = null;
+    editEntryInitialPriceMin = null;
+    editEntryInitialPriceMax = null;
+    editEntryInitialCategoryId = null;
+    editEntryInitialLocation = null;
+    editEntryHasOverride = false;
+    editEntryLinkedCardPriceLabel = null;
     formError = null;
+    formErrorField = null;
+  }
+
+  function locationsEqual(a: Location | null, b: Location | null): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return (
+      a.name === b.name &&
+      (a.address ?? null) === (b.address ?? null) &&
+      a.latitude === b.latitude &&
+      a.longitude === b.longitude
+    );
+  }
+
+  function formatDayTravelText(summary: DayTravelSummary): string {
+    if (summary.totalDistanceMeters === 0 && !summary.hasEstimates) {
+      return "Same spot";
+    }
+    const dist = formatDistance(summary.totalDistanceMeters, distanceUnit);
+    if (!summary.hasEstimates) {
+      return `${formatDuration(summary.totalDurationSeconds)} · ${dist}`;
+    }
+    if (summary.routedLegCount > 0) {
+      return `${formatDuration(summary.totalDurationSeconds)} · ~${dist}`;
+    }
+    return `~${dist}`;
+  }
+
+  function formatDayTravelAriaLabel(summary: DayTravelSummary): string {
+    const base = formatDayTravelText(summary);
+    const legsLabel = `${summary.legCount} travel ${summary.legCount === 1 ? "leg" : "legs"}`;
+    if (summary.hasEstimates) {
+      return `Daily travel total (${legsLabel}, includes ${summary.estimatedLegCount} straight-line ${summary.estimatedLegCount === 1 ? "estimate" : "estimates"}): ${base}`;
+    }
+    return `Daily travel total (${legsLabel}): ${base}`;
+  }
+
+  function formatLegAriaLabel(leg: TravelLeg, label: string): string {
+    const modeLabel = TRAVEL_MODE_LABELS[leg.travelMode];
+    const overrideSuffix = leg.isModeOverride ? " (custom mode)" : "";
+    const estimateSuffix = leg.isEstimate ? ", straight-line estimate" : "";
+    return `Travel leg from ${leg.fromTitle} to ${leg.toTitle}: ${label} by ${modeLabel}${overrideSuffix}${estimateSuffix}. Click to change mode`;
+  }
+
+  function formatLegTooltip(leg: TravelLeg): string {
+    const parts: string[] = [];
+    if (leg.crossesSection) {
+      parts.push(`From ${leg.fromTitle}`);
+    }
+    if (leg.isEstimate) {
+      parts.push("Straight-line estimate — route loading or unavailable");
+    } else if (leg.isModeOverride) {
+      parts.push(`Custom mode: ${TRAVEL_MODE_LABELS[leg.travelMode]}`);
+    }
+    parts.push("Click to change travel mode");
+    return parts.join(" · ");
+  }
+
+  function updateLegPickerPosition(trigger: HTMLButtonElement) {
+    const rect = trigger.getBoundingClientRect();
+    const popoverWidth = 204;
+    const popoverMaxHeight = 200;
+    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1200;
+    const viewportH = typeof window !== "undefined" ? window.innerHeight : 800;
+
+    if (rect.width === 0 && rect.height === 0) {
+      legPickerPosition = { top: 140, left: 320 };
+      return;
+    }
+
+    const centeredLeft = rect.left + rect.width / 2 - popoverWidth / 2;
+    const left = Math.min(
+      Math.max(12, centeredLeft),
+      Math.max(12, viewportW - popoverWidth - 12)
+    );
+    const fitsBelow = rect.bottom + 6 + popoverMaxHeight <= viewportH;
+    const top = fitsBelow
+      ? rect.bottom + 6
+      : Math.max(12, rect.top - popoverMaxHeight - 6);
+    legPickerPosition = { top, left };
+  }
+
+  function openLegPicker(entryId: string, trigger: HTMLButtonElement) {
+    if (legPickerEntryId === entryId) {
+      closeLegPicker(false);
+      return;
+    }
+    closeBudgetDialog(false);
+    closeExportDialog(false);
+    legPickerTriggerEl = trigger;
+    legPickerEntryId = entryId;
+    updateLegPickerPosition(trigger);
+  }
+
+  function closeLegPicker(restoreFocus = false) {
+    const trigger = legPickerTriggerEl;
+    legPickerEntryId = null;
+    legPickerPosition = null;
+    legPickerTriggerEl = null;
+    if (restoreFocus) {
+      queueMicrotask(() => trigger?.focus());
+    }
+  }
+
+  async function handleSelectLegMode(entryId: string, mode: TravelMode | null) {
+    if (updatingLegEntryId) return;
+    updatingLegEntryId = entryId;
+    boardError = null;
+    try {
+      await vault.updateScheduleEntryTravelMode(entryId, mode);
+      closeLegPicker(true);
+    } catch (err) {
+      boardError = formatError(err);
+    } finally {
+      updatingLegEntryId = null;
+    }
+  }
+
+  async function handleSetDefaultTravelMode(mode: TravelMode) {
+    if (!trip || savingTravelMode || defaultTravelMode === mode) return;
+    savingTravelMode = true;
+    boardError = null;
+    try {
+      await vault.setTripDefaultTravelMode(mode);
+    } catch (err) {
+      boardError = formatError(err);
+    } finally {
+      savingTravelMode = false;
+    }
+  }
+
+  function formatRollupLabel(rollup: BudgetRollup): string | null {
+    if (rollup.pricedCount === 0) return null;
+    return formatPriceRange(rollup.minMinor, rollup.maxMinor, currency);
+  }
+
+  function getEffectiveEntryPrice(entry: ScheduleEntry, linkedCard: Card | null): EffectiveEntryPrice {
+    return resolveEffectiveEntryPrice(linkedCard ? { ...entry, linkedCard } : entry);
+  }
+
+  function getLinkedCardPriceLabel(linkedCard: Card | null): string | null {
+    if (
+      !linkedCard ||
+      linkedCard.priceMinMinor === null ||
+      linkedCard.priceMinMinor === undefined ||
+      linkedCard.priceMaxMinor === null ||
+      linkedCard.priceMaxMinor === undefined
+    ) {
+      return null;
+    }
+    return formatPriceRange(linkedCard.priceMinMinor, linkedCard.priceMaxMinor, currency);
+  }
+
+  function formatEntryPriceAriaLabel(
+    range: { minMinor: number; maxMinor: number },
+    isOverride: boolean,
+  ): string {
+    const prefix = isOverride ? "Override price" : "Price";
+    if (range.minMinor === 0 && range.maxMinor === 0) {
+      return `${prefix}: Free`;
+    }
+    if (range.minMinor === range.maxMinor) {
+      return `${prefix}: ${formatMinorAmount(range.minMinor, currency)}`;
+    }
+    return `${prefix}: ${formatMinorAmount(range.minMinor, currency)} to ${formatMinorAmount(range.maxMinor, currency)}`;
+  }
+
+  function formatBudgetStatusText(status: BudgetStatus): string {
+    if (status.kind === "within") {
+      if (status.remainingMinMinor === status.remainingMaxMinor) {
+        return `${formatMinorAmount(status.remainingMinMinor, currency)} left`;
+      }
+      return `${formatMinorAmount(status.remainingMinMinor, currency)}–${formatMinorAmount(status.remainingMaxMinor, currency)} left`;
+    }
+    if (status.kind === "straddling") {
+      return `up to ${formatMinorAmount(status.overageMaxMinor, currency)} over`;
+    }
+    if (status.overageMinMinor === status.overageMaxMinor) {
+      return `${formatMinorAmount(status.overageMinMinor, currency)} over`;
+    }
+    return `${formatMinorAmount(status.overageMinMinor, currency)}–${formatMinorAmount(status.overageMaxMinor, currency)} over`;
+  }
+
+  function getBudgetFillPercent(total: BudgetRollup, budgetMinor: number): number {
+    if (budgetMinor <= 0) return total.maxMinor > 0 ? 100 : 0;
+    if (total.maxMinor <= 0) return 0;
+    return Math.min(100, Math.max(4, Math.round((total.maxMinor / budgetMinor) * 100)));
+  }
+
+  function parsePriceInputs(
+    minRaw: string,
+    maxRaw: string,
+  ):
+    | { ok: true; minMinor: number | null; maxMinor: number | null }
+    | { ok: false; error: string } {
+    const minTrimmed = minRaw.trim();
+    const maxTrimmed = maxRaw.trim();
+    if (!minTrimmed && !maxTrimmed) {
+      return { ok: true, minMinor: null, maxMinor: null };
+    }
+    if (!minTrimmed && maxTrimmed) {
+      return { ok: false, error: "Enter a minimum price before setting a maximum." };
+    }
+    const minParsed = parseMajorAmountToMinor(minTrimmed);
+    if (!minParsed.ok) {
+      return { ok: false, error: minParsed.error };
+    }
+    if (!maxTrimmed) {
+      return { ok: true, minMinor: minParsed.value, maxMinor: minParsed.value };
+    }
+    const maxParsed = parseMajorAmountToMinor(maxTrimmed);
+    if (!maxParsed.ok) {
+      return { ok: false, error: maxParsed.error };
+    }
+    if (maxParsed.value < minParsed.value) {
+      return { ok: false, error: "Maximum price cannot be less than minimum price." };
+    }
+    return { ok: true, minMinor: minParsed.value, maxMinor: maxParsed.value };
+  }
+
+  function openBudgetDialog(trigger?: HTMLButtonElement) {
+    if (trigger) {
+      budgetTriggerEl = trigger;
+    }
+    closeExportDialog(false);
+    closeLegPicker(false);
+    budgetInput =
+      trip?.budgetMinor !== null && trip?.budgetMinor !== undefined
+        ? formatMinorToInputValue(trip.budgetMinor)
+        : "";
+    budgetError = null;
+    showBudgetDialog = true;
+  }
+
+  function toggleBudgetDialog(trigger: HTMLButtonElement) {
+    if (showBudgetDialog) {
+      closeBudgetDialog(false);
+    } else {
+      openBudgetDialog(trigger);
+    }
+  }
+
+  function closeBudgetDialog(restoreFocus = true, force = false) {
+    if (!force && savingBudget) return;
+    showBudgetDialog = false;
+    budgetError = null;
+    if (restoreFocus) {
+      queueMicrotask(() => {
+        if (budgetTriggerEl?.isConnected) {
+          budgetTriggerEl.focus();
+        } else {
+          budgetAnchorEl?.querySelector<HTMLButtonElement>("button")?.focus();
+        }
+      });
+    }
   }
 
   function hasCustomSections(day: ScheduleDay): boolean {
@@ -187,7 +537,9 @@
     untrack(() => {
       closeInlineEditors();
       clearDragState();
+      closeBudgetDialog(false, true);
       closeExportDialog(false, true);
+      closeLegPicker(false);
       boardError = null;
       exportSuccessMessage = null;
       if (exportSuccessTimer) {
@@ -200,7 +552,7 @@
     });
   });
 
-  // Defer external Vault reloads while any inline editor, drag, or quick-schedule popover is active
+  // Defer external Vault reloads while any inline editor, drag, budget popover, leg mode popover, or quick-schedule popover is active
   $effect(() => {
     const isBusy =
       addingSectionDayId !== null ||
@@ -211,8 +563,88 @@
       draggedTrayCardId !== null ||
       draggedEntryId !== null ||
       draggedDayId !== null ||
-      trayQuickScheduleOpen;
+      trayQuickScheduleOpen ||
+      showBudgetDialog ||
+      legPickerEntryId !== null;
     untrack(() => vault.setInlineEditing("schedule", isBusy));
+  });
+
+  // Queue MapKit route resolutions for uncached Schedule Travel Legs on load or schedule changes
+  $effect(() => {
+    const queries: RoutePairQuery[] = [];
+    for (const leg of scheduleTravelLegsMap.values()) {
+      if (leg.isSameSpot || !leg.isEstimate) continue;
+      queries.push({
+        originLat: leg.origin.latitude,
+        originLng: leg.origin.longitude,
+        destLat: leg.destination.latitude,
+        destLng: leg.destination.longitude,
+        travelMode: leg.travelMode,
+      });
+    }
+    if (queries.length > 0) {
+      untrack(() =>
+        vault.queueRouteResolutions(queries, {
+          priority: "normal",
+          debounceMs: 50,
+        })
+      );
+    }
+  });
+
+  // Clear stale leg mode picker if its leg disappears externally
+  $effect(() => {
+    if (legPickerEntryId !== null && activePickerLeg === null) {
+      closeLegPicker(false);
+    }
+  });
+
+  // Leg mode picker Escape, outside-click dismissal, reposition on scroll/resize, and initial focus
+  $effect(() => {
+    if (!legPickerEntryId) return;
+
+    queueMicrotask(() => {
+      const firstFocusable = legPickerEl?.querySelector<HTMLElement>(
+        "button:not([disabled])"
+      );
+      firstFocusable?.focus();
+    });
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeLegPicker(true);
+      }
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (legPickerEl?.contains(target) || legPickerTriggerEl?.contains(target)) {
+        return;
+      }
+      closeLegPicker(false);
+    };
+
+    const handleReposition = () => {
+      if (!legPickerTriggerEl || !legPickerTriggerEl.isConnected) {
+        closeLegPicker(false);
+        return;
+      }
+      updateLegPickerPosition(legPickerTriggerEl);
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, true);
+    };
   });
 
   // Dismiss active inline Schedule editors on Escape even if focus moved outside the inner container
@@ -223,7 +655,7 @@
       confirmDeleteSectionId !== null ||
       addingEntrySectionId !== null ||
       editingEntryId !== null;
-    if (!hasInlineOpen || showExportDialog) return;
+    if (!hasInlineOpen || showExportDialog || showBudgetDialog || legPickerEntryId !== null) return;
 
     const handleInlineEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -252,6 +684,39 @@
         inline: "center",
       });
     }
+  });
+
+  // Budget popover Escape & outside-click dismissal + initial focus
+  $effect(() => {
+    if (!showBudgetDialog) return;
+    queueMicrotask(() => {
+      const input = budgetDialogEl?.querySelector<HTMLElement>("input");
+      const firstFocusable =
+        input ?? budgetDialogEl?.querySelector<HTMLElement>("button:not([disabled])");
+      firstFocusable?.focus();
+    });
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeBudgetDialog(true);
+      }
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (budgetAnchorEl && target && !budgetAnchorEl.contains(target)) {
+        closeBudgetDialog(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("pointerdown", handlePointerDown);
+    };
   });
 
   // Export popover Escape & outside-click dismissal + initial focus
@@ -297,19 +762,79 @@
     };
   });
 
+  // Budget handlers
+  async function handleSaveBudget() {
+    if (!trip || savingBudget) return;
+    const trimmed = budgetInput.trim();
+    let nextBudgetMinor: number | null = null;
+    if (trimmed) {
+      const parsed = parseMajorAmountToMinor(trimmed);
+      if (!parsed.ok) {
+        budgetError = parsed.error;
+        return;
+      }
+      nextBudgetMinor = parsed.value;
+    }
+    savingBudget = true;
+    budgetError = null;
+    boardError = null;
+    try {
+      await vault.updateTrip({
+        id: trip.id,
+        title: trip.title,
+        startDate: trip.startDate,
+        dayCount: trip.dayCount,
+        currency: trip.currency,
+        budgetMinor: nextBudgetMinor,
+        defaultTravelMode: trip.defaultTravelMode,
+        distanceUnit: trip.distanceUnit,
+      });
+      budgetInput =
+        nextBudgetMinor !== null ? formatMinorToInputValue(nextBudgetMinor) : "";
+    } catch (err) {
+      budgetError = formatError(err);
+    } finally {
+      savingBudget = false;
+    }
+  }
+
+  async function handleClearBudget() {
+    if (!trip || savingBudget) return;
+    savingBudget = true;
+    budgetError = null;
+    boardError = null;
+    try {
+      await vault.updateTrip({
+        id: trip.id,
+        title: trip.title,
+        startDate: trip.startDate,
+        dayCount: trip.dayCount,
+        currency: trip.currency,
+        budgetMinor: null,
+        defaultTravelMode: trip.defaultTravelMode,
+        distanceUnit: trip.distanceUnit,
+      });
+      budgetInput = "";
+    } catch (err) {
+      budgetError = formatError(err);
+    } finally {
+      savingBudget = false;
+    }
+  }
+
   // Export handlers
   async function handleExport(format: "html" | "pdf") {
     exportingFormat = format;
     exportError = null;
     try {
       if (format === "html") {
-        const savedPath = await vault.saveItineraryHtml(includeBackupIdeas);
+        const savedPath = await vault.saveItineraryHtml(includeBackupIdeas, includeBudget);
         if (!savedPath) return;
         const filename = savedPath.split(/[\\/]/).pop() ?? "itinerary.html";
         setExportSuccess(`Saved ${filename}`);
         closeExportDialog(true, true);
       } else {
-        await vault.printItineraryPdf(includeBackupIdeas);
+        await vault.printItineraryPdf(includeBackupIdeas, includeBudget);
         setExportSuccess("Print dialog opened for PDF Itinerary");
         closeExportDialog(true, true);
       }
@@ -470,6 +995,10 @@
     addingEntrySectionId = sectionId;
     newEntryTitle = "";
     newEntryNotes = "";
+    newEntryPriceMin = "";
+    newEntryPriceMax = "";
+    newEntryCategoryId = "";
+    newEntryLocation = null;
   }
 
   async function submitAddEntry(sectionId: string) {
@@ -477,20 +1006,48 @@
     const trimmedTitle = newEntryTitle.trim();
     if (!trimmedTitle) {
       formError = "Enter a title for this Schedule Entry.";
+      formErrorField = "title";
+      return;
+    }
+    const parsedPrice = parsePriceInputs(newEntryPriceMin, newEntryPriceMax);
+    if (!parsedPrice.ok) {
+      formError = parsedPrice.error;
+      formErrorField = "price";
       return;
     }
     boardError = null;
     formError = null;
+    formErrorField = null;
     busyAction = "add-entry";
     try {
-      await vault.createStandaloneEntry({
+      const payload: Parameters<typeof vault.createStandaloneEntry>[0] = {
         sectionId,
         title: trimmedTitle,
         notes: newEntryNotes.trim() || null,
-      });
+      };
+      if (parsedPrice.minMinor !== null && parsedPrice.maxMinor !== null) {
+        payload.priceMinMinor = parsedPrice.minMinor;
+        payload.priceMaxMinor = parsedPrice.maxMinor;
+      }
+      if (newEntryCategoryId) {
+        payload.categoryId = newEntryCategoryId;
+      }
+      if (newEntryLocation) {
+        payload.location = {
+          name: newEntryLocation.name,
+          address: newEntryLocation.address ?? null,
+          latitude: newEntryLocation.latitude,
+          longitude: newEntryLocation.longitude,
+        };
+      }
+      await vault.createStandaloneEntry(payload);
       addingEntrySectionId = null;
       newEntryTitle = "";
       newEntryNotes = "";
+      newEntryPriceMin = "";
+      newEntryPriceMax = "";
+      newEntryCategoryId = "";
+      newEntryLocation = null;
     } catch (err) {
       boardError = formatError(err);
     } finally {
@@ -498,30 +1055,106 @@
     }
   }
 
-  function startEditEntry(entry: ScheduleEntry) {
+  function startEditEntry(entry: ScheduleEntry, focusTarget: "default" | "price" = "default") {
     closeInlineEditors();
+    const linkedCard = resolveLinkedCard(entry);
+    const hasOwnPrice =
+      entry.priceMinMinor !== null &&
+      entry.priceMinMinor !== undefined &&
+      entry.priceMaxMinor !== null &&
+      entry.priceMaxMinor !== undefined;
     editingEntryId = entry.id;
     editingEntryIsLinked = entry.cardId !== null;
+    editingEntryFocusTarget = focusTarget;
     editEntryTitle = entry.title ?? "";
     editEntryNotes = entry.notes ?? "";
+    editEntryInitialPriceMin = hasOwnPrice ? entry.priceMinMinor! : null;
+    editEntryInitialPriceMax = hasOwnPrice ? entry.priceMaxMinor! : null;
+    editEntryInitialCategoryId = entry.cardId === null ? (entry.categoryId ?? null) : null;
+    editEntryInitialLocation =
+      entry.cardId === null && entry.location ? { ...entry.location } : null;
+    editEntryPriceMin = hasOwnPrice ? formatMinorToInputValue(entry.priceMinMinor!) : "";
+    editEntryPriceMax =
+      hasOwnPrice && entry.priceMaxMinor !== entry.priceMinMinor
+        ? formatMinorToInputValue(entry.priceMaxMinor!)
+        : "";
+    editEntryCategoryId = entry.cardId === null ? (entry.categoryId ?? "") : "";
+    editEntryLocation =
+      entry.cardId === null && entry.location ? { ...entry.location } : null;
+    editEntryHasOverride = entry.cardId !== null && hasOwnPrice;
+    editEntryLinkedCardPriceLabel = getLinkedCardPriceLabel(linkedCard);
   }
 
   async function submitEditEntry(entryId: string) {
     if (busyAction) return;
     if (!editingEntryIsLinked && !editEntryTitle.trim()) {
       formError = "Entry title cannot be empty.";
+      formErrorField = "title";
+      return;
+    }
+    const parsedPrice = parsePriceInputs(editEntryPriceMin, editEntryPriceMax);
+    if (!parsedPrice.ok) {
+      formError = parsedPrice.error;
+      formErrorField = "price";
       return;
     }
     boardError = null;
     formError = null;
+    formErrorField = null;
+    busyAction = "edit-entry";
+    try {
+      const payload: Parameters<typeof vault.updateScheduleEntry>[0] = {
+        id: entryId,
+        title: editingEntryIsLinked ? null : editEntryTitle.trim(),
+        notes: editEntryNotes.trim() || null,
+      };
+      const priceChanged =
+        parsedPrice.minMinor !== editEntryInitialPriceMin ||
+        parsedPrice.maxMinor !== editEntryInitialPriceMax;
+      if (priceChanged) {
+        payload.priceMinMinor = parsedPrice.minMinor;
+        payload.priceMaxMinor = parsedPrice.maxMinor;
+      }
+      if (!editingEntryIsLinked) {
+        const nextCategoryId = editEntryCategoryId || null;
+        if (nextCategoryId !== editEntryInitialCategoryId) {
+          payload.categoryId = nextCategoryId;
+        }
+        if (!locationsEqual(editEntryLocation, editEntryInitialLocation)) {
+          payload.location = editEntryLocation
+            ? {
+                name: editEntryLocation.name,
+                address: editEntryLocation.address ?? null,
+                latitude: editEntryLocation.latitude,
+                longitude: editEntryLocation.longitude,
+              }
+            : null;
+        }
+      }
+      await vault.updateScheduleEntry(payload);
+      closeInlineEditors();
+    } catch (err) {
+      boardError = formatError(err);
+    } finally {
+      busyAction = null;
+    }
+  }
+
+  async function handleResetEntryPriceToCard(entryId: string) {
+    if (busyAction || !editingEntryIsLinked) return;
+    boardError = null;
+    formError = null;
+    formErrorField = null;
     busyAction = "edit-entry";
     try {
       await vault.updateScheduleEntry({
         id: entryId,
-        title: editingEntryIsLinked ? null : editEntryTitle.trim(),
+        title: null,
         notes: editEntryNotes.trim() || null,
+        priceMinMinor: null,
+        priceMaxMinor: null,
       });
-      editingEntryId = null;
+      closeInlineEditors();
     } catch (err) {
       boardError = formatError(err);
     } finally {
@@ -756,7 +1389,13 @@
   }
 
   function handleBoardKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape" && !showExportDialog) {
+    if (
+      event.key === "Escape" &&
+      !event.defaultPrevented &&
+      !showExportDialog &&
+      !showBudgetDialog &&
+      legPickerEntryId === null
+    ) {
       const hasInlineOpen =
         addingSectionDayId !== null ||
         editingSectionId !== null ||
@@ -847,16 +1486,98 @@
   </div>
 {/snippet}
 
+{#snippet travelLegConnector(leg: TravelLeg)}
+  {@const label = formatRouteLabel(
+    leg.distanceMeters,
+    leg.durationSeconds,
+    distanceUnit,
+    leg.isEstimate,
+    leg.isSameSpot
+  )}
+  {@const isResolving =
+    leg.isEstimate &&
+    !leg.isSameSpot &&
+    vault.isRouteResolving(leg.origin, leg.destination, leg.travelMode)}
+  {@const isPickerOpen = legPickerEntryId === leg.toEntryId}
+  <li
+    data-travel-leg-for={leg.toEntryId}
+    class="list-none relative flex flex-col items-center py-0.5 select-none"
+  >
+    <span
+      aria-hidden="true"
+      class="pointer-events-none absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px bg-[var(--border-default)]"
+    ></span>
+    <div class="relative z-10 flex items-center gap-1.5 max-w-full">
+      {#if leg.crossesSection}
+        <span
+          class="text-[10px] text-[var(--ink-muted)] bg-[var(--surface-panel)] px-1 rounded truncate max-w-[110px]"
+          title={`From ${leg.fromTitle}`}
+        >
+          From {leg.fromTitle}
+        </span>
+      {/if}
+      <button
+        type="button"
+        data-testid="travel-leg"
+        data-leg-to-entry-id={leg.toEntryId}
+        data-leg-mode={leg.travelMode}
+        data-leg-override={leg.isModeOverride ? "true" : undefined}
+        data-leg-estimate={leg.isEstimate ? "true" : undefined}
+        data-leg-cross-section={leg.crossesSection ? "true" : undefined}
+        aria-label={formatLegAriaLabel(leg, label)}
+        aria-expanded={isPickerOpen}
+        aria-haspopup="dialog"
+        title={formatLegTooltip(leg)}
+        onclick={(e) => openLegPicker(leg.toEntryId, e.currentTarget)}
+        class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium tabular-nums transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {leg.isModeOverride
+          ? leg.isEstimate
+            ? 'bg-[var(--accent-soft)] border-dashed border-[var(--accent-border)] text-[var(--accent-ink)] hover:border-[var(--accent)]'
+            : 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)] hover:border-[var(--accent)]'
+          : leg.isEstimate
+            ? 'bg-[var(--surface-elevated)]/95 border-dashed border-[var(--border-strong)] text-[var(--ink-secondary)] hover:border-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+            : 'bg-[var(--surface-elevated)] border-[var(--border-default)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]/60'}"
+      >
+        <TravelModeIcon
+          kind={leg.isSameSpot ? "pin" : leg.travelMode}
+          size={12}
+          class="shrink-0 {isResolving ? 'tp-leg-pulse' : ''}"
+        />
+        <span>{label}</span>
+      </button>
+    </div>
+  </li>
+{/snippet}
+
 {#snippet entryItem(entry: ScheduleEntry, entryIndex: number, section: Section)}
   {@const linkedCard = resolveLinkedCard(entry)}
   {@const isLinked = entry.cardId !== null}
   {@const displayTitle = getEntryDisplayTitle(entry)}
-  {@const category = linkedCard?.categoryId ? categoryMap.get(linkedCard.categoryId) ?? null : null}
+  {@const effectiveCategoryId = isLinked ? (linkedCard?.categoryId ?? null) : (entry.categoryId ?? null)}
+  {@const category = effectiveCategoryId ? categoryMap.get(effectiveCategoryId) ?? null : null}
+  {@const effectiveLocation = isLinked ? (linkedCard?.location ?? null) : (entry.location ?? null)}
+  {@const incomingLeg = scheduleTravelLegsMap.get(entry.id) ?? null}
+  {@const effectivePrice = getEffectiveEntryPrice(entry, linkedCard)}
+  {@const priceLabel = effectivePrice.range
+    ? formatPriceRange(effectivePrice.range.minMinor, effectivePrice.range.maxMinor, currency)
+    : null}
+  {@const isFreePrice =
+    effectivePrice.range !== null &&
+    effectivePrice.range.minMinor === 0 &&
+    effectivePrice.range.maxMinor === 0}
+  {@const linkedCardPriceLabel = isLinked ? getLinkedCardPriceLabel(linkedCard) : null}
+  {@const overrideTitle = effectivePrice.isOverride
+    ? linkedCardPriceLabel
+      ? `Entry price override (Card price: ${linkedCardPriceLabel})`
+      : "Entry price override (Card is unpriced)"
+    : undefined}
   {@const isHighlighted = highlightedEntryId === entry.id}
   {@const hasPhoto = Boolean(linkedCard?.imagePath) && !failedImagePaths[linkedCard?.imagePath ?? ""]}
   {@const linkedNotes = linkedCard?.notes?.trim() || null}
   {@const noteIsExpandable = linkedNotes ? isLongNote(linkedNotes) : false}
   {@const noteIsExpanded = Boolean(expandedNoteIds[entry.id])}
+  {#if incomingLeg}
+    {@render travelLegConnector(incomingLeg)}
+  {/if}
   <li
     data-entry-id={entry.id}
     data-entry-kind={isLinked ? "linked" : "standalone"}
@@ -894,12 +1615,15 @@
       >
         {#if !editingEntryIsLinked}
           <input
-            use:autofocus
+            use:autofocus={editingEntryFocusTarget === "default"}
             type="text"
             aria-label="Edit entry title"
-            aria-invalid={formError ? "true" : undefined}
+            aria-invalid={formErrorField === "title" ? "true" : undefined}
             bind:value={editEntryTitle}
-            oninput={() => (formError = null)}
+            oninput={() => {
+              formError = null;
+              formErrorField = null;
+            }}
             class="tp-input px-2.5 py-1.5 text-xs"
           />
         {:else}
@@ -909,7 +1633,7 @@
         {/if}
 
         <textarea
-          use:autofocus={editingEntryIsLinked}
+          use:autofocus={editingEntryIsLinked && editingEntryFocusTarget === "default"}
           rows="2"
           aria-label="Edit entry notes"
           bind:value={editEntryNotes}
@@ -918,6 +1642,157 @@
             handleTextareaShortcut(e, () => void submitEditEntry(entry.id))}
           class="tp-input resize-none px-2.5 py-1.5 text-xs"
         ></textarea>
+
+        {#if !editingEntryIsLinked && categories.length > 0}
+          <select
+            aria-label="Entry category"
+            bind:value={editEntryCategoryId}
+            class="tp-input h-7 px-2 text-xs"
+          >
+            <option value="">No category</option>
+            {#each categories as cat (cat.id)}
+              <option value={cat.id}>{cat.name}</option>
+            {/each}
+          </select>
+        {/if}
+
+        {#if !editingEntryIsLinked}
+          <LocationSearchInput
+            value={editEntryLocation}
+            onChange={(loc) => {
+              editEntryLocation = loc;
+            }}
+            compact
+          />
+        {:else if linkedCard?.location}
+          <div
+            data-testid="edit-linked-location"
+            class="flex items-center justify-between gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-toolbar)] px-2 py-1.5 text-[11px] text-[var(--ink-secondary)]"
+          >
+            <div class="flex items-center gap-1.5 min-w-0">
+              <TravelModeIcon
+                kind="pin"
+                size={12}
+                class="shrink-0 text-[var(--ink-muted)]"
+              />
+              <span class="truncate font-medium text-[var(--ink-primary)]">
+                {linkedCard.location.name}
+              </span>
+              <span class="text-[var(--ink-muted)] shrink-0">· from Card</span>
+            </div>
+            <button
+              type="button"
+              aria-label={`Open ${linkedCard.location.name} in Maps`}
+              title="Open in Apple Maps"
+              onclick={() =>
+                void handleOpenExternalUrl(buildAppleMapsUrl(linkedCard.location!))}
+              class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] shrink-0"
+            >
+              <TravelModeIcon kind="external-link" size={11} />
+            </button>
+          </div>
+        {/if}
+
+        <div class="space-y-1.5 pt-0.5">
+          <div class="grid grid-cols-2 gap-1.5">
+            <div
+              class="flex items-center h-7 rounded-[var(--tp-radius-md)] border bg-[var(--surface-elevated)] focus-within:border-[var(--accent)] focus-within:shadow-[0_0_0_3px_var(--accent-ring)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {formErrorField === 'price'
+                ? 'border-[var(--danger)]'
+                : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'}"
+            >
+              <span
+                aria-hidden="true"
+                class="pl-2 pr-1 text-[11px] text-[var(--ink-muted)] tabular-nums select-none shrink-0"
+              >
+                {currencySymbol.trim()}
+              </span>
+              <input
+                use:autofocus={editingEntryFocusTarget === "price"}
+                type="text"
+                inputmode="decimal"
+                aria-label="Minimum price"
+                aria-invalid={formErrorField === "price" ? "true" : undefined}
+                bind:value={editEntryPriceMin}
+                oninput={() => {
+                  formError = null;
+                  formErrorField = null;
+                }}
+                placeholder="Min"
+                class="w-full min-w-0 h-full bg-transparent pr-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none tabular-nums"
+              />
+            </div>
+            <div
+              class="flex items-center h-7 rounded-[var(--tp-radius-md)] border bg-[var(--surface-elevated)] focus-within:border-[var(--accent)] focus-within:shadow-[0_0_0_3px_var(--accent-ring)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {formErrorField === 'price'
+                ? 'border-[var(--danger)]'
+                : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'}"
+            >
+              <span
+                aria-hidden="true"
+                class="pl-2 pr-1 text-[11px] text-[var(--ink-muted)] tabular-nums select-none shrink-0"
+              >
+                {currencySymbol.trim()}
+              </span>
+              <input
+                type="text"
+                inputmode="decimal"
+                aria-label="Maximum price"
+                aria-invalid={formErrorField === "price" ? "true" : undefined}
+                bind:value={editEntryPriceMax}
+                oninput={() => {
+                  formError = null;
+                  formErrorField = null;
+                }}
+                placeholder="Max (opt.)"
+                class="w-full min-w-0 h-full bg-transparent pr-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onclick={() => {
+                editEntryPriceMin = "0";
+                editEntryPriceMax = "";
+                formError = null;
+                formErrorField = null;
+              }}
+              class="tp-btn tp-btn-secondary h-6 px-2 text-[11px]"
+            >
+              Free
+            </button>
+            {#if editEntryPriceMin || editEntryPriceMax}
+              <button
+                type="button"
+                onclick={() => {
+                  editEntryPriceMin = "";
+                  editEntryPriceMax = "";
+                  formError = null;
+                  formErrorField = null;
+                }}
+                class="tp-btn tp-btn-ghost h-6 px-2 text-[11px]"
+              >
+                Clear
+              </button>
+            {/if}
+            {#if editingEntryIsLinked && editEntryHasOverride}
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onclick={() => void handleResetEntryPriceToCard(entry.id)}
+                class="tp-btn tp-btn-ghost h-6 px-2 text-[11px] text-[var(--accent-ink)] hover:bg-[var(--accent-soft)]"
+              >
+                Reset to Card price
+              </button>
+            {/if}
+          </div>
+
+          {#if editingEntryIsLinked && !editEntryHasOverride && editEntryLinkedCardPriceLabel}
+            <p class="text-[11px] text-[var(--ink-muted)] tabular-nums">
+              Inherits Card price ({editEntryLinkedCardPriceLabel}). Enter amounts to override.
+            </p>
+          {/if}
+        </div>
 
         {#if formError}
           <p role="alert" class="text-xs text-[var(--danger-ink)]">{formError}</p>
@@ -980,18 +1855,92 @@
             </span>
           </div>
 
-          {#if category}
-            {@const style = getCategoryColorStyle(category.color)}
-            <div>
-              <span
-                class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium max-w-full {style.pillClass}"
-              >
+          {#if category || priceLabel}
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#if category}
+                {@const style = getCategoryColorStyle(category.color)}
                 <span
-                  class="w-1.5 h-1.5 rounded-full shrink-0 {style.dotClass}"
-                  aria-hidden="true"
-                ></span>
-                <span class="truncate">{category.name}</span>
-              </span>
+                  class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium max-w-full {style.pillClass}"
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0 {style.dotClass}"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="truncate">{category.name}</span>
+                </span>
+              {/if}
+
+              {#if priceLabel && effectivePrice.range}
+                <button
+                  type="button"
+                  data-testid="entry-price-pill"
+                  data-price-override={effectivePrice.isOverride ? "true" : undefined}
+                  aria-label={formatEntryPriceAriaLabel(effectivePrice.range, effectivePrice.isOverride)}
+                  title={overrideTitle ?? "Edit price"}
+                  onclick={() => startEditEntry(entry, "price")}
+                  class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium tabular-nums transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {effectivePrice.isOverride
+                    ? 'bg-[var(--accent-soft)]/60 border-[var(--accent-border)] text-[var(--accent-ink)] hover:bg-[var(--accent-soft)]'
+                    : isFreePrice
+                      ? 'bg-[var(--surface-hover)] border-[var(--border-default)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                      : 'bg-[var(--surface-hover)] border-[var(--border-default)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'}"
+                >
+                  {#if effectivePrice.isOverride}
+                    <svg
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                      class="w-2.5 h-2.5 shrink-0"
+                    >
+                      <path d="M11.2 2.8a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.5 13.5l1.1-3.3 7.6-7.4z" />
+                    </svg>
+                  {/if}
+                  <span>{priceLabel}</span>
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  aria-label={`Add price to ${displayTitle}`}
+                  onclick={() => startEditEntry(entry, "price")}
+                  class="inline-flex items-center h-5 px-1.5 rounded-full border border-dashed border-[var(--border-default)] text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer"
+                >
+                  + Price
+                </button>
+              {/if}
+            </div>
+          {/if}
+
+          {#if effectiveLocation}
+            <div
+              data-testid="entry-location"
+              class="flex items-center justify-between gap-1.5 text-[11px] text-[var(--ink-secondary)] min-w-0"
+            >
+              <div
+                class="flex items-center gap-1 min-w-0"
+                title={effectiveLocation.address
+                  ? `${effectiveLocation.name} — ${effectiveLocation.address}`
+                  : effectiveLocation.name}
+              >
+                <TravelModeIcon
+                  kind="pin"
+                  size={12}
+                  class="shrink-0 text-[var(--ink-muted)]"
+                />
+                <span class="truncate">{effectiveLocation.name}</span>
+              </div>
+              <button
+                type="button"
+                aria-label={`Open ${effectiveLocation.name} in Maps`}
+                title="Open in Apple Maps"
+                onclick={() =>
+                  void handleOpenExternalUrl(buildAppleMapsUrl(effectiveLocation))}
+                class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none"
+              >
+                <TravelModeIcon kind="external-link" size={11} />
+              </button>
             </div>
           {/if}
 
@@ -1071,6 +2020,16 @@
                 Show on Canvas
               </button>
             {/if}
+            {#if !category && !priceLabel}
+              <button
+                type="button"
+                aria-label={`Add price to ${displayTitle}`}
+                onclick={() => startEditEntry(entry, "price")}
+                class="tp-btn tp-btn-ghost h-6 px-1.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none"
+              >
+                + Price
+              </button>
+            {/if}
             <button
               type="button"
               aria-label={`Edit ${displayTitle}`}
@@ -1114,6 +2073,78 @@
           </span>
         </div>
 
+        {#if category || priceLabel}
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#if category}
+              {@const style = getCategoryColorStyle(category.color)}
+              <span
+                class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium max-w-full {style.pillClass}"
+              >
+                <span
+                  class="w-1.5 h-1.5 rounded-full shrink-0 {style.dotClass}"
+                  aria-hidden="true"
+                ></span>
+                <span class="truncate">{category.name}</span>
+              </span>
+            {/if}
+
+            {#if priceLabel && effectivePrice.range}
+              <button
+                type="button"
+                data-testid="entry-price-pill"
+                aria-label={formatEntryPriceAriaLabel(effectivePrice.range, false)}
+                title="Edit price"
+                onclick={() => startEditEntry(entry, "price")}
+                class="inline-flex items-center h-5 px-2 rounded-full border border-[var(--border-default)] bg-[var(--surface-hover)] hover:border-[var(--border-strong)] text-[11px] font-medium tabular-nums transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {isFreePrice
+                  ? 'text-[var(--ink-secondary)]'
+                  : 'text-[var(--ink-primary)]'}"
+              >
+                {priceLabel}
+              </button>
+            {:else}
+              <button
+                type="button"
+                aria-label={`Add price to ${displayTitle}`}
+                onclick={() => startEditEntry(entry, "price")}
+                class="inline-flex items-center h-5 px-1.5 rounded-full border border-dashed border-[var(--border-default)] text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer"
+              >
+                + Price
+              </button>
+            {/if}
+          </div>
+        {/if}
+
+        {#if effectiveLocation}
+          <div
+            data-testid="entry-location"
+            class="flex items-center justify-between gap-1.5 text-[11px] text-[var(--ink-secondary)] min-w-0"
+          >
+            <div
+              class="flex items-center gap-1 min-w-0"
+              title={effectiveLocation.address
+                ? `${effectiveLocation.name} — ${effectiveLocation.address}`
+                : effectiveLocation.name}
+            >
+              <TravelModeIcon
+                kind="pin"
+                size={12}
+                class="shrink-0 text-[var(--ink-muted)]"
+              />
+              <span class="truncate">{effectiveLocation.name}</span>
+            </div>
+            <button
+              type="button"
+              aria-label={`Open ${effectiveLocation.name} in Maps`}
+              title="Open in Apple Maps"
+              onclick={() =>
+                void handleOpenExternalUrl(buildAppleMapsUrl(effectiveLocation))}
+              class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none"
+            >
+              <TravelModeIcon kind="external-link" size={11} />
+            </button>
+          </div>
+        {/if}
+
         {#if entry.notes}
           <p class="text-xs text-[var(--ink-secondary)] whitespace-pre-wrap break-words select-text leading-relaxed">
             {entry.notes}
@@ -1122,6 +2153,16 @@
 
         <div class="pt-1 flex items-center justify-between gap-1.5 flex-wrap opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none">
           <div class="flex items-center gap-1">
+            {#if !category && !priceLabel}
+              <button
+                type="button"
+                aria-label={`Add price to ${displayTitle}`}
+                onclick={() => startEditEntry(entry, "price")}
+                class="tp-btn tp-btn-ghost h-6 px-1.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none"
+              >
+                + Price
+              </button>
+            {/if}
             <button
               type="button"
               aria-label={`Edit ${displayTitle}`}
@@ -1160,9 +2201,12 @@
       use:autofocus
       type="text"
       aria-label="Entry title"
-      aria-invalid={formError ? "true" : undefined}
+      aria-invalid={formErrorField === "title" ? "true" : undefined}
       bind:value={newEntryTitle}
-      oninput={() => (formError = null)}
+      oninput={() => {
+        formError = null;
+        formErrorField = null;
+      }}
       placeholder="e.g. Flight arrives 10:30am"
       class="tp-input px-2.5 py-1.5 text-xs"
     />
@@ -1175,6 +2219,107 @@
         handleTextareaShortcut(e, () => void submitAddEntry(section.id))}
       class="tp-input resize-none px-2.5 py-1.5 text-xs"
     ></textarea>
+    {#if categories.length > 0}
+      <select
+        aria-label="Entry category"
+        bind:value={newEntryCategoryId}
+        class="tp-input h-7 px-2 text-xs"
+      >
+        <option value="">No category</option>
+        {#each categories as cat (cat.id)}
+          <option value={cat.id}>{cat.name}</option>
+        {/each}
+      </select>
+    {/if}
+    <LocationSearchInput
+      value={newEntryLocation}
+      onChange={(loc) => {
+        newEntryLocation = loc;
+      }}
+      compact
+    />
+    <div class="space-y-1.5">
+      <div class="grid grid-cols-2 gap-1.5">
+        <div
+          class="flex items-center h-7 rounded-[var(--tp-radius-md)] border bg-[var(--surface-elevated)] focus-within:border-[var(--accent)] focus-within:shadow-[0_0_0_3px_var(--accent-ring)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {formErrorField === 'price'
+            ? 'border-[var(--danger)]'
+            : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'}"
+        >
+          <span
+            aria-hidden="true"
+            class="pl-2 pr-1 text-[11px] text-[var(--ink-muted)] tabular-nums select-none shrink-0"
+          >
+            {currencySymbol.trim()}
+          </span>
+          <input
+            type="text"
+            inputmode="decimal"
+            aria-label="Minimum price"
+            aria-invalid={formErrorField === "price" ? "true" : undefined}
+            bind:value={newEntryPriceMin}
+            oninput={() => {
+              formError = null;
+              formErrorField = null;
+            }}
+            placeholder="Min"
+            class="w-full min-w-0 h-full bg-transparent pr-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none tabular-nums"
+          />
+        </div>
+        <div
+          class="flex items-center h-7 rounded-[var(--tp-radius-md)] border bg-[var(--surface-elevated)] focus-within:border-[var(--accent)] focus-within:shadow-[0_0_0_3px_var(--accent-ring)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {formErrorField === 'price'
+            ? 'border-[var(--danger)]'
+            : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'}"
+        >
+          <span
+            aria-hidden="true"
+            class="pl-2 pr-1 text-[11px] text-[var(--ink-muted)] tabular-nums select-none shrink-0"
+          >
+            {currencySymbol.trim()}
+          </span>
+          <input
+            type="text"
+            inputmode="decimal"
+            aria-label="Maximum price"
+            aria-invalid={formErrorField === "price" ? "true" : undefined}
+            bind:value={newEntryPriceMax}
+            oninput={() => {
+              formError = null;
+              formErrorField = null;
+            }}
+            placeholder="Max (opt.)"
+            class="w-full min-w-0 h-full bg-transparent pr-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none tabular-nums"
+          />
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          onclick={() => {
+            newEntryPriceMin = "0";
+            newEntryPriceMax = "";
+            formError = null;
+            formErrorField = null;
+          }}
+          class="tp-btn tp-btn-secondary h-6 px-2 text-[11px]"
+        >
+          Free
+        </button>
+        {#if newEntryPriceMin || newEntryPriceMax}
+          <button
+            type="button"
+            onclick={() => {
+              newEntryPriceMin = "";
+              newEntryPriceMax = "";
+              formError = null;
+              formErrorField = null;
+            }}
+            class="tp-btn tp-btn-ghost h-6 px-2 text-[11px]"
+          >
+            Clear
+          </button>
+        {/if}
+      </div>
+    </div>
     {#if formError}
       <p role="alert" class="text-xs text-[var(--danger-ink)]">{formError}</p>
     {/if}
@@ -1247,10 +2392,315 @@
     </div>
 
     <div
+      bind:this={budgetAnchorEl}
       data-testid="schedule-summary"
-      class="text-xs font-medium text-[var(--ink-secondary)] tabular-nums truncate"
+      class="relative flex items-center gap-2.5 min-w-0"
     >
-      {totalTripEntries} {totalTripEntries === 1 ? "entry" : "entries"} · {days.length} {days.length === 1 ? "day" : "days"}
+      <span class="text-xs font-medium text-[var(--ink-secondary)] tabular-nums shrink-0">
+        {totalTripEntries} {totalTripEntries === 1 ? "entry" : "entries"} · {days.length} {days.length === 1 ? "day" : "days"}
+      </span>
+
+      <span class="h-3.5 w-px bg-[var(--border-default)] shrink-0" aria-hidden="true"></span>
+
+      <div
+        role="group"
+        aria-label="Default travel mode"
+        data-testid="schedule-travel-mode-switcher"
+        class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--surface-hover)] border border-[var(--border-subtle)] shrink-0"
+      >
+        {#each TRAVEL_MODES as mode (mode)}
+          {@const active = defaultTravelMode === mode}
+          <button
+            type="button"
+            aria-pressed={active}
+            disabled={savingTravelMode || !trip}
+            onclick={() => void handleSetDefaultTravelMode(mode)}
+            class="inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium border transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer disabled:opacity-60 {active
+              ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)]'
+              : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-elevated)]/60'}"
+          >
+            <TravelModeIcon kind={mode} size={13} class="shrink-0" />
+            <span>{TRAVEL_MODE_LABELS[mode]}</span>
+          </button>
+        {/each}
+      </div>
+
+      <span class="h-3.5 w-px bg-[var(--border-default)] shrink-0" aria-hidden="true"></span>
+
+      {#if budgetSummary.budgetMinor !== null && budgetSummary.status !== null}
+        {@const status = budgetSummary.status}
+        {@const fillPercent = getBudgetFillPercent(budgetSummary.total, budgetSummary.budgetMinor)}
+        {@const statusPillClass =
+          status.kind === "within"
+            ? "bg-[var(--success-soft)] border-[var(--success-border)] text-[var(--success-text)]"
+            : status.kind === "straddling"
+              ? "bg-[var(--warning-soft)] border-[var(--warning-border)] text-[var(--warning-ink)]"
+              : "bg-[var(--danger-soft)] border-[var(--danger-border)] text-[var(--danger-ink)]"}
+        {@const barTrackClass =
+          status.kind === "within"
+            ? "bg-emerald-950/10"
+            : status.kind === "straddling"
+              ? "bg-amber-950/10"
+              : "bg-red-950/10"}
+        {@const barFillClass =
+          status.kind === "within"
+            ? "bg-emerald-600"
+            : status.kind === "straddling"
+              ? "bg-amber-500"
+              : "bg-red-600"}
+        <button
+          type="button"
+          data-testid="budget-summary-trigger"
+          aria-expanded={showBudgetDialog}
+          aria-haspopup="dialog"
+          onclick={(e) => toggleBudgetDialog(e.currentTarget)}
+          class="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {showBudgetDialog
+            ? 'bg-[var(--surface-hover)] border-[var(--border-strong)]'
+            : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]/60'}"
+        >
+          {#if overallTotalLabel}
+            <span data-testid="schedule-total" class="text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
+              {overallTotalLabel}
+            </span>
+            {#if budgetSummary.total.unpricedCount > 0}
+              <span class="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                · {budgetSummary.total.unpricedCount} unpriced
+              </span>
+            {/if}
+          {:else}
+            <span class="text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
+              Budget {formatMinorAmount(budgetSummary.budgetMinor, currency)}
+            </span>
+          {/if}
+
+          <span
+            data-testid="budget-status-pill"
+            data-budget-status={status.kind}
+            class="inline-flex items-center gap-1.5 h-5 px-2 rounded-full border text-[11px] font-medium tabular-nums shrink-0 {statusPillClass}"
+          >
+            <span>{formatBudgetStatusText(status)}</span>
+          </span>
+
+          <span
+            aria-hidden="true"
+            class="h-1.5 w-16 rounded-full overflow-hidden shrink-0 {barTrackClass}"
+          >
+            <span
+              class="block h-full rounded-full transition-[width] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {barFillClass}"
+              style="width: {fillPercent}%"
+            ></span>
+          </span>
+        </button>
+      {:else}
+        <div class="flex items-center gap-1.5 min-w-0">
+          {#if overallTotalLabel}
+            <button
+              type="button"
+              data-testid="schedule-total"
+              aria-expanded={showBudgetDialog}
+              aria-haspopup="dialog"
+              onclick={(e) => toggleBudgetDialog(e.currentTarget)}
+              class="inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-xs tabular-nums transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {showBudgetDialog
+                ? 'bg-[var(--surface-hover)] text-[var(--ink-primary)]'
+                : 'hover:bg-[var(--surface-hover)] text-[var(--ink-primary)]'}"
+            >
+              <span class="font-semibold">{overallTotalLabel}</span>
+              {#if budgetSummary.total.unpricedCount > 0}
+                <span class="text-[11px] text-[var(--ink-muted)]">
+                  · {budgetSummary.total.unpricedCount} unpriced
+                </span>
+              {/if}
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            aria-expanded={showBudgetDialog}
+            aria-haspopup="dialog"
+            onclick={(e) => toggleBudgetDialog(e.currentTarget)}
+            class="tp-btn tp-btn-ghost h-7 px-2 text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+          >
+            Set budget
+          </button>
+        </div>
+      {/if}
+
+      {#if showBudgetDialog}
+        <div
+          bind:this={budgetDialogEl}
+          role="dialog"
+          aria-label="Trip Budget and Category Breakdown"
+          class="absolute top-full left-1/2 -translate-x-1/2 mt-2 z-30 w-[340px] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3.5 shadow-[var(--shadow-popover)] space-y-3.5 text-left"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <h3 class="text-xs font-semibold text-[var(--ink-primary)]">
+                Trip Budget
+              </h3>
+              <span class="inline-flex items-center h-5 px-1.5 rounded-md bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+                {currency}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={savingBudget}
+              onclick={() => closeBudgetDialog(true)}
+              aria-label="Close budget breakdown"
+              class="tp-btn tp-btn-ghost w-7 h-7 -mt-1 -mr-1 p-0 shrink-0"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                aria-hidden="true"
+                class="w-3.5 h-3.5"
+              >
+                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+              </svg>
+            </button>
+          </div>
+
+          <form
+            onsubmit={(e) => {
+              e.preventDefault();
+              void handleSaveBudget();
+            }}
+            class="space-y-2"
+          >
+            <div class="flex items-center gap-1.5">
+              <div
+                class="flex items-center flex-1 min-w-0 h-8 rounded-[var(--tp-radius-md)] border bg-[var(--surface-elevated)] focus-within:border-[var(--accent)] focus-within:shadow-[0_0_0_3px_var(--accent-ring)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {budgetError
+                  ? 'border-[var(--danger)]'
+                  : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'}"
+              >
+                <span
+                  aria-hidden="true"
+                  class="pl-2.5 pr-1 text-xs text-[var(--ink-muted)] tabular-nums select-none shrink-0"
+                >
+                  {currencySymbol.trim()}
+                </span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  aria-label="Trip budget"
+                  aria-invalid={budgetError ? "true" : undefined}
+                  bind:value={budgetInput}
+                  oninput={() => (budgetError = null)}
+                  placeholder="No limit"
+                  class="w-full min-w-0 h-full bg-transparent pr-2.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none tabular-nums"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingBudget || !trip}
+                class="tp-btn tp-btn-primary h-8 px-3 text-xs shrink-0"
+              >
+                {savingBudget ? "Saving…" : "Save"}
+              </button>
+              {#if trip?.budgetMinor !== null && trip?.budgetMinor !== undefined}
+                <button
+                  type="button"
+                  disabled={savingBudget}
+                  onclick={() => void handleClearBudget()}
+                  class="tp-btn tp-btn-ghost h-8 px-2 text-xs shrink-0"
+                >
+                  Clear
+                </button>
+              {/if}
+            </div>
+
+            {#if budgetError}
+              <p role="alert" class="text-xs text-[var(--danger-ink)]">{budgetError}</p>
+            {/if}
+
+            <p class="text-[11px] text-[var(--ink-muted)]">
+              Change Trip currency in Edit Trip.
+            </p>
+          </form>
+
+          {#if budgetSummary.budgetMinor !== null && budgetSummary.status !== null}
+            {@const status = budgetSummary.status}
+            {@const summaryBoxClass =
+              status.kind === "within"
+                ? "bg-[var(--success-soft)] border-[var(--success-border)] text-[var(--success-text)]"
+                : status.kind === "straddling"
+                  ? "bg-[var(--warning-soft)] border-[var(--warning-border)] text-[var(--warning-ink)]"
+                  : "bg-[var(--danger-soft)] border-[var(--danger-border)] text-[var(--danger-ink)]"}
+            <div class="rounded-lg border px-2.5 py-2 text-xs tabular-nums flex items-center justify-between gap-2 {summaryBoxClass}">
+              <span>
+                Cap {formatMinorAmount(budgetSummary.budgetMinor, currency)}
+              </span>
+              <span class="font-semibold">
+                {formatBudgetStatusText(status)}
+              </span>
+            </div>
+          {/if}
+
+          <div class="border-t border-[var(--border-subtle)] pt-3 space-y-2">
+            <h4 class="text-xs font-semibold text-[var(--ink-primary)]">
+              By Category
+            </h4>
+
+            {#if budgetSummary.categories.length === 0}
+              <p class="text-xs text-[var(--ink-muted)]">
+                No scheduled entries yet.
+              </p>
+            {:else}
+              <ul class="space-y-1.5" aria-label="Category budget breakdown">
+                {#each budgetSummary.categories as row (row.categoryId ?? "uncategorized")}
+                  {@const rowTotal = formatRollupLabel(row.rollup)}
+                  {@const dotClass = row.color
+                    ? getCategoryColorStyle(row.color).dotClass
+                    : "bg-[var(--border-strong)]"}
+                  <li class="flex items-baseline justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span
+                        class="w-1.5 h-1.5 rounded-full shrink-0 {dotClass}"
+                        aria-hidden="true"
+                      ></span>
+                      <span class="text-[var(--ink-primary)] truncate">
+                        {row.categoryName}
+                      </span>
+                    </div>
+                    <div class="flex items-baseline gap-1 shrink-0 tabular-nums">
+                      {#if rowTotal}
+                        <span class="font-medium text-[var(--ink-primary)]">
+                          {rowTotal}
+                        </span>
+                      {/if}
+                      {#if row.rollup.unpricedCount > 0}
+                        <span class="text-[11px] text-[var(--ink-muted)]">
+                          {#if rowTotal}· {/if}{row.rollup.unpricedCount} unpriced
+                        </span>
+                      {/if}
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+
+              <div class="border-t border-[var(--border-subtle)] pt-2 flex items-baseline justify-between gap-2 text-xs tabular-nums">
+                <span class="font-semibold text-[var(--ink-primary)]">
+                  Schedule total
+                </span>
+                <div class="flex items-baseline gap-1 shrink-0">
+                  {#if overallTotalLabel}
+                    <span class="font-semibold text-[var(--ink-primary)]">
+                      {overallTotalLabel}
+                    </span>
+                  {/if}
+                  {#if budgetSummary.total.unpricedCount > 0}
+                    <span class="text-[11px] text-[var(--ink-muted)]">
+                      {#if overallTotalLabel}· {/if}{budgetSummary.total.unpricedCount} unpriced
+                    </span>
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {/if}
     </div>
 
     <div bind:this={exportAnchorEl} class="relative flex items-center gap-2 shrink-0">
@@ -1303,6 +2753,8 @@
           if (showExportDialog) {
             closeExportDialog(false);
           } else {
+            closeBudgetDialog(false);
+            closeLegPicker(false);
             showExportDialog = true;
             exportError = null;
           }
@@ -1364,14 +2816,25 @@
             </button>
           </div>
 
-          <label class="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              bind:checked={includeBackupIdeas}
-              class="rounded border-[var(--border-strong)] accent-[var(--accent)]"
-            />
-            <span>Include unscheduled backup ideas</span>
-          </label>
+          <div class="space-y-2">
+            <label class="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                bind:checked={includeBackupIdeas}
+                class="rounded border-[var(--border-strong)] accent-[var(--accent)]"
+              />
+              <span>Include unscheduled backup ideas</span>
+            </label>
+
+            <label class="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                bind:checked={includeBudget}
+                class="rounded border-[var(--border-strong)] accent-[var(--accent)]"
+              />
+              <span>Include prices &amp; budget</span>
+            </label>
+          </div>
 
           {#if exportError}
             <div
@@ -1462,6 +2925,9 @@
         {@const dayLabel = formatDayTabLabel(dayIndex, trip?.startDate ?? null)}
         {@const labelParts = splitDayLabel(dayLabel)}
         {@const dayEntryCount = getDayEntryCount(day)}
+        {@const dayRollup = dayBudgetMap.get(day.id)?.rollup ?? null}
+        {@const dayTotalLabel = dayRollup ? formatRollupLabel(dayRollup) : null}
+        {@const dayTravel = dayTravelSummaryMap.get(day.id) ?? null}
         {@const customSections = hasCustomSections(day)}
         {@const defaultSection = getDefaultSection(day)}
         {@const availableQuickPicks = getAvailableQuickPicks(day)}
@@ -1494,9 +2960,10 @@
             draggable="true"
             ondragstart={(e) => handleDayDragStart(e, day.id)}
             ondragend={clearDragState}
-            class="group/day px-3 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 cursor-grab active:cursor-grabbing select-none"
+            class="group/day px-3 py-2.5 border-b border-[var(--border-subtle)] shrink-0 cursor-grab active:cursor-grabbing select-none"
           >
-            <div class="flex items-center gap-1.5 min-w-0">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 aria-label={`Reorder Day ${dayIndex + 1}`}
@@ -1605,6 +3072,56 @@
                 </button>
               {/if}
             </div>
+            </div>
+
+            {#if (dayTotalLabel && dayRollup) || (dayTravel && dayTravel.legCount > 0)}
+              <div
+                class="mt-1.5 pt-1.5 border-t border-[var(--border-subtle)]/70 flex items-center justify-between gap-2 flex-wrap text-xs tabular-nums"
+              >
+                {#if dayTotalLabel && dayRollup}
+                  <div
+                    data-testid="day-total"
+                    class="flex items-baseline gap-1.5"
+                  >
+                    <span class="font-semibold text-[var(--ink-primary)]">
+                      {dayTotalLabel}
+                    </span>
+                    {#if dayRollup.unpricedCount > 0}
+                      <span class="text-[11px] text-[var(--ink-muted)]">
+                        · {dayRollup.unpricedCount} unpriced
+                      </span>
+                    {/if}
+                  </div>
+                {/if}
+
+                {#if dayTravel && dayTravel.legCount > 0}
+                  {@const dayTravelText = formatDayTravelText(dayTravel)}
+                  <div
+                    data-testid="day-travel-summary"
+                    data-has-estimates={dayTravel.hasEstimates ? "true" : undefined}
+                    aria-label={formatDayTravelAriaLabel(dayTravel)}
+                    title={dayTravel.hasEstimates
+                      ? `Includes ${dayTravel.estimatedLegCount} straight-line ${dayTravel.estimatedLegCount === 1 ? "estimate" : "estimates"}`
+                      : `${dayTravel.legCount} routed travel ${dayTravel.legCount === 1 ? "leg" : "legs"}`}
+                    class="inline-flex items-center gap-1 text-[11px] font-medium tabular-nums {dayTravel.hasEstimates
+                      ? 'text-[var(--ink-secondary)]'
+                      : 'text-[var(--ink-secondary)]'}"
+                  >
+                    <TravelModeIcon
+                      kind="route"
+                      size={12}
+                      class="shrink-0 text-[var(--ink-muted)]"
+                    />
+                    <span>{dayTravelText}</span>
+                    {#if dayTravel.hasEstimates && dayTravel.routedLegCount > 0}
+                      <span class="text-[10px] text-[var(--ink-muted)]">
+                        (+{dayTravel.estimatedLegCount} est.)
+                      </span>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </div>
 
           <!-- Day Column Body -->
@@ -1650,6 +3167,8 @@
             {:else}
               <!-- Subdivided mode: show crisp Section dividers with full management -->
               {#each day.sections as section, sectionIndex (section.id)}
+                {@const sectionRollup = sectionBudgetMap.get(section.id)?.rollup ?? null}
+                {@const sectionTotalLabel = sectionRollup ? formatRollupLabel(sectionRollup) : null}
                 <section
                   aria-label={section.name}
                   data-schedule-section-id={section.id}
@@ -1716,6 +3235,22 @@
                           {section.entries.length}
                         </span>
                       </div>
+
+                      {#if sectionTotalLabel && sectionRollup}
+                        <div
+                          data-testid="section-subtotal"
+                          class="ml-auto flex items-baseline gap-1 text-[11px] tabular-nums shrink-0 pr-1"
+                        >
+                          <span class="font-medium text-[var(--ink-secondary)]">
+                            {sectionTotalLabel}
+                          </span>
+                          {#if sectionRollup.unpricedCount > 0}
+                            <span class="text-[var(--ink-muted)]">
+                              · {sectionRollup.unpricedCount} unpriced
+                            </span>
+                          {/if}
+                        </div>
+                      {/if}
 
                       <div class="flex items-center gap-0.5 shrink-0">
                         <button
@@ -1973,3 +3508,66 @@
     </div>
   </div>
 </div>
+
+{#if activePickerLeg && legPickerPosition}
+  <div
+    bind:this={legPickerEl}
+    role="dialog"
+    aria-label="Travel mode for leg"
+    data-testid="travel-leg-popover"
+    class="fixed z-40 w-[204px] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-popover)] space-y-0.5"
+    style="top: {legPickerPosition.top}px; left: {legPickerPosition.left}px;"
+  >
+    <div class="px-2 py-1 text-[11px] font-medium text-[var(--ink-muted)] truncate">
+      {activePickerLeg.fromTitle} → {activePickerLeg.toTitle}
+    </div>
+    {#each TRAVEL_MODES as mode (mode)}
+      {@const isCurrent = activePickerLeg.travelMode === mode}
+      <button
+        type="button"
+        disabled={updatingLegEntryId !== null}
+        onclick={() => void handleSelectLegMode(activePickerLeg.toEntryId, mode)}
+        class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer disabled:opacity-50 {isCurrent
+          ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+          : 'text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]'}"
+      >
+        <span class="inline-flex items-center gap-2">
+          <TravelModeIcon kind={mode} size={13} class="shrink-0" />
+          <span>{TRAVEL_MODE_LABELS[mode]}</span>
+        </span>
+        {#if isCurrent}
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            class="w-3.5 h-3.5 shrink-0"
+          >
+            <path d="M3.5 8.5l3 3 6-6.5" />
+          </svg>
+        {/if}
+      </button>
+    {/each}
+    {#if activePickerLeg.isModeOverride}
+      <div class="border-t border-[var(--border-subtle)] my-1 pt-1">
+        <button
+          type="button"
+          disabled={updatingLegEntryId !== null}
+          onclick={() => void handleSelectLegMode(activePickerLeg.toEntryId, null)}
+          class="w-full text-left px-2 py-1.5 rounded-lg text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer disabled:opacity-50"
+        >
+          Use trip default ({TRAVEL_MODE_LABELS[defaultTravelMode]})
+        </button>
+      </div>
+    {/if}
+  </div>
+{/if}
+
+<style>
+  :global(.tp-leg-pulse) {
+    animation: tp-pulse-subtle 1.6s ease-in-out infinite;
+  }
+</style>

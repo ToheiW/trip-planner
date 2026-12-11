@@ -15,9 +15,13 @@ import type {
   DeleteCardMode,
   ExportItineraryInput,
   Group,
+  LocationSearchRegion,
+  LocationSearchResult,
   MoveCardInput,
   MoveGroupInput,
   MoveScheduleEntryInput,
+  RouteEstimate,
+  RoutePairQuery,
   ScheduleDay,
   ScheduleEntry,
   Section,
@@ -26,13 +30,16 @@ import type {
   UpdateCardCategoryInput,
   UpdateCardImageFitInput,
   UpdateCardInput,
+  UpdateCardLocationInput,
   UpdateCardPositionInput,
+  UpdateCardPriceInput,
   UpdateCardSizeInput,
   UpdateCategoryInput,
   UpdateGroupInput,
   UpdateGroupPositionInput,
   UpdateGroupWrapWidthInput,
   UpdateScheduleEntryInput,
+  UpdateScheduleEntryTravelModeInput,
   UpdateTripCameraInput,
   UpdateTripInput,
 } from "../domain/types";
@@ -58,6 +65,7 @@ export interface VaultPersistence {
   createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<ScheduleEntry>;
   createLinkedEntry(input: CreateLinkedEntryInput): Promise<ScheduleEntry>;
   updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<ScheduleEntry>;
+  updateScheduleEntryTravelMode(input: UpdateScheduleEntryTravelModeInput): Promise<ScheduleEntry>;
   deleteScheduleEntry(entryId: string): Promise<void>;
   moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void>;
   updateTripCamera(input: UpdateTripCameraInput): Promise<Trip>;
@@ -65,6 +73,8 @@ export interface VaultPersistence {
   createCard(input: CreateCardInput): Promise<Card>;
   updateCard(input: UpdateCardInput): Promise<Card>;
   updateCardCategory(input: UpdateCardCategoryInput): Promise<Card>;
+  updateCardPrice(input: UpdateCardPriceInput): Promise<Card>;
+  updateCardLocation(input: UpdateCardLocationInput): Promise<Card>;
   updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
   deleteCard(cardId: string, mode?: DeleteCardMode): Promise<void>;
   createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card>;
@@ -100,8 +110,18 @@ export interface ItineraryOperations {
   printItineraryPdf(input: ExportItineraryInput): Promise<void>;
 }
 
+export interface MapOperations {
+  searchLocations(
+    query: string,
+    region?: LocationSearchRegion | null,
+  ): Promise<LocationSearchResult[]>;
+  resolveRoute(query: RoutePairQuery): Promise<RouteEstimate>;
+  getCachedRoutes(queries: RoutePairQuery[]): Promise<RouteEstimate[]>;
+}
+
 export interface FrontendServices {
   vault: VaultPersistence;
   desktop: DesktopOperations;
   itinerary: ItineraryOperations;
+  maps?: MapOperations;
 }

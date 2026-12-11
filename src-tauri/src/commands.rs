@@ -6,14 +6,17 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::vault::{
-    AttachImageBytesInput, AttachImageFileInput, Card, Category, CreateCardFromImageBytesInput,
-    CreateCardFromImageFileInput, CreateCardInput, CreateCategoryInput, CreateGroupInput,
-    CreateLinkedEntryInput, CreateStandaloneEntryInput, CreateTripInput, DeleteCardMode, Group,
-    MoveCardInput, MoveGroupInput, MoveScheduleEntryInput, ScheduleDay, ScheduleEntry, Section,
-    Trip, TripSnapshot, UpdateCardCategoryInput, UpdateCardImageFitInput, UpdateCardInput,
-    UpdateCardPositionInput, UpdateCardSizeInput, UpdateCategoryInput, UpdateGroupInput,
-    UpdateGroupPositionInput, UpdateGroupWrapWidthInput, UpdateScheduleEntryInput,
-    UpdateTripCameraInput, UpdateTripInput, VaultService,
+    haversine_meters, validate_coordinates, AttachImageBytesInput, AttachImageFileInput, Card,
+    Category, CreateCardFromImageBytesInput, CreateCardFromImageFileInput, CreateCardInput,
+    CreateCategoryInput, CreateGroupInput, CreateLinkedEntryInput, CreateStandaloneEntryInput,
+    CreateTripInput, DeleteCardMode, Group, LocationSearchRegion, LocationSearchResult,
+    MoveCardInput, MoveGroupInput, MoveScheduleEntryInput, RouteCacheKey, RouteEstimate,
+    RoutePairQuery, RouteSource, ScheduleDay, ScheduleEntry, Section, Trip, TripSnapshot,
+    UpdateCardCategoryInput, UpdateCardImageFitInput, UpdateCardInput, UpdateCardLocationInput,
+    UpdateCardPositionInput, UpdateCardPriceInput, UpdateCardSizeInput, UpdateCategoryInput,
+    UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput,
+    UpdateScheduleEntryInput, UpdateScheduleEntryTravelModeInput, UpdateTripCameraInput,
+    UpdateTripInput, VaultService,
 };
 
 #[tauri::command]
@@ -180,6 +183,16 @@ pub fn update_schedule_entry(
 }
 
 #[tauri::command]
+pub fn update_schedule_entry_travel_mode(
+    vault: State<'_, VaultService>,
+    input: UpdateScheduleEntryTravelModeInput,
+) -> Result<ScheduleEntry, String> {
+    vault
+        .update_schedule_entry_travel_mode(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn delete_schedule_entry(
     vault: State<'_, VaultService>,
     entry_id: String,
@@ -234,6 +247,115 @@ pub fn update_card_category(
     vault
         .update_card_category(input)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_card_price(
+    vault: State<'_, VaultService>,
+    input: UpdateCardPriceInput,
+) -> Result<Card, String> {
+    vault.update_card_price(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_card_location(
+    vault: State<'_, VaultService>,
+    input: UpdateCardLocationInput,
+) -> Result<Card, String> {
+    vault.update_card_location(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_locations(
+    vault: State<'_, VaultService>,
+    query: String,
+    region: Option<LocationSearchRegion>,
+) -> Result<Vec<LocationSearchResult>, String> {
+    let trimmed = query.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(ref r) = region {
+        validate_coordinates(r.center_lat, r.center_lng).map_err(|e| e.to_string())?;
+        if !r.span_lat_delta.is_finite() || !r.span_lng_delta.is_finite() {
+            return Err("Search region span deltas must be finite numbers".into());
+        }
+    }
+    let provider = vault.map_provider().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        provider
+            .search_locations(&trimmed, region.as_ref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Location search task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_cached_routes(
+    vault: State<'_, VaultService>,
+    queries: Vec<RoutePairQuery>,
+) -> Result<Vec<RouteEstimate>, String> {
+    vault.get_cached_routes(&queries).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn resolve_route(
+    vault: State<'_, VaultService>,
+    query: RoutePairQuery,
+) -> Result<RouteEstimate, String> {
+    if let Some(hit) = vault
+        .lookup_cached_or_same_spot(&query)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(hit);
+    }
+
+    let key = RouteCacheKey::from_coords(
+        query.origin_lat,
+        query.origin_lng,
+        query.dest_lat,
+        query.dest_lng,
+        query.travel_mode,
+    );
+    let provider = vault.map_provider().clone();
+    let query_clone = query.clone();
+    let route_result = tauri::async_runtime::spawn_blocking(move || {
+        provider.calculate_route(
+            query_clone.origin_lat,
+            query_clone.origin_lng,
+            query_clone.dest_lat,
+            query_clone.dest_lng,
+            query_clone.travel_mode,
+        )
+    })
+    .await
+    .map_err(|e| format!("Route resolution task failed: {e}"))?;
+
+    match route_result {
+        Ok(res) => vault
+            .store_cached_route(key, res.distance_meters, res.duration_seconds)
+            .map_err(|e| e.to_string()),
+        Err(_) => {
+            let straight_meters = haversine_meters(
+                query.origin_lat,
+                query.origin_lng,
+                query.dest_lat,
+                query.dest_lng,
+            );
+            Ok(RouteEstimate {
+                origin_lat_e5: key.origin_lat_e5,
+                origin_lng_e5: key.origin_lng_e5,
+                dest_lat_e5: key.dest_lat_e5,
+                dest_lng_e5: key.dest_lng_e5,
+                travel_mode: key.travel_mode,
+                distance_meters: straight_meters.round() as i64,
+                duration_seconds: None,
+                source: RouteSource::StraightLineFallback,
+                fetched_at: None,
+            })
+        }
+    }
 }
 
 #[tauri::command]
@@ -496,10 +618,11 @@ pub fn save_itinerary_html(
     vault: State<'_, VaultService>,
     trip_id: String,
     include_backup_ideas: bool,
+    include_budget: Option<bool>,
     default_filename: String,
 ) -> Result<Option<String>, String> {
     let html = vault
-        .export_itinerary_html(&trip_id, include_backup_ideas)
+        .export_itinerary_html(&trip_id, include_backup_ideas, include_budget.unwrap_or(false))
         .map_err(|e| e.to_string())?;
 
     let safe_name: String = default_filename
@@ -561,9 +684,10 @@ pub fn print_itinerary_pdf(
     app: tauri::AppHandle,
     trip_id: String,
     include_backup_ideas: bool,
+    include_budget: Option<bool>,
 ) -> Result<(), String> {
     let html = vault
-        .export_itinerary_html(&trip_id, include_backup_ideas)
+        .export_itinerary_html(&trip_id, include_backup_ideas, include_budget.unwrap_or(false))
         .map_err(|e| e.to_string())?;
 
     let temp_path = std::env::temp_dir().join(format!("tp-itinerary-{}.html", Uuid::new_v4()));

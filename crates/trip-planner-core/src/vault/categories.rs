@@ -140,11 +140,16 @@ impl VaultService {
                 "UPDATE cards SET category_id = NULL, updated_at = ?1 WHERE category_id = ?2",
                 params![now, existing.id],
             )?;
+            let cleared_entry_count = tx.execute(
+                "UPDATE schedule_entries SET category_id = NULL WHERE category_id = ?1",
+                params![existing.id],
+            )?;
             tx.execute("DELETE FROM categories WHERE id = ?1", params![existing.id])?;
 
             Ok(DeleteCategoryResult {
                 deleted_category_id: existing.id,
                 cleared_card_count,
+                cleared_entry_count,
             })
         })
     }

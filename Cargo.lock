@@ -4468,6 +4468,7 @@ name = "trip-planner-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.21.7",
+ "cc",
  "chrono",
  "dirs 5.0.1",
  "image",

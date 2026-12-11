@@ -1,6 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
+use super::location::{DistanceUnit, Location, TravelMode};
+
 pub fn deserialize_optional_nullable<'de, D, T>(
     deserializer: D,
 ) -> Result<Option<Option<T>>, D::Error>
@@ -31,6 +33,10 @@ pub struct Trip {
     pub id: String,
     pub title: String,
     pub start_date: Option<String>,
+    pub currency: String,
+    pub budget_minor: Option<i64>,
+    pub default_travel_mode: TravelMode,
+    pub distance_unit: DistanceUnit,
     pub camera_x: f64,
     pub camera_y: f64,
     pub camera_zoom: f64,
@@ -48,6 +54,11 @@ pub struct ScheduleEntry {
     pub card_id: Option<String>,
     pub title: Option<String>,
     pub notes: Option<String>,
+    pub price_min_minor: Option<i64>,
+    pub price_max_minor: Option<i64>,
+    pub category_id: Option<String>,
+    pub location: Option<Location>,
+    pub travel_mode_override: Option<TravelMode>,
     pub sort_order: i64,
     #[serde(default)]
     pub linked_card: Option<Card>,
@@ -112,6 +123,7 @@ pub struct UpdateCategoryFieldsInput {
 pub struct DeleteCategoryResult {
     pub deleted_category_id: String,
     pub cleared_card_count: usize,
+    pub cleared_entry_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -149,6 +161,14 @@ pub struct CreateTripInput {
     pub title: String,
     pub start_date: Option<String>,
     pub day_count: Option<usize>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub budget_minor: Option<i64>,
+    #[serde(default)]
+    pub default_travel_mode: Option<TravelMode>,
+    #[serde(default)]
+    pub distance_unit: Option<DistanceUnit>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +187,18 @@ pub struct UpdateTripInput {
     pub day_count: Option<usize>,
     #[serde(default)]
     pub trim_mode: Option<TrimDaysMode>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub budget_minor: Option<Option<i64>>,
+    #[serde(default)]
+    pub default_travel_mode: Option<TravelMode>,
+    #[serde(default)]
+    pub distance_unit: Option<DistanceUnit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +210,18 @@ pub struct PatchTripInput {
     pub day_count: Option<usize>,
     #[serde(default)]
     pub trim_mode: Option<TrimDaysMode>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub budget_minor: Option<Option<i64>>,
+    #[serde(default)]
+    pub default_travel_mode: Option<TravelMode>,
+    #[serde(default)]
+    pub distance_unit: Option<DistanceUnit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +230,16 @@ pub struct CreateStandaloneEntryInput {
     pub section_id: String,
     pub title: String,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub price_min_minor: Option<i64>,
+    #[serde(default)]
+    pub price_max_minor: Option<i64>,
+    #[serde(default)]
+    pub category_id: Option<String>,
+    #[serde(default)]
+    pub location: Option<Location>,
+    #[serde(default)]
+    pub travel_mode_override: Option<TravelMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +248,12 @@ pub struct CreateLinkedEntryInput {
     pub section_id: String,
     pub card_id: String,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub price_min_minor: Option<i64>,
+    #[serde(default)]
+    pub price_max_minor: Option<i64>,
+    #[serde(default)]
+    pub travel_mode_override: Option<TravelMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +262,43 @@ pub struct UpdateScheduleEntryInput {
     pub id: String,
     pub title: Option<String>,
     pub notes: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub price_min_minor: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub price_max_minor: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub category_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub location: Option<Option<Location>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub travel_mode_override: Option<Option<TravelMode>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateScheduleEntryTravelModeInput {
+    pub entry_id: String,
+    pub travel_mode_override: Option<TravelMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +329,9 @@ pub struct Card {
     pub title: Option<String>,
     pub notes: Option<String>,
     pub source_url: Option<String>,
+    pub price_min_minor: Option<i64>,
+    pub price_max_minor: Option<i64>,
+    pub location: Option<Location>,
     pub image_path: Option<String>,
     pub image_fit: String,
     pub pos_x: f64,
@@ -251,6 +351,12 @@ pub struct CreateCardInput {
     pub source_url: Option<String>,
     #[serde(default)]
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub price_min_minor: Option<i64>,
+    #[serde(default)]
+    pub price_max_minor: Option<i64>,
+    #[serde(default)]
+    pub location: Option<Location>,
     pub pos_x: f64,
     pub pos_y: f64,
 }
@@ -268,6 +374,31 @@ pub struct UpdateCardInput {
         deserialize_with = "deserialize_optional_nullable"
     )]
     pub category_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub price_min_minor: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub price_max_minor: Option<Option<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub location: Option<Option<Location>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardLocationInput {
+    pub card_id: String,
+    pub location: Option<Location>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,6 +406,14 @@ pub struct UpdateCardInput {
 pub struct UpdateCardCategoryInput {
     pub card_id: String,
     pub category_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardPriceInput {
+    pub card_id: String,
+    pub price_min_minor: Option<i64>,
+    pub price_max_minor: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,6 +572,9 @@ pub struct BatchCardInput {
     pub notes: Option<String>,
     pub source_url: Option<String>,
     pub category_id: Option<String>,
+    pub price_min_minor: Option<i64>,
+    pub price_max_minor: Option<i64>,
+    pub location: Option<Location>,
     pub image_fit: Option<String>,
     pub image: Option<PreloadedImage>,
 }
@@ -473,6 +615,9 @@ pub struct UpdateCardFieldsInput {
     pub notes: Option<Option<String>>,
     pub source_url: Option<Option<String>>,
     pub category_id: Option<Option<String>>,
+    pub price_min_minor: Option<Option<i64>>,
+    pub price_max_minor: Option<Option<i64>>,
+    pub location: Option<Option<Location>>,
     pub image_fit: Option<String>,
 }
 
@@ -510,11 +655,16 @@ pub enum BatchScheduleEntryKind {
     Standalone { title: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchScheduleEntryInput {
     pub target: ScheduleSectionTarget,
     pub kind: BatchScheduleEntryKind,
     pub notes: Option<String>,
+    pub price_min_minor: Option<i64>,
+    pub price_max_minor: Option<i64>,
+    pub category_id: Option<String>,
+    pub location: Option<Location>,
+    pub travel_mode_override: Option<TravelMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -539,11 +689,16 @@ pub struct BatchAddScheduleEntriesResult {
     pub created_sections: Vec<CreatedSectionSummary>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PatchScheduleEntryInput {
     pub id: String,
     pub title: Option<String>,
     pub notes: Option<Option<String>>,
+    pub price_min_minor: Option<Option<i64>>,
+    pub price_max_minor: Option<Option<i64>>,
+    pub category_id: Option<Option<String>>,
+    pub location: Option<Option<Location>>,
+    pub travel_mode_override: Option<Option<TravelMode>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

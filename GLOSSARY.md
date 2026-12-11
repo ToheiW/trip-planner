@@ -9,7 +9,7 @@ The local directory on the user's machine storing all **Trips** and their saved 
 _Avoid_: Workspace, repository, data folder
 
 **Trip**:
-A self-contained travel plan owning one **Canvas** and one **Schedule**.
+A self-contained travel plan owning one **Canvas**, one **Schedule**, a currency, and an optional **Budget**.
 _Avoid_: Project, board
 
 **Canvas**:
@@ -25,7 +25,7 @@ A visual inspiration or logistics item placed on a **Canvas**, optionally assign
 _Avoid_: Node, pin, clip
 
 **Category**:
-A user-defined classification belonging to a **Trip** (at most one per **Card**) used to organize and filter **Cards** independently of **Groups**.
+A user-defined classification belonging to a **Trip** (at most one per **Card** or standalone **Schedule Entry**) used to organize, filter, and group **Price** rollups independently of **Groups**.
 _Avoid_: Tag, label, type
 
 **Schedule**:
@@ -39,6 +39,22 @@ _Avoid_: Time slot, bucket, period
 **Schedule Entry**:
 A single placement in a day's **Section** of a **Schedule**, either linked to a **Card** (reusable across multiple **Sections** or days) or standalone.
 _Avoid_: Schedule item, event, slot item
+
+**Price**:
+An optional non-negative min–max monetary range (in the **Trip**'s currency) on a **Card** or **Schedule Entry**; a linked **Schedule Entry** inherits its **Card**'s **Price** unless overridden.
+_Avoid_: Cost, fare, quote, expense
+
+**Budget**:
+An optional spending cap on a **Trip** (in the **Trip**'s currency), compared against the **Schedule**'s overall **Price** total.
+_Avoid_: Allowance, limit, spend cap
+
+**Location**:
+An optional mappable geographic point (display name, optional address, and coordinates) on a **Card** or standalone **Schedule Entry**; a linked **Schedule Entry** inherits its **Card**'s **Location**.
+_Avoid_: Place, pin, address, coordinates
+
+**Travel Leg**:
+The computed travel segment (distance, travel time, and mode) between two consecutive located **Schedule Entries** within the same day of a **Schedule**.
+_Avoid_: Hop, transit segment, route step
 
 **Itinerary**:
 The exported, shareable document generated from a **Trip**'s **Schedule** (and optionally its unscheduled **Cards**).

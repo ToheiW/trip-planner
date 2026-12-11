@@ -1,9 +1,15 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { Card } from "../domain/types";
+  import {
+    DEFAULT_TRIP_CURRENCY,
+    formatMinorAmount,
+    formatPriceRange,
+  } from "../domain/budget";
   import { getCategoryColorStyle } from "../domain/categories";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
   import { useVault } from "../state/vaultContext";
+  import TravelModeIcon from "./TravelModeIcon.svelte";
 
   let {
     onDragCardStart,
@@ -31,6 +37,7 @@
   let schedulingSectionId = $state<string | null>(null);
 
   let trip = $derived(vault.activeTrip);
+  let currency = $derived(trip?.currency ?? DEFAULT_TRIP_CURRENCY);
   let days = $derived(vault.scheduleDays);
   let categories = $derived(vault.categories);
   let categoryMap = $derived(vault.categoryMap);
@@ -159,11 +166,15 @@
         const catName = card.categoryId
           ? (categoryMap.get(card.categoryId)?.name ?? "").toLowerCase()
           : "";
+        const locName = (card.location?.name ?? "").toLowerCase();
+        const locAddr = (card.location?.address ?? "").toLowerCase();
         if (
           !title.includes(query) &&
           !notes.includes(query) &&
           !url.includes(query) &&
-          !catName.includes(query)
+          !catName.includes(query) &&
+          !locName.includes(query) &&
+          !locAddr.includes(query)
         ) {
           return false;
         }
@@ -429,6 +440,22 @@
         {#each filteredCards as card (card.id)}
           {@const title = getCardTitle(card)}
           {@const category = card.categoryId ? categoryMap.get(card.categoryId) ?? null : null}
+          {@const hasPrice =
+            card.priceMinMinor !== null &&
+            card.priceMinMinor !== undefined &&
+            card.priceMaxMinor !== null &&
+            card.priceMaxMinor !== undefined}
+          {@const priceLabel = hasPrice
+            ? formatPriceRange(card.priceMinMinor!, card.priceMaxMinor!, currency)
+            : null}
+          {@const isFreePrice = hasPrice && card.priceMinMinor === 0 && card.priceMaxMinor === 0}
+          {@const priceAriaLabel = hasPrice
+            ? isFreePrice
+              ? "Price: Free"
+              : card.priceMinMinor === card.priceMaxMinor
+                ? `Price: ${formatMinorAmount(card.priceMinMinor!, currency)}`
+                : `Price: ${formatMinorAmount(card.priceMinMinor!, currency)} to ${formatMinorAmount(card.priceMaxMinor!, currency)}`
+            : undefined}
           {@const scheduleSummary = cardScheduleMap.get(card.id) ?? null}
           {@const hasThumb = Boolean(card.imagePath) && !failedThumbPaths[card.imagePath ?? ""]}
           <li>
@@ -490,7 +517,7 @@
                   </button>
                 </div>
 
-                {#if category || scheduleSummary?.badge}
+                {#if category || priceLabel || card.location || scheduleSummary?.badge}
                   <div class="flex flex-wrap items-center gap-1">
                     {#if category}
                       {@const style = getCategoryColorStyle(category.color)}
@@ -502,6 +529,35 @@
                           aria-hidden="true"
                         ></span>
                         <span class="truncate">{category.name}</span>
+                      </span>
+                    {/if}
+
+                    {#if priceLabel}
+                      <span
+                        data-testid="tray-card-price"
+                        aria-label={priceAriaLabel}
+                        class="inline-flex items-center h-5 px-2 rounded-full border border-[var(--border-default)] bg-[var(--surface-hover)] text-[11px] font-medium tabular-nums shrink-0 {isFreePrice
+                          ? 'text-[var(--ink-secondary)]'
+                          : 'text-[var(--ink-primary)]'}"
+                      >
+                        {priceLabel}
+                      </span>
+                    {/if}
+
+                    {#if card.location}
+                      <span
+                        data-testid="tray-card-location"
+                        title={card.location.address
+                          ? `${card.location.name} — ${card.location.address}`
+                          : card.location.name}
+                        class="inline-flex items-center gap-1 h-5 px-2 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] text-[11px] font-medium text-[var(--ink-secondary)] max-w-full"
+                      >
+                        <TravelModeIcon
+                          kind="pin"
+                          size={11}
+                          class="shrink-0 text-[var(--ink-muted)]"
+                        />
+                        <span class="truncate">{card.location.name}</span>
                       </span>
                     {/if}
 

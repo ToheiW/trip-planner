@@ -160,10 +160,10 @@ To avoid repetitive approval prompts during normal trip planning, every tool dec
 
 | Tool | Purpose |
 | --- | --- |
-| `list_trips` | List all **Trips** in the **Vault** (`id`, `title`, `startDate`, `dayCount`, timestamps; omits camera state). |
-| `get_trip` | Read a full coordinate-free semantic snapshot: Trip-scoped **Categories**, nested **Groups**, ungrouped **Cards** (with `categoryId`, `categoryName`, `hasImage`, resolved `imagePath`, and `scheduledDays`), and ordered 1-based **Schedule** days with computed calendar dates, **Sections**, and **Schedule Entries**. |
-| `create_trip` | Create a new **Trip** with `title`, optional ISO `start_date` (`YYYY-MM-DD`), and optional `day_count` (defaults to `3`). Automatically seeds default **Categories** (`Places to Go`, `Places to Eat`, `Places to Stay`) while leaving the **Canvas** empty. |
-| `update_trip` | Update a **Trip**'s `title`, `start_date`, or `day_count` (requires explicit `trim_mode`: `move_to_last_day_all_day` or `delete_entries` when shortening days that have **Schedule Entries**). |
+| `list_trips` | List all **Trips** in the **Vault** (`id`, `title`, `startDate`, `dayCount`, `currency`, `budget`, `budgetFormatted`, timestamps; omits camera state). |
+| `get_trip` | Read a full coordinate-free semantic snapshot: **Trip** metadata (with `currency` and optional `budget`), computed `budgetSummary` (overall **Schedule** total with priced/unpriced counts, **Budget** cap status & deltas, and per-**Category** breakdown), Trip-scoped **Categories**, nested **Groups**, ungrouped **Cards** (with `categoryId`, `categoryName`, `price`, `hasImage`, resolved `imagePath`, and `scheduledDays`), and ordered 1-based **Schedule** days with computed calendar dates, day `total`, **Sections** with `subtotal`, and **Schedule Entries** with effective `price`, `isPriceOverride`, and resolved `categoryId`/`categoryName`. |
+| `create_trip` | Create a new **Trip** with `title`, optional ISO `start_date` (`YYYY-MM-DD`), optional `day_count` (defaults to `3`), optional 3-letter ISO `currency` (defaults to `CNY`), and optional major-unit `budget`. Automatically seeds default **Categories** (`Places to Go`, `Places to Eat`, `Places to Stay`) while leaving the **Canvas** empty. |
+| `update_trip` | Update a **Trip**'s `title`, `start_date`, `day_count`, `currency` (relabels display without converting numbers), or `budget` (major-unit decimal number, or `null` to clear). Requires explicit `trim_mode` (`move_to_last_day_all_day` or `delete_entries`) when shortening days that have **Schedule Entries**. |
 
 > **Safety note:** `delete_trip` is intentionally omitted from the MCP server so an AI prompt can never permanently delete an entire **Trip** and its saved photo folder.
 
@@ -176,18 +176,18 @@ Every **Trip** owns a customizable list of named, color-coded **Categories** (pr
 | `list_categories` | List all **Categories** for a **Trip** in sort order (`id`, `name`, `color`, `sortOrder`). |
 | `create_category` | Create a custom **Category** on a **Trip** with a unique non-empty `name` and optional pastel `color` (defaults to `sky`). |
 | `update_category` | Update a **Category**'s `name` and/or pastel `color`. Omit fields to keep their current values. |
-| `delete_category` | Non-destructively delete a **Category**, clearing affected **Cards** back to uncategorized without deleting any **Cards**. Returns `{ deletedCategoryId, clearedCardCount }`. |
+| `delete_category` | Non-destructively delete a **Category**, clearing affected **Cards** and standalone **Schedule Entries** back to uncategorized without deleting them. Returns `{ deletedCategoryId, clearedCardCount, clearedEntryCount }`. |
 
 ### Canvas Groups & Cards
 
 | Tool | Purpose |
 | --- | --- |
-| `create_group` | Create a top-level (auto-placed) or nested (`parent_group_id`) **Group** with a pastel `color` (`sky`, `mint`, `lavender`, `peach`, `rose`, `lemon`, `sand`) and optional atomic `cards` (supporting `category_id`) and recursive `subgroups`. |
+| `create_group` | Create a top-level (auto-placed) or nested (`parent_group_id`) **Group** with a pastel `color` (`sky`, `mint`, `lavender`, `peach`, `rose`, `lemon`, `sand`) and optional atomic `cards` (supporting `category_id` and `price_min`/`price_max`) and recursive `subgroups`. |
 | `update_group` | Update a **Group**'s `title` and/or pastel `color`. |
 | `move_group` | Move or reorder a **Group** into `target_parent_group_id` at `target_index`, or extract it to the **Canvas** root (`target_parent_group_id: null`) using overlap-safe auto-placement. |
 | `delete_group` | Non-destructively delete a **Group**, promoting its child **Cards** and sub-**Groups** into the parent **Group** or onto the **Canvas** root in open space. |
-| `create_cards` | Atomically create one or more **Cards** inside a target `group_id` or in a tidy non-overlapping grid on the **Canvas** root. Each **Card** supports `title`, `notes`, `source_url`, optional `category_id`, `image_fit` (`fill` or `fit`), and optional `image_path` or `image_url`. |
-| `update_card` | Update a **Card**'s `title`, `notes`, `source_url`, `category_id`, and/or `image_fit` (`fill` or `fit`). Omit fields to keep current values; pass `null` to clear `title`, `notes`, `source_url`, or `category_id`. |
+| `create_cards` | Atomically create one or more **Cards** inside a target `group_id` or in a tidy non-overlapping grid on the **Canvas** root. Each **Card** supports `title`, `notes`, `source_url`, optional `category_id`, optional major-unit `price_min`/`price_max`, `image_fit` (`fill` or `fit`), and optional `image_path` or `image_url`. |
+| `update_card` | Update a **Card**'s `title`, `notes`, `source_url`, `category_id`, `price_min`/`price_max`, and/or `image_fit` (`fill` or `fit`). Omit fields to keep current values; pass `null` to clear `title`, `notes`, `source_url`, `category_id`, or `price_min` (clears **Price**). |
 | `move_card` | Move or reorder a **Card** into `target_group_id` at `target_index`, or extract it to the **Canvas** root (`target_group_id: null`) using overlap-safe auto-placement. |
 | `delete_card` | Delete a **Card** from the **Canvas**. Requires `mode` (`delete_entries` or `detach_entries`) whenever the **Card** is linked to **Schedule Entries**. |
 
@@ -207,8 +207,8 @@ Remote image downloads (on `attach_card_image`, `create_cards`, and `create_grou
 
 | Tool | Purpose |
 | --- | --- |
-| `add_schedule_entries` | Atomically create one or more **Card**-linked (`card_id`) or standalone (`title`) **Schedule Entries**. Target each entry by direct `section_id` or semantically by `trip_id` + 1-based `day_number` + optional `section_name` (defaults to `All-Day`, matches existing **Sections** case-insensitively, and auto-creates missing custom **Sections**). |
-| `update_schedule_entry` | Update a **Schedule Entry**'s `title` (standalone entries only) and/or `notes`. |
+| `add_schedule_entries` | Atomically create one or more **Card**-linked (`card_id`) or standalone (`title`) **Schedule Entries**. Target each entry by direct `section_id` or semantically by `trip_id` + 1-based `day_number` + optional `section_name` (defaults to `All-Day`, matches existing **Sections** case-insensitively, and auto-creates missing custom **Sections**). Supports optional major-unit `price_min`/`price_max` (standalone **Price** or linked **Price** override) and optional `category_id` (standalone entries only). |
+| `update_schedule_entry` | Update a **Schedule Entry**'s `title` (standalone entries only), `notes`, `price_min`/`price_max` (pass `price_min: null` to clear standalone **Price** or reset a linked entry override back to inherit), and/or `category_id` (standalone entries only; `null` clears). |
 | `move_schedule_entry` | Move or reorder a **Schedule Entry** by `section_id` or `day_number` + optional `section_name` (with optional `target_index`). |
 | `delete_schedule_entry` | Remove a **Schedule Entry** without deleting any linked **Card**. |
 | `create_section` | Create a custom **Section** on a day (by `day_id` or `trip_id` + `day_number`). |
@@ -216,7 +216,13 @@ Remote image downloads (on `attach_card_image`, `create_cards`, and `create_grou
 | `reorder_sections` | Reorder all **Sections** on a day, keeping `All-Day` first. |
 | `delete_section` | Delete a custom **Section** and rescue all of its **Schedule Entries** into that day's `All-Day` **Section**. |
 | `reorder_days` | Atomically reorder all days of a **Trip**. |
-| `export_itinerary_html` | Generate a self-contained offline HTML **Itinerary** (optionally including unscheduled **Cards** with `include_backup_ideas: true`) and write it directly to `output_path` (defaulting to `~/Downloads/<trip-slug>-itinerary.html`). Returns `{ path, bytesWritten, tripId, includeBackupIdeas }` instead of dumping raw HTML into context. |
+| `export_itinerary_html` | Generate a self-contained offline HTML **Itinerary** (optionally including unscheduled **Cards** with `include_backup_ideas: true` and/or **Prices**, subtotals, and **Budget** summary with `include_budget: true`) and write it directly to `output_path` (defaulting to `~/Downloads/<trip-slug>-itinerary.html`). Returns `{ path, bytesWritten, tripId, includeBackupIdeas, includeBudget }` instead of dumping raw HTML into context. |
+
+### Budgeting & Price Semantics
+
+- **Major-unit decimal inputs:** `budget`, `price_min`, and `price_max` accept non-negative JSON decimal numbers in major currency units with up to 2 decimal places (e.g. `5000`, `480`, `12.5`). Supplying `price_min` alone sets an exact **Price** (`min == max`), `0` sets `Free`, and passing `null` on update tools clears the **Budget** or **Price**.
+- **Inheritance & overrides:** Linked **Schedule Entries** inherit their **Card**'s **Category** and **Price** unless overridden with an entry-level **Price** (`isPriceOverride: true`). Passing `price_min: null` to `update_schedule_entry` resets a linked entry back to inheriting its **Card**'s **Price**.
+- **Rollups in `get_trip`:** `budgetSummary` reports the overall **Schedule** `total` (`min`, `max`, `formatted`, `pricedCount`, `unpricedCount`), optional **Budget** `status` (`within`, `straddling`, or `over` with remaining/overage deltas), and per-**Category** `categories` (including `Uncategorized` when present). Each day includes `total` and each **Section** includes `subtotal` (omitting monetary bounds as `null` when `pricedCount == 0`).
 
 ## Coordinate-Free Canvas & Anti-Overlap Behavior
 

@@ -311,6 +311,10 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             title: "Kyoto Spring".into(),
             start_date: Some("2026-05-01".into()),
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -359,6 +363,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             pos_x: 50.0,
             pos_y: 50.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let hotel_a = vault
@@ -384,6 +391,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             pos_x: 350.0,
             pos_y: 50.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -396,6 +406,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             pos_x: 400.0,
             pos_y: 400.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -408,6 +421,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             pos_x: 100.0,
             pos_y: 600.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -452,6 +468,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             section_id: day1_all_day.id.clone(),
             card_id: hotel_a.id.clone(),
             notes: Some("Drop luggage".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
     vault
@@ -459,6 +478,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             section_id: day1_evening.id.clone(),
             card_id: hotel_a.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
     vault
@@ -466,6 +488,11 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             section_id: day1_evening.id.clone(),
             title: "Check-in & Dinner".into(),
             notes: Some("7pm reservation".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     vault
@@ -473,6 +500,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             section_id: day1_evening.id.clone(),
             card_id: ryokan.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
     vault
@@ -480,6 +510,9 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             section_id: day2_all_day.id.clone(),
             card_id: hotel_a.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -489,6 +522,10 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             title: "Undated Ideas".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -611,6 +648,10 @@ fn update_trip_supports_partial_updates_and_safe_trim_mode_validation() {
             title: "Original Trip".into(),
             start_date: Some("2026-06-01".into()),
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -655,6 +696,11 @@ fn update_trip_supports_partial_updates_and_safe_trim_mode_validation() {
             section_id: day4_all_day.id.clone(),
             title: "Flight Home".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -944,7 +990,7 @@ fn all_advertised_tool_array_schemas_define_items_including_nested_subgroups() {
         })],
     );
     let tools = responses[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 28);
+    assert_eq!(tools.len(), 29);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert_arrays_have_items(&tool["inputSchema"], name);
@@ -1058,6 +1104,10 @@ fn cli_and_env_expand_tilde_and_absolutize_relative_vault_paths_for_absolute_ima
             title: "Relative Path Trip".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let card = vault
@@ -1069,6 +1119,9 @@ fn cli_and_env_expand_tilde_and_absolutize_relative_vault_paths_for_absolute_ima
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     vault
@@ -1122,9 +1175,15 @@ fn tool_annotations_only_require_confirmation_for_deletes_and_create_trip() {
     let tools = responses[0]["result"]["tools"]
         .as_array()
         .expect("tools/list must return an array");
-    assert_eq!(tools.len(), 28);
+    assert_eq!(tools.len(), 29);
 
-    let read_only_tools = ["list_trips", "get_trip", "list_categories", "get_card_image"];
+    let read_only_tools = [
+        "list_trips",
+        "get_trip",
+        "list_categories",
+        "get_card_image",
+        "search_locations",
+    ];
     let confirmation_tools = [
         "create_trip",
         "delete_category",

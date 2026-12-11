@@ -154,7 +154,7 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(
         ToolDefinition {
             name: "delete_category",
-            description: "Non-destructively delete a Category from a Trip, resetting any Cards using it back to uncategorized without deleting the Cards.",
+            description: "Non-destructively delete a Category from a Trip, resetting any Cards and standalone Schedule Entries using it back to uncategorized without deleting them.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -220,6 +220,7 @@ fn handle_delete_category(
     let summary = ctx.vault.delete_category_with_summary(&args.category_id)?;
     ToolCallResult::json(&json!({
         "deletedCategoryId": summary.deleted_category_id,
-        "clearedCardCount": summary.cleared_card_count
+        "clearedCardCount": summary.cleared_card_count,
+        "clearedEntryCount": summary.cleared_entry_count
     }))
 }

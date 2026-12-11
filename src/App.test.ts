@@ -9,7 +9,7 @@ import { createWorkflowScenario } from "./test/workflowScenario";
 function makeTrip(overrides: Partial<Trip> = {}): Trip {
   return {
     id: "t1", title: "Siquijor Island", startDate: "2026-06-12",
-    cameraX: 0, cameraY: 0, cameraZoom: 1, cameraInitialized: false,
+    currency: "CNY", budgetMinor: null, cameraX: 0, cameraY: 0, cameraZoom: 1, cameraInitialized: false,
     dayCount: 3, createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z", ...overrides,
   };
@@ -74,7 +74,8 @@ describe("Trip Planner App Shell", () => {
     await fireEvent.click(screen.getByRole("button", { name: /^Create Trip$/i }));
     expect(await screen.findByRole("heading", { name: created.title })).toBeInTheDocument();
     expect(adapter.vault.createTrip).toHaveBeenCalledWith({
-      title: created.title, startDate: created.startDate, dayCount: 3,
+      title: created.title, startDate: created.startDate, dayCount: 3, currency: "CNY", budgetMinor: null,
+      defaultTravelMode: "driving", distanceUnit: "km",
     });
     await fireEvent.click(screen.getByRole("button", { name: /Existing Trip/i }));
     expect(screen.getByRole("heading", { name: "Existing Trip" })).toBeInTheDocument();
@@ -379,6 +380,272 @@ describe("Trip Planner App Shell", () => {
 
     await waitFor(() => {
       expect(adapter.vault.listTrips).toHaveBeenCalled();
+    });
+  });
+
+  it("supports curated and custom ISO currencies, optional budget validation, and clearing budget in Trip modal", async () => {
+    const created = makeTrip({
+      id: "t-nz",
+      title: "South Island",
+      startDate: null,
+      currency: "NZD",
+      budgetMinor: 125050,
+    });
+    const adapter = appScenario({ initialTrips: [makeTrip({ title: "Existing Trip" })] }, {
+      createTrip: async () => created,
+    });
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Existing Trip" });
+
+    await fireEvent.click(screen.getByRole("button", { name: /\+ New Trip/i }));
+    const dialog = screen.getByRole("dialog", { name: /New Trip/i });
+    const currencySelect = within(dialog).getByLabelText(/^Currency$/i) as HTMLSelectElement;
+    expect(currencySelect.value).toBe("CNY");
+    expect(currencySelect.options[0].value).toBe("CNY");
+
+    await fireEvent.input(within(dialog).getByLabelText(/Trip Title/i), { target: { value: "South Island" } });
+
+    // Select Custom ISO and test invalid 3-letter validation
+    await fireEvent.change(currencySelect, { target: { value: "__custom__" } });
+    const customInput = within(dialog).getByLabelText(/Custom ISO currency code/i) as HTMLInputElement;
+    await fireEvent.input(customInput, { target: { value: "12" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Create Trip$/i }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/3-letter ISO/i);
+    expect(adapter.vault.createTrip).not.toHaveBeenCalled();
+
+    // Enter valid lowercase custom ISO -> uppercased, then test invalid budget (>2 decimals and negative)
+    await fireEvent.input(customInput, { target: { value: "nzd" } });
+    expect(customInput.value).toBe("NZD");
+
+    const budgetInput = within(dialog).getByLabelText(/Budget \(optional\)/i) as HTMLInputElement;
+    await fireEvent.input(budgetInput, { target: { value: "-50" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Create Trip$/i }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/negative/i);
+    expect(adapter.vault.createTrip).not.toHaveBeenCalled();
+
+    await fireEvent.input(budgetInput, { target: { value: "12.345" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Create Trip$/i }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/2 decimal/i);
+    expect(adapter.vault.createTrip).not.toHaveBeenCalled();
+
+    // Valid budget submits cleanly
+    await fireEvent.input(budgetInput, { target: { value: "1250.50" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Create Trip$/i }));
+    expect(await screen.findByRole("heading", { name: "South Island" })).toBeInTheDocument();
+    expect(adapter.vault.createTrip).toHaveBeenCalledWith({
+      title: "South Island",
+      startDate: null,
+      dayCount: 3,
+      currency: "NZD",
+      budgetMinor: 125050,
+      defaultTravelMode: "driving",
+      distanceUnit: "km",
+    });
+  });
+
+  it("shows a relabel-only warning when changing currency on a Trip with existing prices or budget and preserves amounts", async () => {
+    const original = makeTrip({ id: "t1", title: "Chengdu", currency: "CNY", budgetMinor: 500000 });
+    const pricedCard = makeCard({
+      id: "c1",
+      tripId: "t1",
+      title: "Teahouse",
+      priceMinMinor: 48000,
+      priceMaxMinor: 65000,
+    });
+    const relabeled = makeTrip({ id: "t1", title: "Chengdu", currency: "USD", budgetMinor: null });
+    const adapter = appScenario(
+      { initialTrips: [original], initialCards: [pricedCard] },
+      {
+        updateTrip: async () => relabeled,
+        getTripScheduleDays: async () => scheduleFixture(relabeled),
+      },
+    );
+    render(App, { props: { adapter } });
+    expect(await screen.findByRole("button", { name: /Price: ¥480 to ¥650/i })).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    const dialog = screen.getByRole("dialog", { name: /Edit Trip/i });
+    const currencySelect = within(dialog).getByLabelText(/^Currency$/i) as HTMLSelectElement;
+    const budgetInput = within(dialog).getByLabelText(/Budget \(optional\)/i) as HTMLInputElement;
+    expect(currencySelect.value).toBe("CNY");
+    expect(budgetInput.value).toBe("5000");
+
+    // No warning until currency actually changes
+    expect(within(dialog).queryByText(/existing numbers are not converted/i)).not.toBeInTheDocument();
+
+    await fireEvent.change(currencySelect, { target: { value: "USD" } });
+    expect(
+      within(dialog).getByText(
+        /Changing currency updates display labels only — existing numbers are not converted\./i
+      )
+    ).toBeInTheDocument();
+
+    // Clear budget to unset
+    await fireEvent.input(budgetInput, { target: { value: "" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateTrip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "t1",
+          currency: "USD",
+          budgetMinor: null,
+        })
+      );
+    });
+
+    // Displayed card price relabels from ¥ to $ without changing numbers
+    expect(await screen.findByRole("button", { name: /Price: \$480 to \$650/i })).toBeInTheDocument();
+  });
+
+  it("pre-populates custom ISO currency when editing a Trip and hides relabel warning when no amounts exist", async () => {
+    const original = makeTrip({ id: "t1", title: "Auckland", currency: "NZD", budgetMinor: null });
+    const adapter = appScenario({
+      initialTrips: [original],
+      initialCards: [makeCard({ id: "c1", tripId: "t1", title: "Harbour Walk" })],
+    });
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Auckland" });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    const dialog = screen.getByRole("dialog", { name: /Edit Trip/i });
+    const currencySelect = within(dialog).getByLabelText(/^Currency$/i) as HTMLSelectElement;
+    expect(currencySelect.value).toBe("__custom__");
+    expect((within(dialog).getByLabelText(/Custom ISO currency code/i) as HTMLInputElement).value).toBe("NZD");
+
+    await fireEvent.change(currencySelect, { target: { value: "JPY" } });
+    expect(within(dialog).queryByText(/existing numbers are not converted/i)).not.toBeInTheDocument();
+  });
+
+  it("persists Trip default travel mode and distance unit in create/edit modals and reformats Canvas distances immediately", async () => {
+    const createdTrip = makeTrip({
+      id: "t-tokyo",
+      title: "Tokyo Walk",
+      defaultTravelMode: "walking",
+      distanceUnit: "mi",
+    });
+    const editedTrip = makeTrip({
+      id: "t-tokyo",
+      title: "Tokyo Walk",
+      defaultTravelMode: "transit",
+      distanceUnit: "km",
+    });
+    const hotel = makeCard({
+      id: "c-hotel",
+      tripId: "t-tokyo",
+      title: "Shinjuku Hotel",
+      posX: 40,
+      posY: 40,
+      location: {
+        name: "Shinjuku Granbell",
+        address: "Shinjuku, Tokyo",
+        latitude: 35.6938,
+        longitude: 139.7034,
+      },
+    });
+    const temple = makeCard({
+      id: "c-temple",
+      tripId: "t-tokyo",
+      title: "Senso-ji",
+      posX: 340,
+      posY: 40,
+      location: {
+        name: "Senso-ji Temple",
+        address: "Asakusa, Tokyo",
+        latitude: 35.7148,
+        longitude: 139.7967,
+      },
+    });
+
+    const adapter = appScenario(
+      {
+        initialTrips: [makeTrip({ id: "t1", title: "Existing" })],
+        initialCards: [],
+      },
+      {
+        createTrip: async () => createdTrip,
+        getTripSnapshot: async (tripId) =>
+          tripId === "t-tokyo"
+            ? {
+                cards: [hotel, temple],
+                groups: [],
+                categories: [],
+                scheduleDays: scheduleFixture(createdTrip),
+              }
+            : {
+                cards: [],
+                groups: [],
+                categories: [],
+                scheduleDays: [],
+              },
+        updateTrip: async () => editedTrip,
+        getTripScheduleDays: async () => scheduleFixture(editedTrip),
+      },
+    );
+
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Existing" });
+
+    // Create Trip modal defaults to Driving + Kilometers (km), switch to Walking + Miles (mi)
+    await fireEvent.click(screen.getByRole("button", { name: /\+ New Trip/i }));
+    const createDialog = screen.getByRole("dialog", { name: /New Trip/i });
+    const modeSelect = within(createDialog).getByLabelText(/Default Travel Mode/i) as HTMLSelectElement;
+    const kmBtn = within(createDialog).getByRole("button", { name: /Kilometers \(km\)/i });
+    const miBtn = within(createDialog).getByRole("button", { name: /Miles \(mi\)/i });
+
+    expect(modeSelect.value).toBe("driving");
+    expect(kmBtn).toHaveAttribute("aria-pressed", "true");
+    expect(miBtn).toHaveAttribute("aria-pressed", "false");
+
+    await fireEvent.input(within(createDialog).getByLabelText(/Trip Title/i), {
+      target: { value: "Tokyo Walk" },
+    });
+    await fireEvent.change(modeSelect, { target: { value: "walking" } });
+    await fireEvent.click(miBtn);
+    expect(miBtn).toHaveAttribute("aria-pressed", "true");
+    await fireEvent.click(within(createDialog).getByRole("button", { name: /^Create Trip$/i }));
+
+    expect(await screen.findByRole("heading", { name: "Tokyo Walk" })).toBeInTheDocument();
+    expect(adapter.vault.createTrip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Tokyo Walk",
+        defaultTravelMode: "walking",
+        distanceUnit: "mi",
+      }),
+    );
+
+    // Select hotel card -> temple distance badge formats in miles
+    const hotelCard = (await screen.findByText("Shinjuku Hotel")).closest("article")!;
+    await fireEvent.pointerDown(hotelCard, { button: 0, clientX: 60, clientY: 60 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 60, clientY: 60 });
+
+    const badgeInMiles = await screen.findByTestId("card-distance-badge");
+    expect(badgeInMiles.textContent).toMatch(/mi/);
+
+    // Edit Trip modal pre-populates Walking + Miles (mi); switch to Transit + Kilometers (km)
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    const editDialog = screen.getByRole("dialog", { name: /Edit Trip/i });
+    const editModeSelect = within(editDialog).getByLabelText(/Default Travel Mode/i) as HTMLSelectElement;
+    expect(editModeSelect.value).toBe("walking");
+    expect(within(editDialog).getByRole("button", { name: /Miles \(mi\)/i })).toHaveAttribute("aria-pressed", "true");
+
+    await fireEvent.change(editModeSelect, { target: { value: "transit" } });
+    await fireEvent.click(within(editDialog).getByRole("button", { name: /Kilometers \(km\)/i }));
+    await fireEvent.click(within(editDialog).getByRole("button", { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateTrip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "t-tokyo",
+          defaultTravelMode: "transit",
+          distanceUnit: "km",
+        }),
+      );
+    });
+
+    // Badge immediately reformats to km
+    await waitFor(() => {
+      expect(screen.getByTestId("card-distance-badge").textContent).toMatch(/km/);
     });
   });
 });

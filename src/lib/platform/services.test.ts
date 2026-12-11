@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createStubServices, makeScheduleDays } from "../../test/stubServices";
-import type { DesktopOperations, ItineraryOperations } from "./adapter";
+import type { DesktopOperations, ItineraryOperations, MapOperations } from "./adapter";
 import { VaultState } from "../state/VaultState.svelte";
 import type { Trip } from "../domain/types";
 
@@ -8,7 +8,7 @@ const trip: Trip = {
   id: "trip-1",
   title: "Siquijor Island",
   startDate: "2026-06-12",
-  cameraX: 0,
+  currency: "CNY", budgetMinor: null, cameraX: 0,
   cameraY: 0,
   cameraZoom: 1,
   cameraInitialized: true,
@@ -47,11 +47,13 @@ describe("frontend service boundaries", () => {
     expect(itinerary.saveItineraryHtml).toHaveBeenCalledWith({
       tripId: "trip-1",
       includeBackupIdeas: true,
+      includeBudget: false,
       defaultFilename: "siquijor-island.html",
     });
     expect(itinerary.printItineraryPdf).toHaveBeenCalledWith({
       tripId: "trip-1",
       includeBackupIdeas: false,
+      includeBudget: false,
     });
   });
 
@@ -73,5 +75,41 @@ describe("frontend service boundaries", () => {
     await state.load();
 
     await expect(state.saveItineraryHtml(false)).rejects.toBe(expectedFailure);
+  });
+
+  it("routes location search and cached route lookups through MapOperations", async () => {
+    const services = createStubServices({
+      trips: [trip],
+      snapshots: { "trip-1": { cards: [], groups: [], scheduleDays: makeScheduleDays(trip) } },
+    });
+    const maps: MapOperations = {
+      searchLocations: vi.fn().mockResolvedValue([
+        { name: "Senso-ji", address: "Tokyo", latitude: 35.7148, longitude: 139.7967 },
+      ]),
+      resolveRoute: vi.fn().mockResolvedValue({
+        originLatE5: 3571480,
+        originLngE5: 13979670,
+        destLatE5: 3565948,
+        destLngE5: 13970056,
+        travelMode: "transit",
+        distanceMeters: 11200,
+        durationSeconds: 1800,
+        source: "mapkit",
+        fetchedAt: "2026-01-01T00:00:00Z",
+      }),
+      getCachedRoutes: vi.fn().mockResolvedValue([]),
+    };
+    const state = new VaultState({
+      vault: services.vault,
+      desktop: services.desktop,
+      itinerary: services.itinerary,
+      maps,
+    });
+    await state.load();
+
+    const results = await state.searchLocations("Senso-ji");
+    expect(results).toHaveLength(1);
+    expect(maps.searchLocations).toHaveBeenCalledWith("Senso-ji", null);
+    state.dispose();
   });
 });

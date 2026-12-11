@@ -13,7 +13,7 @@ function makeTrip(overrides: Partial<Trip> = {}): Trip {
     id: "trip-1",
     title: "Siquijor",
     startDate: "2026-06-12",
-    cameraX: 0,
+    currency: "CNY", budgetMinor: null, cameraX: 0,
     cameraY: 0,
     cameraZoom: 1,
     cameraInitialized: true,

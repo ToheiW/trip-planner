@@ -1,14 +1,30 @@
 <script lang="ts">
   import { useCanvas } from "../canvas/canvasContext";
   import { getCategoryColorStyle } from "../domain/categories";
+  import { TRAVEL_MODES, TRAVEL_MODE_LABELS } from "../domain/location";
+  import type { TravelMode } from "../domain/types";
   import { useVault } from "../state/vaultContext";
   import CategoryManagerPopover from "./CategoryManagerPopover.svelte";
+  import TravelModeIcon from "./TravelModeIcon.svelte";
 
   const canvas = useCanvas();
   const vault = useVault();
 
   let managerOpen = $state(false);
+  let savingTravelMode = $state(false);
   let categoriesTriggerEl = $state<HTMLButtonElement | null>(null);
+
+  let selectedCard = $derived(
+    canvas.selectedCardId
+      ? vault.cards.find((card) => card.id === canvas.selectedCardId) ?? null
+      : null,
+  );
+
+  let anchorLabel = $derived(
+    selectedCard?.location
+      ? selectedCard.title?.trim() || selectedCard.location.name
+      : null,
+  );
 
   let selectionLabel = $derived(
     canvas.selectedCardId
@@ -17,6 +33,20 @@
         ? "Group selected"
         : null,
   );
+
+  async function handleTravelModeChange(mode: TravelMode) {
+    if (!vault.activeTrip || savingTravelMode || vault.defaultTravelMode === mode) {
+      return;
+    }
+    savingTravelMode = true;
+    try {
+      await vault.setTripDefaultTravelMode(mode);
+    } catch (err) {
+      vault.reportError(err);
+    } finally {
+      savingTravelMode = false;
+    }
+  }
 
   let deleteTitle = $derived(
     canvas.selectedGroupId
@@ -193,6 +223,30 @@
   </div>
 
   <div class="flex items-center gap-2 shrink-0">
+    <div
+      role="group"
+      aria-label="Travel mode"
+      class="inline-flex items-center gap-0.5 p-0.5 h-8 rounded-lg bg-[var(--surface-hover,#efece4)] border border-[var(--border-subtle,#e7e3da)] shrink-0"
+    >
+      {#each TRAVEL_MODES as mode (mode)}
+        {@const isActive = vault.defaultTravelMode === mode}
+        <button
+          type="button"
+          aria-pressed={isActive}
+          aria-label={TRAVEL_MODE_LABELS[mode]}
+          title={`Travel mode: ${TRAVEL_MODE_LABELS[mode]}`}
+          disabled={!vault.activeTrip || savingTravelMode}
+          onclick={() => void handleTravelModeChange(mode)}
+          class="h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap border transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-expo)] motion-safe:active:scale-[0.98] disabled:opacity-55 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1 {isActive
+            ? 'bg-[var(--accent-soft,#e6f4f1)] border-[var(--accent-border,#99d5cb)] text-[var(--accent-ink,#115e59)] font-semibold'
+            : 'border-transparent text-[var(--ink-secondary,#524d47)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-elevated,#ffffff)]/60'}"
+        >
+          <TravelModeIcon kind={mode} size={13} class="shrink-0" />
+          <span class="hidden @[860px]:inline">{TRAVEL_MODE_LABELS[mode]}</span>
+        </button>
+      {/each}
+    </div>
+
     <button
       bind:this={categoriesTriggerEl}
       type="button"
@@ -219,7 +273,16 @@
       <span>Categories</span>
     </button>
 
-    {#if selectionLabel}
+    {#if anchorLabel}
+      <span
+        data-testid="canvas-anchor-chip"
+        title={`Distances from ${anchorLabel}`}
+        class="inline-flex items-center gap-1 h-7 px-2.5 max-w-[180px] text-[11px] font-medium rounded-full bg-[var(--accent-soft,#e6f4f1)] text-[var(--accent-ink,#115e59)] border border-[var(--accent-border,#99d5cb)] whitespace-nowrap"
+      >
+        <TravelModeIcon kind="pin" size={12} class="shrink-0" />
+        <span class="truncate">From {anchorLabel}</span>
+      </span>
+    {:else if selectionLabel}
       <span
         class="px-2 py-0.5 text-[11px] font-medium rounded-md bg-[var(--surface-canvas,#f4f2ec)] text-[var(--text-secondary,#57534e)] border border-[var(--border-subtle,#e5e2dc)] whitespace-nowrap"
       >

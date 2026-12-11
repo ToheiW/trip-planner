@@ -88,6 +88,10 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             title: "Kyoto Trip".into(),
             start_date: Some("2026-11-10".into()),
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let other_trip = vault
@@ -95,6 +99,10 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             title: "Osaka Trip".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -107,6 +115,9 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let ramen_card = vault
@@ -118,6 +129,9 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             pos_x: 300.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let foreign_card = vault
@@ -129,6 +143,9 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -343,6 +360,10 @@ fn update_move_and_delete_schedule_entries_preserve_cards_and_support_semantic_t
             title: "Tokyo Week".into(),
             start_date: Some("2026-05-01".into()),
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let other_trip = vault
@@ -350,6 +371,10 @@ fn update_move_and_delete_schedule_entries_preserve_cards_and_support_semantic_t
             title: "Sapporo".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let other_trip_all_day = vault.get_trip_schedule_days(&other_trip.id).unwrap()[0].sections[0]
@@ -365,6 +390,9 @@ fn update_move_and_delete_schedule_entries_preserve_cards_and_support_semantic_t
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -553,6 +581,10 @@ fn section_and_day_management_tools_enforce_invariants_and_rescue_entries() {
             title: "Lisbon Escape".into(),
             start_date: Some("2026-06-10".into()),
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = vault.get_trip_schedule_days(&trip.id).unwrap();
@@ -791,6 +823,10 @@ fn export_itinerary_html_writes_self_contained_html_to_disk_and_returns_metadata
             title: "Kyoto & Nara 2026!".into(),
             start_date: Some("2026-11-10".into()),
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -803,6 +839,9 @@ fn export_itinerary_html_writes_self_contained_html_to_disk_and_returns_metadata
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let _backup_card = vault
@@ -814,6 +853,9 @@ fn export_itinerary_html_writes_self_contained_html_to_disk_and_returns_metadata
             pos_x: 300.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 

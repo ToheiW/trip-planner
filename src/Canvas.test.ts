@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { createWorkflowScenario } from "./test/workflowScenario";
@@ -10,7 +10,7 @@ function makeTrip(overrides: Partial<Trip> = {}): Trip {
     id: "trip-1",
     title: "Siquijor Island",
     startDate: "2026-06-12",
-    cameraX: 0,
+    currency: "CNY", budgetMinor: null, cameraX: 0,
     cameraY: 0,
     cameraZoom: 1,
     cameraInitialized: false,
@@ -607,5 +607,789 @@ describe("Canvas and Text/Link Cards", () => {
     await fireEvent.pointerUp(window, { clientX: 80, clientY: 70 });
 
     expect(adapter.vault.updateCardPosition).not.toHaveBeenCalled();
+  });
+
+  it("displays Card Price pills, quick Price popover (exact, range, Free, Clear, validation, Escape focus restore), and inline edit form pricing", async () => {
+    const adapter = canvasScenario(
+      {
+        initialTrips: [makeTrip({ id: "t1", title: "Chengdu", currency: "CNY", cameraInitialized: true })],
+        initialCards: [
+          makeCard({
+            id: "c1",
+            tripId: "t1",
+            title: "Panda Base",
+            priceMinMinor: null,
+            priceMaxMinor: null,
+          }),
+          makeCard({
+            id: "c2",
+            tripId: "t1",
+            title: "People's Park",
+            priceMinMinor: 0,
+            priceMaxMinor: 0,
+          }),
+        ],
+      },
+      {
+        updateCardPrice: async (input) =>
+          makeCard({
+            id: input.cardId,
+            tripId: "t1",
+            title: input.cardId === "c1" ? "Panda Base" : "People's Park",
+            priceMinMinor: input.priceMinMinor,
+            priceMaxMinor: input.priceMaxMinor,
+          }),
+        updateCard: async (input) =>
+          makeCard({
+            id: input.id,
+            tripId: "t1",
+            title: input.title,
+            notes: input.notes,
+            sourceUrl: input.sourceUrl,
+            priceMinMinor: input.priceMinMinor ?? null,
+            priceMaxMinor: input.priceMaxMinor ?? null,
+          }),
+      }
+    );
+
+    render(App, { props: { adapter } });
+    await screen.findByText("Panda Base");
+
+    // Priced Free card displays quiet Free pill; unpriced card reveals + Price trigger
+    const freePill = screen.getByRole("button", { name: /^Price: Free$/i });
+    expect(freePill).toHaveTextContent("Free");
+    const addPriceBtn = screen.getByRole("button", { name: /^\+ Price$/i });
+
+    // Open quick Price popover on unpriced card -> enter only Min -> saves exact min == max
+    await fireEvent.click(addPriceBtn);
+    let popover = screen.getByRole("dialog", { name: /Edit price/i });
+    expect(within(popover).queryByRole("button", { name: /^Clear$/i })).not.toBeInTheDocument();
+
+    // Validation: Max < Min
+    await fireEvent.input(within(popover).getByLabelText(/^Min$/i), { target: { value: "500" } });
+    await fireEvent.input(within(popover).getByLabelText(/^Max/i), { target: { value: "200" } });
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Save$/i }));
+    expect(within(popover).getByRole("alert")).toHaveTextContent(/greater than or equal/i);
+    expect(adapter.vault.updateCardPrice).not.toHaveBeenCalled();
+
+    // Validation: negative amount
+    await fireEvent.input(within(popover).getByLabelText(/^Min$/i), { target: { value: "-10" } });
+    await fireEvent.input(within(popover).getByLabelText(/^Max/i), { target: { value: "" } });
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Save$/i }));
+    expect(within(popover).getByRole("alert")).toHaveTextContent(/negative/i);
+
+    // Save exact amount (only Min entered)
+    await fireEvent.input(within(popover).getByLabelText(/^Min$/i), { target: { value: "480" } });
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateCardPrice).toHaveBeenCalledWith({
+        cardId: "c1",
+        priceMinMinor: 48000,
+        priceMaxMinor: 48000,
+      });
+    });
+    const exactPill = await screen.findByRole("button", { name: /^Price: ¥480$/i });
+    expect(exactPill).toHaveTextContent("¥480");
+
+    // Re-open via Price pill -> shows Clear, enter Max to save range
+    await fireEvent.click(exactPill);
+    popover = screen.getByRole("dialog", { name: /Edit price/i });
+    expect((within(popover).getByLabelText(/^Min$/i) as HTMLInputElement).value).toBe("480");
+    expect((within(popover).getByLabelText(/^Max/i) as HTMLInputElement).value).toBe("");
+    await fireEvent.input(within(popover).getByLabelText(/^Max/i), { target: { value: "650.50" } });
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateCardPrice).toHaveBeenLastCalledWith({
+        cardId: "c1",
+        priceMinMinor: 48000,
+        priceMaxMinor: 65050,
+      });
+    });
+    const rangePill = await screen.findByRole("button", { name: /^Price: ¥480 to ¥650\.50$/i });
+    expect(rangePill).toHaveTextContent("¥480–¥650.50");
+
+    // Escape dismisses popover and restores focus to trigger
+    await fireEvent.click(rangePill);
+    expect(screen.getByRole("dialog", { name: /Edit price/i })).toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Edit price/i })).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(rangePill);
+
+    // One-click Free and Clear actions
+    await fireEvent.click(rangePill);
+    popover = screen.getByRole("dialog", { name: /Edit price/i });
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Clear$/i }));
+    await waitFor(() => {
+      expect(adapter.vault.updateCardPrice).toHaveBeenLastCalledWith({
+        cardId: "c1",
+        priceMinMinor: null,
+        priceMaxMinor: null,
+      });
+    });
+    const restoredAddPrice = await screen.findByRole("button", { name: /^\+ Price$/i });
+    await fireEvent.click(restoredAddPrice);
+    popover = screen.getByRole("dialog", { name: /Edit price/i });
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Free$/i }));
+    await waitFor(() => {
+      expect(adapter.vault.updateCardPrice).toHaveBeenLastCalledWith({
+        cardId: "c1",
+        priceMinMinor: 0,
+        priceMaxMinor: 0,
+      });
+    });
+
+    // Full inline Card edit form supports setting and clearing Price
+    const editButtons = screen.getAllByRole("button", { name: /Edit card/i });
+    await fireEvent.click(editButtons[0]);
+    const minEdit = screen.getByLabelText(/Min price/i) as HTMLInputElement;
+    const maxEdit = screen.getByLabelText(/Max price/i) as HTMLInputElement;
+    expect(minEdit.value).toBe("0");
+    await fireEvent.input(minEdit, { target: { value: "120" } });
+    await fireEvent.input(maxEdit, { target: { value: "180" } });
+    await fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateCard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "c1",
+          priceMinMinor: 12000,
+          priceMaxMinor: 18000,
+        })
+      );
+    });
+    expect(await screen.findByRole("button", { name: /^Price: ¥120 to ¥180$/i })).toBeInTheDocument();
+  });
+
+  it("defers external vault-changed reloads while a Card quick Price popover is open", async () => {
+    const trip = makeTrip({ id: "t1", title: "Chengdu", currency: "CNY", cameraInitialized: true });
+    const card = makeCard({ id: "c1", tripId: "t1", title: "Teahouse" });
+    const listeners: Array<() => void> = [];
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], initialCards: [card] },
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => ({
+          cards: [card],
+          groups: [],
+          categories: [],
+          scheduleDays: [],
+        }),
+      },
+      {
+        onVaultChanged: (handler) => {
+          listeners.push(handler);
+          return () => {
+            const idx = listeners.indexOf(handler);
+            if (idx >= 0) listeners.splice(idx, 1);
+          };
+        },
+      }
+    );
+    const adapter = test.services;
+
+    render(App, { props: { adapter } });
+    await screen.findByText("Teahouse");
+    vi.mocked(adapter.vault.listTrips).mockClear();
+
+    await fireEvent.click(screen.getByRole("button", { name: /^\+ Price$/i }));
+    const popover = screen.getByRole("dialog", { name: /Edit price/i });
+    const minInput = within(popover).getByLabelText(/^Min$/i) as HTMLInputElement;
+    await fireEvent.input(minInput, { target: { value: "350" } });
+
+    // External change arrives while popover is open -> must be deferred
+    for (const emit of listeners) emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+    expect(minInput.value).toBe("350");
+
+    // Closing popover flushes deferred reload
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Cancel$/i }));
+    await waitFor(() => {
+      expect(adapter.vault.listTrips).toHaveBeenCalled();
+    });
+  });
+
+  it("supports inline Location search, coordinate paste, auto-filling empty Card title, Open in Maps, Clear, Escape focus restore, and full edit form", async () => {
+    const trip = makeTrip({ id: "t1", title: "Tokyo", cameraInitialized: true });
+    let currentCard = makeCard({
+      id: "c1",
+      tripId: "t1",
+      title: null,
+      notes: "Photo spot",
+      sourceUrl: null,
+      location: null,
+    });
+
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], initialCards: [currentCard] },
+      {
+        updateCard: async (input) => {
+          currentCard = {
+            ...currentCard,
+            title: input.title,
+            notes: input.notes,
+            sourceUrl: input.sourceUrl,
+            location: input.location !== undefined ? input.location : currentCard.location,
+          };
+          return currentCard;
+        },
+        updateCardLocation: async (input) => {
+          currentCard = { ...currentCard, location: input.location };
+          return currentCard;
+        },
+      },
+      {},
+      {},
+      {
+        searchLocations: async (query) =>
+          query.toLowerCase().includes("senso")
+            ? [
+                {
+                  name: "Senso-ji Temple",
+                  address: "2-3-1 Asakusa, Taito, Tokyo",
+                  latitude: 35.7148,
+                  longitude: 139.7967,
+                },
+              ]
+            : [],
+      },
+    );
+    const adapter = test.services;
+
+    render(App, { props: { adapter } });
+    await screen.findByText("Photo spot");
+
+    // Open LocationPopover via + Location button
+    const addLocBtn = screen.getByRole("button", { name: /^\+ Location$/i });
+    await fireEvent.click(addLocBtn);
+    const popover = screen.getByRole("dialog", { name: /Edit location/i });
+    const searchInput = within(popover).getByRole("combobox");
+
+    // Search via MapKit and pick result -> auto-fills empty Card title
+    await fireEvent.input(searchInput, { target: { value: "Senso" } });
+    const option = await within(popover).findByRole("option", { name: /Senso-ji Temple/i });
+    await fireEvent.click(option);
+
+    await waitFor(() => {
+      expect(adapter.vault.updateCard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "c1",
+          title: "Senso-ji Temple",
+          location: expect.objectContaining({
+            name: "Senso-ji Temple",
+            latitude: 35.7148,
+            longitude: 139.7967,
+          }),
+        }),
+      );
+    });
+
+    // Open in Maps button inside popover opens Apple Maps URL
+    await fireEvent.click(within(popover).getByRole("button", { name: /Open in Maps/i }));
+    expect(test.log.openedUrls[0]).toContain("https://maps.apple.com/?ll=35.714800,139.796700");
+
+    // Escape closes popover and restores focus to the Location pill trigger
+    await fireEvent.keyDown(popover, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Edit location/i })).not.toBeInTheDocument();
+    });
+    const locPill = screen.getByRole("button", { name: /^Location: Senso-ji Temple$/i });
+    expect(document.activeElement).toBe(locPill);
+
+    // Re-open, paste raw coordinates, then Clear
+    await fireEvent.click(locPill);
+    const reopened = screen.getByRole("dialog", { name: /Edit location/i });
+    await fireEvent.input(within(reopened).getByRole("combobox"), {
+      target: { value: "35.6586, 139.7454" },
+    });
+    const coordOption = await within(reopened).findByRole("option", {
+      name: /Use coordinates \(35\.6586, 139\.7454\)/i,
+    });
+    await fireEvent.click(coordOption);
+
+    await waitFor(() => {
+      expect(adapter.vault.updateCardLocation).toHaveBeenCalledWith({
+        cardId: "c1",
+        location: expect.objectContaining({
+          latitude: 35.6586,
+          longitude: 139.7454,
+        }),
+      });
+    });
+
+    await fireEvent.click(within(reopened).getByRole("button", { name: /^Clear$/i }));
+    await waitFor(() => {
+      expect(adapter.vault.updateCardLocation).toHaveBeenLastCalledWith({
+        cardId: "c1",
+        location: null,
+      });
+    });
+    await fireEvent.keyDown(reopened, { key: "Escape" });
+
+    // Full inline edit form also edits Location
+    await fireEvent.click(screen.getByRole("button", { name: /Edit card/i }));
+    const editLocInput = screen.getByLabelText(/^Location$/i);
+    await fireEvent.input(editLocInput, { target: { value: "35.6762, 139.6503" } });
+    const editCoordOption = await screen.findByRole("option", {
+      name: /Use coordinates \(35\.6762, 139\.6503\)/i,
+    });
+    await fireEvent.click(editCoordOption);
+    await fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateCard).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "c1",
+          location: expect.objectContaining({
+            latitude: 35.6762,
+            longitude: 139.6503,
+          }),
+        }),
+      );
+    });
+  });
+
+  it("defers external vault-changed reloads while a Card LocationPopover is open", async () => {
+    const trip = makeTrip({ id: "t1", title: "Tokyo", cameraInitialized: true });
+    const card = makeCard({ id: "c1", tripId: "t1", title: "Ramen Shop", location: null });
+    const listeners: Array<() => void> = [];
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], initialCards: [card] },
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => ({
+          cards: [card],
+          groups: [],
+          categories: [],
+          scheduleDays: [],
+        }),
+      },
+      {
+        onVaultChanged: (handler) => {
+          listeners.push(handler);
+          return () => {
+            const idx = listeners.indexOf(handler);
+            if (idx >= 0) listeners.splice(idx, 1);
+          };
+        },
+      },
+    );
+    const adapter = test.services;
+
+    render(App, { props: { adapter } });
+    await screen.findByText("Ramen Shop");
+    vi.mocked(adapter.vault.listTrips).mockClear();
+
+    await fireEvent.click(screen.getByRole("button", { name: /^\+ Location$/i }));
+    const popover = screen.getByRole("dialog", { name: /Edit location/i });
+
+    for (const emit of listeners) emit();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(adapter.vault.listTrips).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(popover, { key: "Escape" });
+    await waitFor(() => {
+      expect(adapter.vault.listTrips).toHaveBeenCalled();
+    });
+  });
+
+  it("shows anchor chip, Origin tag, relative distances (routed/estimate/same-spot), mode switcher, and Category spotlight anchor", async () => {
+    let trip = makeTrip({
+      id: "t1",
+      title: "Tokyo",
+      defaultTravelMode: "driving",
+      distanceUnit: "km",
+      cameraInitialized: true,
+    });
+    const stayCat = {
+      id: "cat-stay",
+      tripId: "t1",
+      name: "Places to Stay",
+      color: "sky",
+      sortOrder: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const eatCat = {
+      id: "cat-eat",
+      tripId: "t1",
+      name: "Places to Eat",
+      color: "mint",
+      sortOrder: 1,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+
+    const hotel = makeCard({
+      id: "c-hotel",
+      tripId: "t1",
+      categoryId: "cat-stay",
+      title: "Shinjuku Hotel",
+      posX: 40,
+      posY: 40,
+      location: {
+        name: "Shinjuku Granbell",
+        address: "Shinjuku, Tokyo",
+        latitude: 35.6938,
+        longitude: 139.7034,
+      },
+    });
+    const sushi = makeCard({
+      id: "c-sushi",
+      tripId: "t1",
+      categoryId: "cat-eat",
+      title: "Tsukiji Sushi",
+      posX: 340,
+      posY: 40,
+      location: {
+        name: "Tsukiji Market",
+        address: "Chuo, Tokyo",
+        latitude: 35.6655,
+        longitude: 139.7708,
+      },
+    });
+    const lobbyCafe = makeCard({
+      id: "c-cafe",
+      tripId: "t1",
+      categoryId: "cat-eat",
+      title: "Lobby Coffee",
+      posX: 640,
+      posY: 40,
+      location: {
+        name: "Granbell Cafe",
+        address: "Shinjuku, Tokyo",
+        latitude: 35.69385,
+        longitude: 139.70345,
+      },
+    });
+    const packingNote = makeCard({
+      id: "c-note",
+      tripId: "t1",
+      categoryId: null,
+      title: "Packing List",
+      posX: 40,
+      posY: 280,
+      location: null,
+    });
+
+    const test = createWorkflowScenario(
+      {
+        initialTrips: [trip],
+        initialCards: [hotel, sushi, lobbyCafe, packingNote],
+        initialCategories: [stayCat, eatCat],
+      },
+      {
+        updateTrip: async (input) => {
+          trip = {
+            ...trip,
+            defaultTravelMode: input.defaultTravelMode ?? trip.defaultTravelMode,
+            distanceUnit: input.distanceUnit ?? trip.distanceUnit,
+          };
+          return trip;
+        },
+        getTripScheduleDays: async () => [],
+      },
+      {},
+      {},
+      {
+        resolveRoute: async (query) => ({
+          originLatE5: Math.round(query.originLat * 100_000),
+          originLngE5: Math.round(query.originLng * 100_000),
+          destLatE5: Math.round(query.destLat * 100_000),
+          destLngE5: Math.round(query.destLng * 100_000),
+          travelMode: query.travelMode,
+          distanceMeters: query.travelMode === "walking" ? 7400 : 8200,
+          durationSeconds: query.travelMode === "walking" ? 5400 : 1260,
+          source: "mapkit",
+          fetchedAt: "2026-01-01T00:00:00Z",
+        }),
+      },
+    );
+    const adapter = test.services;
+
+    render(App, { props: { adapter } });
+    await screen.findByText("Shinjuku Hotel");
+
+    // No distance badges when nothing is selected
+    expect(screen.queryByTestId("card-distance-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-anchor-chip")).not.toBeInTheDocument();
+
+    // Activate Category spotlight filter for "Places to Eat" (dims hotel)
+    const filterGroup = screen.getByRole("group", { name: /Filter by category/i });
+    await fireEvent.click(within(filterGroup).getByRole("button", { name: /Places to Eat/i }));
+
+    // Select dimmed hotel Card as anchor
+    const hotelEl = screen.getByText("Shinjuku Hotel").closest("article")!;
+    await fireEvent.pointerDown(hotelEl, { button: 0, clientX: 60, clientY: 60 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 60, clientY: 60 });
+
+    // Toolbar shows Atlas Teal anchor chip and hotel shows Origin tag
+    expect(screen.getByTestId("canvas-anchor-chip")).toHaveTextContent("From Shinjuku Hotel");
+    expect(within(hotelEl).getByTestId("card-origin-tag")).toHaveTextContent("Origin");
+
+    // Unlocated Card omits distance badge
+    const noteEl = screen.getByText("Packing List").closest("article")!;
+    expect(within(noteEl).queryByTestId("card-distance-badge")).not.toBeInTheDocument();
+
+    // Lobby Coffee (< 50 m) shows Same spot
+    const cafeEl = screen.getByText("Lobby Coffee").closest("article")!;
+    expect(within(cafeEl).getByTestId("card-distance-badge")).toHaveTextContent("Same spot");
+
+    // Tsukiji Sushi starts as straight-line estimate, then upgrades to routed Driving time
+    const sushiEl = screen.getByText("Tsukiji Sushi").closest("article")!;
+    await waitFor(() => {
+      expect(within(sushiEl).getByTestId("card-distance-badge")).toHaveTextContent("21 min · 8.2 km");
+    });
+
+    // Switch Travel Mode in CanvasToolbar to Walking -> updates Trip & refreshes distance
+    const modeGroup = screen.getByRole("group", { name: /Travel mode/i });
+    const walkingBtn = within(modeGroup).getByRole("button", { name: /^Walking$/i });
+    await fireEvent.click(walkingBtn);
+
+    await waitFor(() => {
+      expect(adapter.vault.updateTrip).toHaveBeenCalledWith(
+        expect.objectContaining({ defaultTravelMode: "walking" }),
+      );
+    });
+    await waitFor(() => {
+      expect(within(sushiEl).getByTestId("card-distance-badge")).toHaveTextContent("1h 30m · 7.4 km");
+    });
+
+    // Selecting unlocated Card hides distance badges and anchor chip
+    await fireEvent.pointerDown(noteEl, { button: 0, clientX: 60, clientY: 300 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 60, clientY: 300 });
+    expect(screen.queryByTestId("card-distance-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-anchor-chip")).not.toBeInTheDocument();
+  });
+
+  it("prioritizes viewport-visible Cards before offscreen Cards when queueing route resolutions", async () => {
+    const trip = makeTrip({
+      id: "t1",
+      title: "Kyoto",
+      defaultTravelMode: "driving",
+      distanceUnit: "km",
+      cameraX: 0,
+      cameraY: 0,
+      cameraZoom: 1,
+      cameraInitialized: true,
+    });
+    const anchor = makeCard({
+      id: "c-anchor",
+      tripId: "t1",
+      title: "Kyoto Station",
+      posX: 50,
+      posY: 50,
+      location: { name: "Kyoto Station", address: null, latitude: 34.9858, longitude: 135.7588 },
+    });
+    const offscreen = makeCard({
+      id: "c-offscreen",
+      tripId: "t1",
+      title: "Far Offscreen Shrine",
+      posX: 4000,
+      posY: 4000,
+      location: { name: "Arashiyama", address: null, latitude: 35.0094, longitude: 135.6668 },
+    });
+    const visible = makeCard({
+      id: "c-visible",
+      tripId: "t1",
+      title: "Visible Temple",
+      posX: 350,
+      posY: 80,
+      location: { name: "Kiyomizu-dera", address: null, latitude: 34.9949, longitude: 135.785 },
+    });
+
+    const resolvedDestLats: number[] = [];
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], initialCards: [anchor, offscreen, visible] },
+      {},
+      {},
+      {},
+      {
+        resolveRoute: async (query) => {
+          resolvedDestLats.push(query.destLat);
+          return {
+            originLatE5: Math.round(query.originLat * 100_000),
+            originLngE5: Math.round(query.originLng * 100_000),
+            destLatE5: Math.round(query.destLat * 100_000),
+            destLngE5: Math.round(query.destLng * 100_000),
+            travelMode: query.travelMode,
+            distanceMeters: 3000,
+            durationSeconds: 600,
+            source: "mapkit",
+            fetchedAt: "2026-01-01T00:00:00Z",
+          };
+        },
+      },
+    );
+
+    render(App, { props: { adapter: test.services } });
+    const anchorHeading = await screen.findByRole("heading", { name: "Kyoto Station" });
+
+    const surface = screen.getByTestId("canvas-surface");
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 700,
+      width: 1000,
+      height: 700,
+      toJSON: () => ({}),
+    });
+
+    const anchorEl = anchorHeading.closest("article")!;
+    await fireEvent.pointerDown(anchorEl, { button: 0, clientX: 80, clientY: 80 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 80, clientY: 80 });
+
+    await waitFor(() => {
+      expect(resolvedDestLats).toHaveLength(2);
+    });
+    // Visible card (34.9949) must be resolved ahead of offscreen card (35.0094)
+    expect(resolvedDestLats[0]).toBeCloseTo(34.9949, 4);
+    expect(resolvedDestLats[1]).toBeCloseTo(35.0094, 4);
+  });
+
+  it("clears selected anchor and hides relative distances on Escape, and closes LocationPopover when clicking another Card", async () => {
+    const trip = makeTrip({ id: "t1", title: "Tokyo", cameraInitialized: true });
+    const cardA = makeCard({
+      id: "c-a",
+      tripId: "t1",
+      title: "Shinjuku Hotel",
+      posX: 40,
+      posY: 40,
+      location: { name: "Shinjuku", address: null, latitude: 35.6938, longitude: 139.7034 },
+    });
+    const cardB = makeCard({
+      id: "c-b",
+      tripId: "t1",
+      title: "Asakusa Shrine",
+      posX: 340,
+      posY: 40,
+      location: { name: "Asakusa", address: null, latitude: 35.7148, longitude: 139.7967 },
+    });
+
+    const test = createWorkflowScenario({
+      initialTrips: [trip],
+      initialCards: [cardA, cardB],
+    });
+    render(App, { props: { adapter: test.services } });
+    await screen.findByRole("heading", { name: "Shinjuku Hotel" });
+
+    const cardAEl = screen.getByRole("heading", { name: "Shinjuku Hotel" }).closest("article")!;
+    const cardBEl = screen.getByRole("heading", { name: "Asakusa Shrine" }).closest("article")!;
+
+    // Select Card A -> anchor chip and distance badge on Card B appear
+    await fireEvent.pointerDown(cardAEl, { button: 0, clientX: 60, clientY: 60 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 60, clientY: 60 });
+    expect(screen.getByTestId("canvas-anchor-chip")).toHaveTextContent("From Shinjuku Hotel");
+    expect(within(cardBEl).getByTestId("card-distance-badge")).toBeInTheDocument();
+
+    // Open LocationPopover on Card A -> clicking Card B must close Card A's popover
+    await fireEvent.click(within(cardAEl).getByRole("button", { name: /^Location: Shinjuku$/i }));
+    expect(screen.getByRole("dialog", { name: /Edit location/i })).toBeInTheDocument();
+
+    await fireEvent.pointerDown(cardBEl, { button: 0, clientX: 360, clientY: 60 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 360, clientY: 60 });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Edit location/i })).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("canvas-anchor-chip")).toHaveTextContent("From Asakusa Shrine");
+
+    // Pressing Escape on Canvas clears selection and hides relative distance badges
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("canvas-anchor-chip")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("card-distance-badge")).not.toBeInTheDocument();
+    });
+  });
+
+  it("hydrates cached routes in a batch on anchor select and cancels stale Canvas route queries when switching or clearing anchor", async () => {
+    const trip = makeTrip({
+      id: "t1",
+      title: "Kyoto",
+      defaultTravelMode: "driving",
+      distanceUnit: "km",
+      cameraInitialized: true,
+    });
+    const cardA = makeCard({
+      id: "c-a",
+      tripId: "t1",
+      title: "Stop A",
+      posX: 40,
+      posY: 40,
+      location: { name: "A", address: null, latitude: 35.0, longitude: 135.75 },
+    });
+    const cardB = makeCard({
+      id: "c-b",
+      tripId: "t1",
+      title: "Stop B",
+      posX: 340,
+      posY: 40,
+      location: { name: "B", address: null, latitude: 35.02, longitude: 135.78 },
+    });
+
+    const getCachedRoutes = vi.fn(async (queries) =>
+      queries
+        .filter((q: { originLat: number }) => Math.abs(q.originLat - 35.02) < 0.001)
+        .map((q: { originLat: number; originLng: number; destLat: number; destLng: number; travelMode: "driving" | "transit" | "walking" }) => ({
+          originLatE5: Math.round(q.originLat * 100_000),
+          originLngE5: Math.round(q.originLng * 100_000),
+          destLatE5: Math.round(q.destLat * 100_000),
+          destLngE5: Math.round(q.destLng * 100_000),
+          travelMode: q.travelMode,
+          distanceMeters: 4100,
+          durationSeconds: 660, // 11 min
+          source: "cache" as const,
+          fetchedAt: "2026-01-01T00:00:00Z",
+        })),
+    );
+    const resolveRoute = vi.fn(async (q) => ({
+      originLatE5: Math.round(q.originLat * 100_000),
+      originLngE5: Math.round(q.originLng * 100_000),
+      destLatE5: Math.round(q.destLat * 100_000),
+      destLngE5: Math.round(q.destLng * 100_000),
+      travelMode: q.travelMode,
+      distanceMeters: 5000,
+      durationSeconds: 900,
+      source: "mapkit" as const,
+      fetchedAt: "2026-01-01T00:00:00Z",
+    }));
+
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], initialCards: [cardA, cardB] },
+      {},
+      {},
+      {},
+      { getCachedRoutes, resolveRoute },
+    );
+    render(App, { props: { adapter: test.services } });
+    await screen.findByRole("heading", { name: "Stop A" });
+
+    const cardAEl = screen.getByRole("heading", { name: "Stop A" }).closest("article")!;
+    const cardBEl = screen.getByRole("heading", { name: "Stop B" }).closest("article")!;
+
+    // Select Stop A (uncached), then immediately switch to Stop B (cached) within the 200ms debounce
+    await fireEvent.pointerDown(cardAEl, { button: 0, clientX: 60, clientY: 60 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 60, clientY: 60 });
+
+    await fireEvent.pointerDown(cardBEl, { button: 0, clientX: 360, clientY: 60 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 360, clientY: 60 });
+
+    // Batch cache hydration immediately populates Stop A's badge from Stop B without calling resolveRoute
+    await waitFor(() => {
+      expect(within(cardAEl).getByTestId("card-distance-badge")).toHaveTextContent("11 min · 4.1 km");
+    });
+
+    // Wait past the 200ms debounce -> stale Stop A -> Stop B query must have been cancelled
+    await new Promise((r) => setTimeout(r, 260));
+    expect(getCachedRoutes).toHaveBeenCalled();
+    expect(resolveRoute).not.toHaveBeenCalled();
   });
 });

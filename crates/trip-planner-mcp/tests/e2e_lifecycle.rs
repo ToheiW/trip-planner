@@ -328,6 +328,10 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
             title: "Kyoto Autumn".into(),
             start_date: Some("2026-11-10".into()),
             day_count: Some(4),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("pre-seeded trip should be created");
 
@@ -362,6 +366,9 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .expect("user grouped Card should be created");
     desktop_vault
@@ -395,6 +402,9 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
             pos_x: 840.0,
             pos_y: 120.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .expect("user root flight Card should be created");
 
@@ -408,6 +418,9 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
             pos_x: 1160.0,
             pos_y: 120.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .expect("pasted screenshot Card should be created");
     desktop_vault
@@ -513,6 +526,7 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
         "delete_section",
         "reorder_days",
         "export_itinerary_html",
+        "search_locations",
     ]
     .into_iter()
     .collect();
@@ -958,6 +972,10 @@ fn compiled_binary_supports_cli_flags_and_env_vault_precedence() {
             title: "From Env Vault".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     VaultService::open(cli_vault.clone())
@@ -966,6 +984,10 @@ fn compiled_binary_supports_cli_flags_and_env_vault_precedence() {
             title: "From CLI Vault".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -999,6 +1021,10 @@ fn mcp_categories_live_sync_and_itinerary_pills_end_to_end() {
             title: "Osaka Food & Rail".into(),
             start_date: Some("2026-10-05".into()),
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("trip should be created");
 
@@ -1099,4 +1125,293 @@ fn mcp_categories_live_sync_and_itinerary_pills_end_to_end() {
 
     let output = client.finish();
     assert!(output.status.success());
+}
+
+
+#[test]
+fn mcp_locations_travel_legs_detach_and_itinerary_export_end_to_end() {
+    use std::io::Cursor;
+    use std::sync::{Arc, Mutex};
+    use trip_planner_core::vault::{
+        LocationSearchRegion, LocationSearchResult, MapError, MapProvider, MapRouteResult,
+        RoutePairQuery, TravelMode,
+    };
+    use trip_planner_mcp::server::McpServer;
+
+    struct E2eStubMapProvider {
+        seen_regions: Mutex<Vec<Option<LocationSearchRegion>>>,
+    }
+
+    impl MapProvider for E2eStubMapProvider {
+        fn search_locations(
+            &self,
+            query: &str,
+            region: Option<&LocationSearchRegion>,
+        ) -> Result<Vec<LocationSearchResult>, MapError> {
+            self.seen_regions.lock().unwrap().push(region.cloned());
+            Ok(vec![LocationSearchResult {
+                name: format!("{query} Station"),
+                address: Some("Kyoto, Japan".into()),
+                latitude: 34.985849,
+                longitude: 135.758767,
+            }])
+        }
+
+        fn calculate_route(
+            &self,
+            origin_lat: f64,
+            _origin_lng: f64,
+            dest_lat: f64,
+            _dest_lng: f64,
+            travel_mode: TravelMode,
+        ) -> Result<MapRouteResult, MapError> {
+            // Succeed for Station -> Fushimi Inari (Transit), fail for others to exercise fallback
+            if travel_mode == TravelMode::Transit
+                && (origin_lat - 34.985849).abs() < 1e-4
+                && (dest_lat - 34.967140).abs() < 1e-4
+            {
+                Ok(MapRouteResult {
+                    distance_meters: 3_100,
+                    duration_seconds: 600,
+                })
+            } else {
+                Err(MapError::Unavailable("route unavailable in stub".into()))
+            }
+        }
+    }
+
+    fn call_in_proc(server: &McpServer, id: i64, name: &str, arguments: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        });
+        let mut input = serde_json::to_string(&req).unwrap();
+        input.push('\n');
+        let mut output = Vec::new();
+        server
+            .run_stdio(Cursor::new(input.into_bytes()), &mut output)
+            .expect("in-proc stdio call should succeed");
+        let resp: Value = serde_json::from_slice(&output).unwrap();
+        assert!(resp.get("error").is_none(), "unexpected RPC error: {resp}");
+        assert_ne!(
+            resp["result"].get("isError"),
+            Some(&Value::Bool(true)),
+            "unexpected tool error: {resp}"
+        );
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    let export_dir = tmp.path().join("exports");
+    fs::create_dir_all(&export_dir).unwrap();
+
+    let provider = Arc::new(E2eStubMapProvider {
+        seen_regions: Mutex::new(Vec::new()),
+    });
+    let vault = VaultService::open_with_map_provider(vault_root, provider.clone()).unwrap();
+    let server = McpServer::new(vault);
+
+    // 1. Create Trip with explicit default_travel_mode and distance_unit
+    let created = call_in_proc(
+        &server,
+        1,
+        "create_trip",
+        json!({
+            "title": "Kyoto Rail & Walk",
+            "start_date": "2026-04-10",
+            "day_count": 2,
+            "default_travel_mode": "driving",
+            "distance_unit": "km"
+        }),
+    );
+    let trip_id = created["trip"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["trip"]["defaultTravelMode"], "driving");
+    assert_eq!(created["trip"]["distanceUnit"], "km");
+
+    // 2. search_locations with explicit region bias
+    let search_explicit = call_in_proc(
+        &server,
+        2,
+        "search_locations",
+        json!({
+            "query": "Kyoto",
+            "region": {
+                "center_lat": 34.99,
+                "center_lng": 135.76,
+                "span_lat_delta": 0.3,
+                "span_lng_delta": 0.3
+            }
+        }),
+    );
+    assert_eq!(search_explicit["results"][0]["name"], "Kyoto Station");
+    assert!(search_explicit["regionBias"].is_object());
+
+    // 3. Create located Cards (one scheduled + later detached, one scheduled, one backup)
+    let cards = call_in_proc(
+        &server,
+        3,
+        "create_cards",
+        json!({
+            "trip_id": trip_id,
+            "cards": [
+                {
+                    "title": "Fushimi Inari",
+                    "location": {
+                        "name": "Fushimi Inari Taisha",
+                        "address": "68 Fukakusa, Kyoto",
+                        "latitude": 34.967140,
+                        "longitude": 135.772672
+                    }
+                },
+                {
+                    "title": "Kiyomizu-dera",
+                    "location": {
+                        "name": "Kiyomizu-dera Temple",
+                        "address": "1-294 Kiyomizu, Kyoto",
+                        "latitude": 34.994856,
+                        "longitude": 135.785046
+                    }
+                },
+                {
+                    "title": "Nishiki Backup",
+                    "location": {
+                        "name": "Nishiki Market",
+                        "address": "Nakagyo Ward, Kyoto",
+                        "latitude": 35.005011,
+                        "longitude": 135.764928
+                    }
+                }
+            ]
+        }),
+    );
+    let inari_card_id = cards["cards"][0]["id"].as_str().unwrap().to_string();
+    let kiyomizu_card_id = cards["cards"][1]["id"].as_str().unwrap().to_string();
+
+    // 4. search_locations with trip_id auto-biases toward the Trip's Card locations
+    let search_trip = call_in_proc(
+        &server,
+        4,
+        "search_locations",
+        json!({
+            "query": "Gion",
+            "trip_id": trip_id
+        }),
+    );
+    assert!(search_trip["regionBias"].is_object());
+    assert_eq!(provider.seen_regions.lock().unwrap().len(), 2);
+
+    // 5. Add standalone located entry + two linked Card entries across All-Day and Morning
+    let added = call_in_proc(
+        &server,
+        5,
+        "add_schedule_entries",
+        json!({
+            "trip_id": trip_id,
+            "entries": [
+                {
+                    "day_number": 1,
+                    "title": "Arrive Kyoto Station",
+                    "location": {
+                        "name": "Kyoto Station",
+                        "address": "Shimogyo Ward, Kyoto",
+                        "latitude": 34.985849,
+                        "longitude": 135.758767
+                    }
+                },
+                {
+                    "day_number": 1,
+                    "section_name": "Morning",
+                    "card_id": inari_card_id
+                },
+                {
+                    "day_number": 1,
+                    "section_name": "Morning",
+                    "card_id": kiyomizu_card_id
+                }
+            ]
+        }),
+    );
+    let inari_entry_id = added["entries"][1]["id"].as_str().unwrap().to_string();
+
+    // 6. Override incoming travel mode on Fushimi Inari entry to transit & resolve/cache route
+    let patched = call_in_proc(
+        &server,
+        6,
+        "update_schedule_entry",
+        json!({
+            "entry_id": inari_entry_id,
+            "travel_mode_override": "transit"
+        }),
+    );
+    assert_eq!(patched["entry"]["travelModeOverride"], "transit");
+
+    let resolved = server
+        .vault()
+        .resolve_route(&RoutePairQuery {
+            origin_lat: 34.985849,
+            origin_lng: 135.758767,
+            dest_lat: 34.967140,
+            dest_lng: 135.772672,
+            travel_mode: TravelMode::Transit,
+        })
+        .unwrap();
+    assert_eq!(resolved.distance_meters, 3_100);
+    assert_eq!(resolved.duration_seconds, Some(600));
+
+    // 7. Inspect get_trip: Day 1 has 1 cached transit leg + 1 straight-line driving leg
+    let trip_view = call_in_proc(&server, 7, "get_trip", json!({ "trip_id": trip_id }));
+    let day1 = &trip_view["schedule"]["days"][0];
+    assert_eq!(day1["travelSummary"]["legCount"], 2);
+    assert_eq!(day1["travelSummary"]["routedLegCount"], 1);
+    assert_eq!(day1["travelSummary"]["estimatedLegCount"], 1);
+    assert_eq!(day1["travelSummary"]["hasEstimates"], true);
+    assert_eq!(day1["travelLegs"][0]["travelMode"], "transit");
+    assert_eq!(day1["travelLegs"][0]["isModeOverride"], true);
+    assert_eq!(day1["travelLegs"][0]["distanceFormatted"], "3.1 km");
+    assert_eq!(day1["travelLegs"][0]["durationFormatted"], "10 min");
+    assert_eq!(day1["travelLegs"][1]["travelMode"], "driving");
+    assert_eq!(day1["travelLegs"][1]["isEstimate"], true);
+
+    // 8. Detach the Fushimi Inari Card -> detached standalone entry preserves Location and Travel Legs
+    call_in_proc(
+        &server,
+        8,
+        "delete_card",
+        json!({
+            "card_id": inari_card_id,
+            "mode": "detach_entries"
+        }),
+    );
+
+    let after_detach = call_in_proc(&server, 9, "get_trip", json!({ "trip_id": trip_id }));
+    let detached_entry = &after_detach["schedule"]["days"][0]["sections"][1]["entries"][0];
+    assert!(detached_entry["cardId"].is_null());
+    assert_eq!(detached_entry["location"]["name"], "Fushimi Inari Taisha");
+    assert_eq!(
+        after_detach["schedule"]["days"][0]["travelSummary"]["legCount"],
+        2
+    );
+
+    // 9. Export HTML Itinerary and verify Apple Maps links, Travel Legs, and daily travel summary
+    let export_path = export_dir.join("kyoto-rail-walk.html");
+    call_in_proc(
+        &server,
+        10,
+        "export_itinerary_html",
+        json!({
+            "trip_id": trip_id,
+            "output_path": export_path.to_string_lossy(),
+            "include_backup_ideas": true
+        }),
+    );
+    let html = fs::read_to_string(&export_path).expect("exported HTML file should exist");
+    assert!(html.contains("https://maps.apple.com/?ll=34.985849,135.758767&amp;q=Kyoto%20Station"));
+    assert!(html.contains("https://maps.apple.com/?ll=34.967140,135.772672&amp;q=Fushimi%20Inari%20Taisha"));
+    assert!(html.contains("https://maps.apple.com/?ll=35.005011,135.764928&amp;q=Nishiki%20Market"));
+    assert!(html.contains("10 min · 3.1 km"));
+    assert!(html.contains("class=\"day-travel-pill\""));
+    assert!(html.contains("(+1 est.)"));
 }

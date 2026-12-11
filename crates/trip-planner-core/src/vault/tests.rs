@@ -51,6 +51,10 @@ fn trip_snapshot_keeps_canvas_and_schedule_consistent_during_a_concurrent_write(
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let card = reader
@@ -62,6 +66,9 @@ fn trip_snapshot_keeps_canvas_and_schedule_consistent_during_a_concurrent_write(
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let section_id = reader.get_trip_schedule_days(&trip.id).unwrap()[0].sections[0]
@@ -72,6 +79,9 @@ fn trip_snapshot_keeps_canvas_and_schedule_consistent_during_a_concurrent_write(
             section_id,
             card_id: card.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -84,6 +94,9 @@ fn trip_snapshot_keeps_canvas_and_schedule_consistent_during_a_concurrent_write(
                     notes: None,
                     source_url: None,
                     category_id: None,
+                    price_min_minor: None,
+                    price_max_minor: None,
+                    location: None,
                 })
                 .unwrap();
         })
@@ -129,6 +142,10 @@ fn create_trip_defaults_to_three_days_each_with_all_day_section_and_persists() {
             title: "Siquijor Getaway".into(),
             start_date: Some("2026-06-12".into()),
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("create_trip should succeed");
 
@@ -169,6 +186,10 @@ fn create_trip_supports_custom_day_count_and_rejects_invalid_input() {
             title: "  Weekend in Kyoto  ".into(),
             start_date: None,
             day_count: Some(5),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     assert_eq!(created.title, "Weekend in Kyoto");
@@ -179,6 +200,10 @@ fn create_trip_supports_custom_day_count_and_rejects_invalid_input() {
         title: "   ".into(),
         start_date: None,
         day_count: None,
+        currency: None,
+        budget_minor: None,
+        default_travel_mode: None,
+        distance_unit: None,
     });
     assert!(matches!(empty_title, Err(VaultError::Validation(_))));
 
@@ -186,6 +211,10 @@ fn create_trip_supports_custom_day_count_and_rejects_invalid_input() {
         title: "Zero Days".into(),
         start_date: None,
         day_count: Some(0),
+        currency: None,
+        budget_minor: None,
+        default_travel_mode: None,
+        distance_unit: None,
     });
     assert!(matches!(zero_days, Err(VaultError::Validation(_))));
 }
@@ -200,6 +229,10 @@ fn update_trip_edits_metadata_and_adds_days_with_all_day_sections() {
             title: "Draft Trip".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -210,6 +243,10 @@ fn update_trip_edits_metadata_and_adds_days_with_all_day_sections() {
             start_date: Some("2026-07-01".into()),
             day_count: Some(4),
             trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("update_trip should succeed");
 
@@ -232,6 +269,10 @@ fn update_trip_edits_metadata_and_adds_days_with_all_day_sections() {
             start_date: None,
             day_count: Some(2),
             trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     assert_eq!(trimmed.day_count, 2);
@@ -245,6 +286,10 @@ fn update_trip_edits_metadata_and_adds_days_with_all_day_sections() {
         start_date: None,
         day_count: None,
         trim_mode: None,
+        currency: None,
+        budget_minor: None,
+        default_travel_mode: None,
+        distance_unit: None,
     });
     assert!(matches!(missing, Err(VaultError::NotFound(_))));
 }
@@ -259,6 +304,10 @@ fn delete_trip_removes_sqlite_records_and_assets_directory() {
             title: "Delete Me".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -290,6 +339,10 @@ fn create_section_adds_custom_sections_and_rejects_empty_or_duplicate_names() {
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = service.get_trip_schedule_days(&trip.id).unwrap();
@@ -343,6 +396,10 @@ fn rename_and_reorder_custom_sections_protects_all_day_and_validates() {
             title: "Bohol".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = service.get_trip_schedule_days(&trip.id).unwrap();
@@ -412,6 +469,10 @@ fn standalone_schedule_entry_crud_persists_and_validates() {
             title: "Palawan".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = service.get_trip_schedule_days(&trip.id).unwrap();
@@ -423,6 +484,11 @@ fn standalone_schedule_entry_crud_persists_and_validates() {
             section_id: all_day_id.clone(),
             title: "  Flight arrives 10:30am  ".into(),
             notes: Some("Terminal 3".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .expect("create_standalone_entry should succeed");
     assert_eq!(flight.title.as_deref(), Some("Flight arrives 10:30am"));
@@ -435,6 +501,11 @@ fn standalone_schedule_entry_crud_persists_and_validates() {
             section_id: all_day_id.clone(),
             title: "Port Barton van".into(),
             notes: Some("   ".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     assert_eq!(ferry.notes, None);
@@ -446,6 +517,11 @@ fn standalone_schedule_entry_crud_persists_and_validates() {
             section_id: all_day_id.clone(),
             title: "   ".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         }),
         Err(VaultError::Validation(_))
     ));
@@ -456,6 +532,11 @@ fn standalone_schedule_entry_crud_persists_and_validates() {
             id: flight.id.clone(),
             title: Some("Flight arrives 11:00am".into()),
             notes: Some("Delayed 30m".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .expect("update_schedule_entry should succeed");
     assert_eq!(updated.title.as_deref(), Some("Flight arrives 11:00am"));
@@ -486,6 +567,10 @@ fn delete_section_protects_all_day_and_migrates_entries_into_all_day() {
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = service.get_trip_schedule_days(&trip.id).unwrap();
@@ -501,6 +586,11 @@ fn delete_section_protects_all_day_and_migrates_entries_into_all_day() {
             section_id: all_day_id.clone(),
             title: "Scooter rental".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -510,6 +600,11 @@ fn delete_section_protects_all_day_and_migrates_entries_into_all_day() {
             section_id: morning.id.clone(),
             title: "Cambugahay Falls".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     service
@@ -517,6 +612,11 @@ fn delete_section_protects_all_day_and_migrates_entries_into_all_day() {
             section_id: morning.id.clone(),
             title: "Salagdoong Beach".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -562,6 +662,10 @@ fn move_schedule_entry_reorders_within_section_and_moves_across_sections_and_day
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = service.get_trip_schedule_days(&trip.id).unwrap();
@@ -574,6 +678,11 @@ fn move_schedule_entry_reorders_within_section_and_moves_across_sections_and_day
             section_id: day1_all_day.clone(),
             title: "First".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     let e2 = service
@@ -581,6 +690,11 @@ fn move_schedule_entry_reorders_within_section_and_moves_across_sections_and_day
             section_id: day1_all_day.clone(),
             title: "Second".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     let e3 = service
@@ -588,6 +702,11 @@ fn move_schedule_entry_reorders_within_section_and_moves_across_sections_and_day
             section_id: day1_all_day.clone(),
             title: "Third".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -647,6 +766,10 @@ fn reorder_days_moves_sections_and_entries_atomically_and_validates() {
             title: "Siquijor".into(),
             start_date: Some("2026-06-12".into()),
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -662,6 +785,11 @@ fn reorder_days_moves_sections_and_entries_atomically_and_validates() {
             section_id: d1_morning.id.clone(),
             title: "D1 Ferry".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -671,6 +799,11 @@ fn reorder_days_moves_sections_and_entries_atomically_and_validates() {
             section_id: days[1].sections[0].id.clone(),
             title: "D2 Resort".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     service
@@ -678,6 +811,11 @@ fn reorder_days_moves_sections_and_entries_atomically_and_validates() {
             section_id: d2_evening.id.clone(),
             title: "D2 Sunset".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -724,6 +862,10 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(4),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -738,6 +880,11 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             section_id: d2_all_day.clone(),
             title: "D2 Existing".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -747,6 +894,11 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             section_id: d3_all_day,
             title: "D3 All-Day".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     let d3_evening = service.create_section(&days[2].id, "Evening").unwrap();
@@ -755,6 +907,11 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             section_id: d3_evening.id,
             title: "D3 Evening".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -764,6 +921,11 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             section_id: d4_all_day,
             title: "D4 Morning Ferry".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -774,6 +936,10 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
         start_date: None,
         day_count: Some(2),
         trim_mode: None,
+        currency: None,
+        budget_minor: None,
+        default_travel_mode: None,
+        distance_unit: None,
     });
     assert!(matches!(missing_mode, Err(VaultError::Validation(_))));
     assert_eq!(service.get_trip_schedule_days(&trip.id).unwrap().len(), 4);
@@ -786,6 +952,10 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             start_date: None,
             day_count: Some(2),
             trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("move_to_last_day_all_day trim should succeed");
     assert_eq!(rescued.day_count, 2);
@@ -810,6 +980,10 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             start_date: None,
             day_count: Some(1),
             trim_mode: Some(TrimDaysMode::DeleteEntries),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("delete_entries trim should succeed");
     assert_eq!(deleted.day_count, 1);
@@ -826,6 +1000,10 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             start_date: None,
             day_count: Some(3),
             trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let trimmed_empty = service
@@ -835,6 +1013,10 @@ fn update_trip_safe_duration_trimming_handles_empty_rescue_and_delete_modes() {
             start_date: None,
             day_count: Some(2),
             trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("trimming empty trailing days should succeed without trim_mode");
     assert_eq!(trimmed_empty.day_count, 2);
@@ -851,6 +1033,10 @@ fn create_card_and_list_cards_persist_blank_text_and_link_cards() {
             title: "Siquijor".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -863,6 +1049,9 @@ fn create_card_and_list_cards_persist_blank_text_and_link_cards() {
             pos_x: 120.5,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .expect("blank card should be created");
 
@@ -882,6 +1071,9 @@ fn create_card_and_list_cards_persist_blank_text_and_link_cards() {
             pos_x: 400.0,
             pos_y: 220.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .expect("link card should be created");
 
@@ -904,6 +1096,9 @@ fn create_card_and_list_cards_persist_blank_text_and_link_cards() {
         pos_x: 0.0,
         pos_y: 0.0,
         category_id: None,
+        price_min_minor: None,
+        price_max_minor: None,
+        location: None,
     });
     assert!(matches!(missing, Err(VaultError::NotFound(_))));
 }
@@ -918,6 +1113,10 @@ fn update_card_position_and_delete_card_persist_changes() {
             title: "Palawan".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -930,6 +1129,9 @@ fn update_card_position_and_delete_card_persist_changes() {
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -940,6 +1142,9 @@ fn update_card_position_and_delete_card_persist_changes() {
             notes: Some("Book kayak early".into()),
             source_url: Some("https://example.com/lagoon".into()),
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .expect("update_card should succeed");
 
@@ -983,6 +1188,10 @@ fn update_trip_camera_persists_pan_zoom_and_initialized_flag() {
             title: "Bohol".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     assert!(!trip.camera_initialized);
@@ -1030,6 +1239,10 @@ fn update_trip_camera_clamps_positive_zoom_to_shared_bounds_and_rejects_invalid_
             title: "Cebu".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1078,6 +1291,10 @@ fn create_card_from_image_bytes_and_file_save_verbatim_and_normalize_size() {
             title: "Siquijor".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1155,6 +1372,10 @@ fn attach_and_replace_card_image_and_delete_card_cleans_up_orphans() {
             title: "Palawan".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1167,6 +1388,9 @@ fn attach_and_replace_card_image_and_delete_card_cleans_up_orphans() {
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let img1_bytes = b"\x89PNG\r\n\x1a\nfirst-image".to_vec();
@@ -1220,6 +1444,10 @@ fn update_card_image_fit_and_size_persist_and_clamp_bounds() {
             title: "Siargao".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1307,6 +1535,10 @@ fn group_crud_nesting_wrap_width_and_validation() {
             title: "Siquijor".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let other_trip = service
@@ -1314,6 +1546,10 @@ fn group_crud_nesting_wrap_width_and_validation() {
             title: "Bohol".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1447,6 +1683,10 @@ fn group_wrap_width_validates_against_shared_bounds_on_create_and_update() {
             title: "Palawan".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1537,6 +1777,10 @@ fn move_group_and_move_card_handle_reordering_nesting_root_extraction_and_cycle_
             title: "Siquijor".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1583,6 +1827,9 @@ fn move_group_and_move_card_handle_reordering_nesting_root_extraction_and_cycle_
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let card_2 = service
@@ -1594,6 +1841,9 @@ fn move_group_and_move_card_handle_reordering_nesting_root_extraction_and_cycle_
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -1707,6 +1957,10 @@ fn delete_group_promotes_direct_children_atomically_for_nested_and_top_level() {
             title: "Siquijor".into(),
             start_date: None,
             day_count: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1753,6 +2007,9 @@ fn delete_group_promotes_direct_children_atomically_for_nested_and_top_level() {
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let card_2 = service
@@ -1764,6 +2021,9 @@ fn delete_group_promotes_direct_children_atomically_for_nested_and_top_level() {
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -1840,6 +2100,10 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             title: "Siquijor".into(),
             start_date: Some("2026-06-12".into()),
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let other_trip = service
@@ -1847,6 +2111,10 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             title: "Bohol".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1864,6 +2132,9 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             pos_x: 50.0,
             pos_y: 60.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -1872,6 +2143,9 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             section_id: day1_all_day.clone(),
             card_id: card.id.clone(),
             notes: Some("Check-in 2pm".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .expect("link on day 1 should succeed");
     let e2 = service
@@ -1879,6 +2153,9 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             section_id: day2_custom.id.clone(),
             card_id: card.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .expect("link on day 2 should succeed");
     let e3 = service
@@ -1886,6 +2163,9 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             section_id: day3_all_day.clone(),
             card_id: card.id.clone(),
             notes: Some("Check-out 11am".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .expect("link on day 3 should succeed");
 
@@ -1901,6 +2181,9 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
         section_id: other_days[0].sections[0].id.clone(),
         card_id: card.id.clone(),
         notes: None,
+        price_min_minor: None,
+        price_max_minor: None,
+        travel_mode_override: None,
     });
     assert!(matches!(cross_trip, Err(VaultError::Validation(_))));
 
@@ -1911,6 +2194,9 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             notes: Some("Updated beachfront".into()),
             source_url: Some("https://www.cocogrove.ph".into()),
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -1919,6 +2205,11 @@ fn create_linked_entry_supports_multi_slot_live_card_updates_and_per_entry_notes
             id: e2.id.clone(),
             title: None,
             notes: Some("Pool day".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -1950,6 +2241,10 @@ fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries()
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = service.get_trip_schedule_days(&trip.id).unwrap();
@@ -1965,6 +2260,9 @@ fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries()
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let card_b = service
@@ -1976,6 +2274,9 @@ fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries()
             pos_x: 30.0,
             pos_y: 40.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -1984,6 +2285,9 @@ fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries()
             section_id: day1_all_day.clone(),
             card_id: card_a.id.clone(),
             notes: Some("Check-in 8am".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
     service
@@ -1991,6 +2295,9 @@ fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries()
             section_id: day2_all_day.clone(),
             card_id: card_a.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
     service
@@ -1998,6 +2305,9 @@ fn delete_card_requires_mode_when_linked_and_supports_delete_or_detach_entries()
             section_id: day1_all_day.clone(),
             card_id: card_b.id.clone(),
             notes: Some("Bring towel".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -2049,6 +2359,10 @@ fn open_configures_busy_timeout_so_brief_write_contention_waits_and_succeeds() {
             title: "Waited For Lock".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect("create_trip should wait out brief SQLite lock contention");
 
@@ -2129,6 +2443,10 @@ fn open_applies_each_migration_in_a_transaction_and_rolls_back_on_failure() {
             title: "Recovered".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let group = service
@@ -2154,6 +2472,10 @@ fn card_creation_and_position_updates_reject_non_finite_coordinates() {
             title: "Coordinate Safety".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -2166,6 +2488,9 @@ fn card_creation_and_position_updates_reject_non_finite_coordinates() {
             pos_x: 120.0,
             pos_y: 240.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -2191,6 +2516,9 @@ fn card_creation_and_position_updates_reject_non_finite_coordinates() {
                     pos_x,
                     pos_y,
                     category_id: None,
+                    price_min_minor: None,
+                    price_max_minor: None,
+                    location: None,
                 }),
                 Err(VaultError::Validation(_))
             ),
@@ -2262,6 +2590,10 @@ fn delete_card_detach_entries_resolves_card_display_title_fallbacks() {
             title: "Title Fallbacks".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days = service.get_trip_schedule_days(&trip.id).unwrap();
@@ -2277,6 +2609,9 @@ fn delete_card_detach_entries_resolves_card_display_title_fallbacks() {
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -2290,6 +2625,9 @@ fn delete_card_detach_entries_resolves_card_display_title_fallbacks() {
             pos_x: 10.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -2303,6 +2641,9 @@ fn delete_card_detach_entries_resolves_card_display_title_fallbacks() {
             pos_x: 20.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -2316,6 +2657,9 @@ fn delete_card_detach_entries_resolves_card_display_title_fallbacks() {
             pos_x: 30.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -2360,6 +2704,9 @@ fn delete_card_detach_entries_resolves_card_display_title_fallbacks() {
                 section_id: all_day_id.clone(),
                 card_id: (*card_id).clone(),
                 notes: None,
+                price_min_minor: None,
+                price_max_minor: None,
+                travel_mode_override: None,
             })
             .unwrap();
         entry_ids.push(entry.id);
@@ -2393,6 +2740,10 @@ fn move_card_and_move_group_enforce_identical_reparenting_validation_and_orderin
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let trip_b = service
@@ -2400,6 +2751,10 @@ fn move_card_and_move_group_enforce_identical_reparenting_validation_and_orderin
             title: "Bohol".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -2470,6 +2825,9 @@ fn move_card_and_move_group_enforce_identical_reparenting_validation_and_orderin
             pos_x: 40.0,
             pos_y: 50.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let card_2 = service
@@ -2481,6 +2839,9 @@ fn move_card_and_move_group_enforce_identical_reparenting_validation_and_orderin
             pos_x: 60.0,
             pos_y: 70.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let dst_card = service
@@ -2492,6 +2853,9 @@ fn move_card_and_move_group_enforce_identical_reparenting_validation_and_orderin
             pos_x: 80.0,
             pos_y: 90.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -2719,6 +3083,10 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
             title: "Small Trip".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let small_card = service
@@ -2730,6 +3098,9 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let small_all_day = service.get_trip_schedule_days(&small_trip.id).unwrap()[0].sections[0]
@@ -2740,6 +3111,11 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
             section_id: small_all_day.clone(),
             title: "Flight".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     service
@@ -2747,6 +3123,9 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
             section_id: small_all_day,
             card_id: small_card.id,
             notes: Some("Morning coffee".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -2756,6 +3135,10 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
             title: "Large Trip".into(),
             start_date: None,
             day_count: Some(5),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let shared_card = service
@@ -2767,6 +3150,9 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let large_days_initial = service.get_trip_schedule_days(&large_trip.id).unwrap();
@@ -2778,6 +3164,9 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
                 section_id: day.sections[0].id.clone(),
                 card_id: shared_card.id.clone(),
                 notes: Some(format!("Day {} stay", day_idx + 1)),
+                price_min_minor: None,
+                price_max_minor: None,
+                travel_mode_override: None,
             })
             .unwrap();
         service
@@ -2785,6 +3174,11 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
                 section_id: morning.id,
                 title: format!("Day {} walk", day_idx + 1),
                 notes: None,
+                price_min_minor: None,
+                price_max_minor: None,
+                category_id: None,
+                location: None,
+                travel_mode_override: None,
             })
             .unwrap();
         service
@@ -2792,6 +3186,9 @@ fn get_trip_schedule_days_uses_constant_query_count_regardless_of_days_and_secti
                 section_id: evening.id,
                 card_id: shared_card.id.clone(),
                 notes: None,
+                price_min_minor: None,
+                price_max_minor: None,
+                travel_mode_override: None,
             })
             .unwrap();
     }
@@ -2862,6 +3259,10 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
             title: "Small Snapshot Trip".into(),
             start_date: Some("2026-06-01".into()),
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let small_group = service
@@ -2884,6 +3285,9 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
             pos_x: 12.0,
             pos_y: 24.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let small_all_day = service.get_trip_schedule_days(&small_trip.id).unwrap()[0].sections[0]
@@ -2894,6 +3298,9 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
             section_id: small_all_day,
             card_id: small_card.id.clone(),
             notes: Some("Check-in".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -2903,6 +3310,10 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
             title: "Large Snapshot Trip".into(),
             start_date: Some("2026-07-01".into()),
             day_count: Some(5),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     for idx in 0..3 {
@@ -2927,6 +3338,9 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
             pos_x: 50.0,
             pos_y: 60.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let large_days = service.get_trip_schedule_days(&large_trip.id).unwrap();
@@ -2938,6 +3352,9 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
                 section_id: day.sections[0].id.clone(),
                 card_id: reused_card.id.clone(),
                 notes: Some(format!("Stay night {}", day_idx + 1)),
+                price_min_minor: None,
+                price_max_minor: None,
+                travel_mode_override: None,
             })
             .unwrap();
         service
@@ -2945,6 +3362,11 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
                 section_id: morning.id,
                 title: format!("Breakfast {}", day_idx + 1),
                 notes: None,
+                price_min_minor: None,
+                price_max_minor: None,
+                category_id: None,
+                location: None,
+                travel_mode_override: None,
             })
             .unwrap();
         service
@@ -2952,6 +3374,9 @@ fn get_trip_snapshot_uses_constant_query_count_and_preserves_not_found_error() {
                 section_id: night.id,
                 card_id: reused_card.id.clone(),
                 notes: None,
+                price_min_minor: None,
+                price_max_minor: None,
+                travel_mode_override: None,
             })
             .unwrap();
     }
@@ -2996,6 +3421,10 @@ fn full_trip_snapshot_keeps_trip_metadata_canvas_and_schedule_consistent_during_
             title: "Original Trip Title".into(),
             start_date: Some("2026-08-01".into()),
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let card = reader
@@ -3007,6 +3436,9 @@ fn full_trip_snapshot_keeps_trip_metadata_canvas_and_schedule_consistent_during_
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let section_id = reader.get_trip_schedule_days(&trip.id).unwrap()[0].sections[0]
@@ -3017,6 +3449,9 @@ fn full_trip_snapshot_keeps_trip_metadata_canvas_and_schedule_consistent_during_
             section_id,
             card_id: card.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -3029,6 +3464,10 @@ fn full_trip_snapshot_keeps_trip_metadata_canvas_and_schedule_consistent_during_
                     start_date: Some("2026-09-15".into()),
                     day_count: None,
                     trim_mode: None,
+                    currency: None,
+                    budget_minor: None,
+                    default_travel_mode: None,
+                    distance_unit: None,
                 })
                 .unwrap();
             writer
@@ -3038,6 +3477,9 @@ fn full_trip_snapshot_keeps_trip_metadata_canvas_and_schedule_consistent_during_
                     notes: None,
                     source_url: None,
                     category_id: None,
+                    price_min_minor: None,
+                    price_max_minor: None,
+                    location: None,
                 })
                 .unwrap();
         })
@@ -3075,6 +3517,10 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             title: "Trim One".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days_a = service.get_trip_schedule_days(&trip_a.id).unwrap();
@@ -3083,6 +3529,11 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             section_id: days_a[1].sections[0].id.clone(),
             title: "Rescued A".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -3094,6 +3545,10 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
                 start_date: None,
                 day_count: Some(1),
                 trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+                currency: None,
+                budget_minor: None,
+                default_travel_mode: None,
+                distance_unit: None,
             })
             .unwrap()
     });
@@ -3104,6 +3559,10 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             title: "Trim Five".into(),
             start_date: None,
             day_count: Some(6),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days_b = service.get_trip_schedule_days(&trip_b.id).unwrap();
@@ -3112,6 +3571,11 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             section_id: days_b[4].sections[0].id.clone(),
             title: "Rescued B".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -3123,6 +3587,10 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
                 start_date: None,
                 day_count: Some(1),
                 trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+                currency: None,
+                budget_minor: None,
+                default_travel_mode: None,
+                distance_unit: None,
             })
             .unwrap()
     });
@@ -3138,6 +3606,10 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             title: "Rescue Order".into(),
             start_date: None,
             day_count: Some(4),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let days_c = service.get_trip_schedule_days(&trip_c.id).unwrap();
@@ -3146,6 +3618,11 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             section_id: days_c[0].sections[0].id.clone(),
             title: "Day 1 Existing".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     let day2_morning = service.create_section(&days_c[1].id, "Morning").unwrap();
@@ -3154,6 +3631,11 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             section_id: days_c[1].sections[0].id.clone(),
             title: "Day 2 All-Day".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     service
@@ -3161,6 +3643,11 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             section_id: day2_morning.id,
             title: "Day 2 Morning".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     service
@@ -3168,6 +3655,11 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             section_id: days_c[2].sections[0].id.clone(),
             title: "Day 3 All-Day".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
     let day4_evening = service.create_section(&days_c[3].id, "Evening").unwrap();
@@ -3176,6 +3668,11 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             section_id: day4_evening.id,
             title: "Day 4 Evening".into(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -3186,6 +3683,10 @@ fn update_trip_trimmed_day_rescue_avoids_per_day_query_loops_and_preserves_order
             start_date: None,
             day_count: Some(1),
             trim_mode: Some(TrimDaysMode::MoveToLastDayAllDay),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -3225,6 +3726,10 @@ fn delete_card_rollback_preserves_card_and_image_file_on_disk() {
             title: "Rollback Trip".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let image_bytes = vec![137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
@@ -3287,6 +3792,10 @@ fn delete_card_preserves_shared_image_and_ignores_missing_or_obstructed_asset() 
             title: "Shared And Best Effort".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -3313,6 +3822,9 @@ fn delete_card_preserves_shared_image_and_ignores_missing_or_obstructed_asset() 
             pos_x: 10.0,
             pos_y: 10.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     {
@@ -3388,6 +3900,10 @@ fn attach_image_writes_before_tx_cleans_up_new_on_rollback_and_removes_old_post_
             title: "Replace Image Trip".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let old_bytes = vec![10, 20, 30, 40];
@@ -3472,6 +3988,9 @@ fn attach_image_writes_before_tx_cleans_up_new_on_rollback_and_removes_old_post_
             pos_x: 50.0,
             pos_y: 50.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     {
@@ -3535,6 +4054,10 @@ fn delete_trip_succeeds_when_asset_dir_is_missing_or_obstructed() {
             title: "Missing Assets".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let missing_dir = service.trip_assets_dir(&trip_missing.id);
@@ -3552,6 +4075,10 @@ fn delete_trip_succeeds_when_asset_dir_is_missing_or_obstructed() {
             title: "Obstructed Assets".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let obstructed_dir = service.trip_assets_dir(&trip_obstructed.id);
@@ -3581,6 +4108,10 @@ fn create_trip_prepares_asset_dir_before_commit_and_cleans_up_on_rollback() {
             title: "Blocked By FS".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect_err("create_trip should fail when asset directory cannot be created");
     assert!(matches!(io_err, VaultError::Io(_)));
@@ -3611,6 +4142,10 @@ fn create_trip_prepares_asset_dir_before_commit_and_cleans_up_on_rollback() {
             title: "Rolled Back Trip".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .expect_err("create_trip should fail when SQLite rolls back");
     assert!(matches!(db_err, VaultError::Db(_)));
@@ -3637,6 +4172,10 @@ fn create_trip_prepares_asset_dir_before_commit_and_cleans_up_on_rollback() {
             title: "Healthy Trip".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     assert!(service.trip_assets_dir(&trip.id).is_dir());
@@ -3658,6 +4197,10 @@ fn data_version_increments_on_external_wal_commits_and_ignores_same_connection_w
             title: "Siquijor".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     desktop_vault
@@ -3669,6 +4212,9 @@ fn data_version_increments_on_external_wal_commits_and_ignores_same_connection_w
             pos_x: 10.0,
             pos_y: 20.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     assert_eq!(
@@ -3695,6 +4241,9 @@ fn data_version_increments_on_external_wal_commits_and_ignores_same_connection_w
             pos_x: 300.0,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -3762,6 +4311,10 @@ fn concurrent_wal_read_then_write_transactions_succeed_with_immediate_behavior()
             title: "Concurrent WAL".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -3811,6 +4364,10 @@ fn resolve_vault_asset_path_rejects_traversal_absolute_outside_assets_and_symlin
             title: "Asset Guard".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let card = service
@@ -3822,6 +4379,9 @@ fn resolve_vault_asset_path_rejects_traversal_absolute_outside_assets_and_symlin
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -3928,6 +4488,10 @@ fn patch_trip_updates_partial_fields_atomically_without_clobbering_omitted_field
             title: "Original".into(),
             start_date: Some("2026-08-10".into()),
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -3939,6 +4503,10 @@ fn patch_trip_updates_partial_fields_atomically_without_clobbering_omitted_field
             start_date: None,
             day_count: None,
             trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     assert_eq!(patched1.title, "Renamed");
@@ -3953,6 +4521,10 @@ fn patch_trip_updates_partial_fields_atomically_without_clobbering_omitted_field
             start_date: Some(None),
             day_count: Some(4),
             trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     assert_eq!(patched2.title, "Renamed");
@@ -4068,6 +4640,10 @@ fn create_trip_seeds_default_categories_and_leaves_canvas_blank() {
             title: "Lisbon".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -4098,6 +4674,10 @@ fn category_crud_validates_names_colors_and_per_trip_uniqueness() {
             title: "Kyoto".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let trip_b = service
@@ -4105,6 +4685,10 @@ fn category_crud_validates_names_colors_and_per_trip_uniqueness() {
             title: "Tokyo".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -4278,6 +4862,10 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             title: "Kyoto".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let trip_b = service
@@ -4285,6 +4873,10 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             title: "Osaka".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -4305,6 +4897,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             category_id: Some(go_cat.id.clone()),
             pos_x: 10.0,
             pos_y: 20.0,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     assert_eq!(card1.category_id.as_deref(), Some(go_cat.id.as_str()));
@@ -4319,6 +4914,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             category_id: Some(other_trip_cat.id.clone()),
             pos_x: 0.0,
             pos_y: 0.0,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         }),
         Err(VaultError::Validation(_))
     ));
@@ -4331,6 +4929,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             category_id: Some("missing-cat".into()),
             pos_x: 0.0,
             pos_y: 0.0,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         }),
         Err(VaultError::NotFound(_))
     ));
@@ -4343,6 +4944,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             notes: Some("Arrive at 7am".into()),
             source_url: None,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     assert_eq!(text_updated.category_id.as_deref(), Some(go_cat.id.as_str()));
@@ -4391,6 +4995,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             source_url: None,
             image_fit: None,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     assert_eq!(fields_kept.category_id.as_deref(), Some(eat_cat.id.as_str()));
@@ -4402,6 +5009,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             source_url: None,
             image_fit: None,
             category_id: Some(Some(stay_cat.id.clone())),
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     assert_eq!(
@@ -4416,6 +5026,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             section_id: days[0].sections[0].id.clone(),
             card_id: card1.id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
     assert_eq!(
@@ -4444,6 +5057,9 @@ fn card_category_assignment_validation_deletion_and_schedule_link_roundtrip() {
             category_id: Some(stay_cat.id.clone()),
             pos_x: 30.0,
             pos_y: 40.0,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let deleted = service.delete_category_with_summary(&stay_cat.id).unwrap();
@@ -4463,6 +5079,10 @@ fn batch_card_and_group_tree_creation_supports_and_prevalidates_category_id() {
             title: "Kyoto".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let trip_b = service
@@ -4470,6 +5090,10 @@ fn batch_card_and_group_tree_creation_supports_and_prevalidates_category_id() {
             title: "Osaka".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -4561,6 +5185,10 @@ fn add_day_appends_new_schedule_day_with_all_day_section_and_updates_day_count()
             title: "Siquijor".into(),
             start_date: Some("2026-06-12".into()),
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -4580,4 +5208,1343 @@ fn add_day_appends_new_schedule_day_with_all_day_section_and_updates_day_count()
         service.add_day("missing-trip"),
         Err(VaultError::NotFound(_))
     ));
+}
+
+#[test]
+fn migration_0006_upgrades_v5_vault_to_cny_and_preserves_existing_data() {
+    let tmp = TempDir::new().unwrap();
+    let vault_root = tmp.path().join("TripVault");
+    fs::create_dir_all(vault_root.join("assets")).unwrap();
+    let db_path = vault_root.join("trip_planner.db");
+
+    // Create a v5 database using the existing v4 fixture + migration 0005.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let v4_sql = include_str!("../../tests/fixtures/existing_vault.sql");
+        let v5_sql = include_str!("../../migrations/0005_categories.sql");
+        conn.execute_batch(v4_sql).unwrap();
+        conn.execute_batch(v5_sql).unwrap();
+        conn.execute(
+            "INSERT INTO _migrations (version, applied_at) VALUES (5, '2026-01-02 00:00:00')",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Opening VaultService runs migration 0006 cleanly.
+    let service = VaultService::open(vault_root).unwrap();
+    let trips = service.list_trips().unwrap();
+    assert_eq!(trips.len(), 1);
+    assert_eq!(trips[0].id, "existing-trip");
+    assert_eq!(trips[0].currency, "CNY");
+    assert_eq!(trips[0].budget_minor, None);
+
+    let snapshot = service.load_full_trip_snapshot("existing-trip").unwrap();
+    assert_eq!(snapshot.cards.len(), 1);
+    assert_eq!(snapshot.cards[0].price_min_minor, None);
+    assert_eq!(snapshot.cards[0].price_max_minor, None);
+    assert_eq!(snapshot.schedule_days[0].sections[0].entries.len(), 1);
+    let entry = &snapshot.schedule_days[0].sections[0].entries[0];
+    assert_eq!(entry.price_min_minor, None);
+    assert_eq!(entry.price_max_minor, None);
+    assert_eq!(entry.category_id, None);
+}
+
+#[test]
+fn trip_currency_and_budget_crud_normalizes_and_validates() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+
+    // Default currency is CNY with no budget
+    let default_trip = service
+        .create_trip(CreateTripInput {
+            title: "Chengdu".into(),
+            start_date: None,
+            day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+    assert_eq!(default_trip.currency, "CNY");
+    assert_eq!(default_trip.budget_minor, None);
+
+    // Custom currency normalizes whitespace and casing; budget persists in minor units
+    let tokyo = service
+        .create_trip(CreateTripInput {
+            title: "Tokyo".into(),
+            start_date: None,
+            day_count: Some(3),
+            currency: Some(" jpy ".into()),
+            budget_minor: Some(250_000_00),
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+    assert_eq!(tokyo.currency, "JPY");
+    assert_eq!(tokyo.budget_minor, Some(250_000_00));
+
+    // Invalid currency codes and invalid budgets are rejected
+    for bad_currency in ["", "US", "USDX", "12A", "¥¥¥"] {
+        assert!(matches!(
+            service.create_trip(CreateTripInput {
+                title: "Bad".into(),
+                start_date: None,
+                day_count: Some(1),
+                currency: Some(bad_currency.into()),
+                budget_minor: None,
+                default_travel_mode: None,
+                distance_unit: None,
+            }),
+            Err(VaultError::Validation(_))
+        ));
+    }
+    assert!(matches!(
+        service.create_trip(CreateTripInput {
+            title: "Neg".into(),
+            start_date: None,
+            day_count: Some(1),
+            currency: None,
+            budget_minor: Some(-1),
+            default_travel_mode: None,
+            distance_unit: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.create_trip(CreateTripInput {
+            title: "Huge".into(),
+            start_date: None,
+            day_count: Some(1),
+            currency: None,
+            budget_minor: Some(MAX_MONETARY_MINOR + 1),
+            default_travel_mode: None,
+            distance_unit: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Omitting currency/budget on update_trip preserves existing values
+    let preserved = service
+        .update_trip(UpdateTripInput {
+            id: tokyo.id.clone(),
+            title: "Tokyo Autumn".into(),
+            start_date: None,
+            day_count: None,
+            trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+    assert_eq!(preserved.currency, "JPY");
+    assert_eq!(preserved.budget_minor, Some(250_000_00));
+
+    // Switching currency relabels without rescaling budget_minor; explicit Some(None) clears budget
+    let relabeled = service
+        .patch_trip(PatchTripInput {
+            id: tokyo.id.clone(),
+            title: None,
+            start_date: None,
+            day_count: None,
+            trim_mode: None,
+            currency: Some("usd".into()),
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+    assert_eq!(relabeled.currency, "USD");
+    assert_eq!(relabeled.budget_minor, Some(250_000_00));
+
+    let cleared = service
+        .update_trip(UpdateTripInput {
+            id: tokyo.id.clone(),
+            title: "Tokyo Autumn".into(),
+            start_date: None,
+            day_count: None,
+            trim_mode: None,
+            currency: None,
+            budget_minor: Some(None),
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+    assert_eq!(cleared.budget_minor, None);
+}
+
+#[test]
+fn card_price_crud_quick_update_batch_and_validation() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Kyoto".into(),
+            start_date: None,
+            day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+
+    let card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Ryokan".into()),
+            notes: None,
+            source_url: None,
+            category_id: None,
+            price_min_minor: Some(48_000),
+            price_max_minor: Some(65_000),
+            pos_x: 10.0,
+            pos_y: 20.0,
+            location: None,
+        })
+        .unwrap();
+    assert_eq!(card.price_min_minor, Some(48_000));
+    assert_eq!(card.price_max_minor, Some(65_000));
+
+    // update_card with omitted price preserves existing price
+    let kept = service
+        .update_card(UpdateCardInput {
+            id: card.id.clone(),
+            title: Some("Ryokan Deluxe".into()),
+            notes: None,
+            source_url: None,
+            category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
+        })
+        .unwrap();
+    assert_eq!(kept.price_min_minor, Some(48_000));
+    assert_eq!(kept.price_max_minor, Some(65_000));
+
+    // update_card_price sets Free (0..=0) and clears back to None
+    let free_card = service
+        .update_card_price(UpdateCardPriceInput {
+            card_id: card.id.clone(),
+            price_min_minor: Some(0),
+            price_max_minor: Some(0),
+        })
+        .unwrap();
+    assert_eq!(free_card.price_min_minor, Some(0));
+    assert_eq!(free_card.price_max_minor, Some(0));
+
+    let cleared = service
+        .update_card_price(UpdateCardPriceInput {
+            card_id: card.id.clone(),
+            price_min_minor: None,
+            price_max_minor: None,
+        })
+        .unwrap();
+    assert_eq!(cleared.price_min_minor, None);
+    assert_eq!(cleared.price_max_minor, None);
+
+    // Validation rejects negative, min > max, half-populated, and overflow
+    for (min, max) in [
+        (Some(-1), Some(100)),
+        (Some(500), Some(100)),
+        (Some(100), None),
+        (None, Some(100)),
+        (Some(0), Some(MAX_MONETARY_MINOR + 1)),
+    ] {
+        assert!(matches!(
+            service.update_card_price(UpdateCardPriceInput {
+                card_id: card.id.clone(),
+                price_min_minor: min,
+                price_max_minor: max,
+            }),
+            Err(VaultError::Validation(_))
+        ));
+    }
+
+    // Batch creation persists prices and validates up front
+    let batch = service
+        .create_cards_auto_placed(CreateCardsBatchInput {
+            trip_id: trip.id.clone(),
+            group_id: None,
+            cards: vec![BatchCardInput {
+                title: Some("Ramen".into()),
+                price_min_minor: Some(8_500),
+                price_max_minor: Some(12_000),
+                ..Default::default()
+            }],
+        })
+        .unwrap();
+    assert_eq!(batch[0].price_min_minor, Some(8_500));
+    assert_eq!(batch[0].price_max_minor, Some(12_000));
+}
+
+#[test]
+fn schedule_entry_pricing_standalone_categories_and_delete_category() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip_a = service
+        .create_trip(CreateTripInput {
+            title: "Kyoto".into(),
+            start_date: None,
+            day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+    let trip_b = service
+        .create_trip(CreateTripInput {
+            title: "Osaka".into(),
+            start_date: None,
+            day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+
+    let cats_a = service.list_categories(&trip_a.id).unwrap();
+    let cats_b = service.list_categories(&trip_b.id).unwrap();
+    let eat_cat = &cats_a[1];
+    let days = service.get_trip_schedule_days(&trip_a.id).unwrap();
+    let sec_id = &days[0].sections[0].id;
+
+    // Standalone entry supports price + same-trip category
+    let standalone = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: sec_id.clone(),
+            title: "Airport Express".into(),
+            notes: None,
+            price_min_minor: Some(12_000),
+            price_max_minor: Some(15_000),
+            category_id: Some(eat_cat.id.clone()),
+            location: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+    assert_eq!(standalone.price_min_minor, Some(12_000));
+    assert_eq!(standalone.price_max_minor, Some(15_000));
+    assert_eq!(standalone.category_id.as_deref(), Some(eat_cat.id.as_str()));
+
+    // Cross-trip category rejected on standalone entry
+    assert!(matches!(
+        service.create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: sec_id.clone(),
+            title: "Bad Cat".into(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: Some(cats_b[0].id.clone()),
+            location: None,
+            travel_mode_override: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Linked entry inherits card price & rejects category_id on update/patch/batch
+    let card = service
+        .create_card(CreateCardInput {
+            trip_id: trip_a.id.clone(),
+            title: Some("Kiyomizu".into()),
+            notes: None,
+            source_url: None,
+            category_id: Some(eat_cat.id.clone()),
+            price_min_minor: Some(5_000),
+            price_max_minor: Some(5_000),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            location: None,
+        })
+        .unwrap();
+    let linked = service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: sec_id.clone(),
+            card_id: card.id.clone(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+    assert_eq!(
+        resolve_effective_entry_price(&linked),
+        EffectiveEntryPrice {
+            range: Some(PriceRange {
+                min_minor: 5_000,
+                max_minor: 5_000,
+            }),
+            is_override: false,
+        }
+    );
+
+    // Reject setting category_id on linked entry
+    assert!(matches!(
+        service.update_schedule_entry(UpdateScheduleEntryInput {
+            id: linked.id.clone(),
+            title: None,
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: Some(Some(eat_cat.id.clone())),
+            location: None,
+            travel_mode_override: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.patch_schedule_entry(PatchScheduleEntryInput {
+            id: linked.id.clone(),
+            title: None,
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: Some(None),
+            location: None,
+            travel_mode_override: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.add_schedule_entries_batch(vec![BatchScheduleEntryInput {
+            target: ScheduleSectionTarget::SectionId {
+                section_id: sec_id.clone(),
+                expected_trip_id: Some(trip_a.id.clone()),
+            },
+            kind: BatchScheduleEntryKind::Linked {
+                card_id: card.id.clone(),
+            },
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: Some(eat_cat.id.clone()),
+            location: None,
+            travel_mode_override: None,
+        }]),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Override linked entry price to Free (0..=0), then clear override back to inherit
+    let overridden = service
+        .update_schedule_entry(UpdateScheduleEntryInput {
+            id: linked.id.clone(),
+            title: None,
+            notes: Some("Multi-day pass".into()),
+            price_min_minor: Some(Some(0)),
+            price_max_minor: Some(Some(0)),
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+    assert_eq!(
+        resolve_effective_entry_price(&overridden),
+        EffectiveEntryPrice {
+            range: Some(PriceRange {
+                min_minor: 0,
+                max_minor: 0,
+            }),
+            is_override: true,
+        }
+    );
+
+    let reset = service
+        .update_schedule_entry(UpdateScheduleEntryInput {
+            id: linked.id.clone(),
+            title: None,
+            notes: None,
+            price_min_minor: Some(None),
+            price_max_minor: Some(None),
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+    assert_eq!(
+        resolve_effective_entry_price(&reset),
+        EffectiveEntryPrice {
+            range: Some(PriceRange {
+                min_minor: 5_000,
+                max_minor: 5_000,
+            }),
+            is_override: false,
+        }
+    );
+
+    // Deleting category clears category_id on both cards and standalone entries
+    let summary = service.delete_category_with_summary(&eat_cat.id).unwrap();
+    assert_eq!(summary.cleared_card_count, 1);
+    assert_eq!(summary.cleared_entry_count, 1);
+
+    let updated_card = service.get_card(&card.id).unwrap();
+    assert_eq!(updated_card.category_id, None);
+    let refreshed_days = service.get_trip_schedule_days(&trip_a.id).unwrap();
+    let refreshed_standalone = refreshed_days[0].sections[0]
+        .entries
+        .iter()
+        .find(|e| e.id == standalone.id)
+        .unwrap();
+    assert_eq!(refreshed_standalone.category_id, None);
+}
+
+#[test]
+fn delete_card_detach_entries_preserves_category_and_effective_price() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Siquijor".into(),
+            start_date: None,
+            day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+    let stay_cat = &service.list_categories(&trip.id).unwrap()[2];
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_sec = &days[0].sections[0].id;
+    let day2_sec = &days[1].sections[0].id;
+
+    let hotel = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Coco Grove".into()),
+            notes: Some("Beachfront".into()),
+            source_url: None,
+            category_id: Some(stay_cat.id.clone()),
+            price_min_minor: Some(48_000),
+            price_max_minor: Some(65_000),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            location: None,
+        })
+        .unwrap();
+
+    // Entry 1 inherits card price; Entry 2 overrides with Free (0..=0)
+    let entry_inherit = service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day1_sec.clone(),
+            card_id: hotel.id.clone(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+    let entry_override = service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day2_sec.clone(),
+            card_id: hotel.id.clone(),
+            notes: Some("Comp night".into()),
+            price_min_minor: Some(0),
+            price_max_minor: Some(0),
+            travel_mode_override: None,
+        })
+        .unwrap();
+
+    service
+        .delete_card(&hotel.id, Some(DeleteCardMode::DetachEntries))
+        .unwrap();
+
+    let updated_days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let detached1 = &updated_days[0].sections[0].entries[0];
+    let detached2 = &updated_days[1].sections[0].entries[0];
+
+    assert_eq!(detached1.id, entry_inherit.id);
+    assert_eq!(detached1.card_id, None);
+    assert_eq!(detached1.category_id.as_deref(), Some(stay_cat.id.as_str()));
+    assert_eq!(detached1.price_min_minor, Some(48_000));
+    assert_eq!(detached1.price_max_minor, Some(65_000));
+
+    assert_eq!(detached2.id, entry_override.id);
+    assert_eq!(detached2.card_id, None);
+    assert_eq!(detached2.category_id.as_deref(), Some(stay_cat.id.as_str()));
+    assert_eq!(detached2.price_min_minor, Some(0));
+    assert_eq!(detached2.price_max_minor, Some(0));
+}
+
+#[test]
+fn compute_trip_budget_summary_rollups_categories_free_vs_unpriced_and_budget_status() {
+    let tmp = TempDir::new().unwrap();
+    let service = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Kyoto Budget".into(),
+            start_date: None,
+            day_count: Some(2),
+            currency: Some("CNY".into()),
+            budget_minor: Some(100_000), // ¥1,000,
+            default_travel_mode: None,
+            distance_unit: None,
+        })
+        .unwrap();
+
+    let cats = service.list_categories(&trip.id).unwrap();
+    let go_cat = &cats[0];
+    let eat_cat = &cats[1];
+    let stay_cat = &cats[2];
+
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_all_day = &days[0].sections[0].id;
+    let day1_evening = service.create_section(&days[0].id, "Evening").unwrap();
+    let day2_all_day = &days[1].sections[0].id;
+
+    // Hotel card: ¥400–¥500 (Stay), scheduled on both Day 1 and Day 2 (counts once per placement)
+    let hotel = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Hotel".into()),
+            notes: None,
+            source_url: None,
+            category_id: Some(stay_cat.id.clone()),
+            price_min_minor: Some(40_000),
+            price_max_minor: Some(50_000),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            location: None,
+        })
+        .unwrap();
+
+    // Day 1 All-Day: hotel (¥400-¥500) + free park (¥0) + unpriced standalone (Uncategorized)
+    service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day1_all_day.clone(),
+            card_id: hotel.id.clone(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_all_day.clone(),
+            title: "Free Park".into(),
+            notes: None,
+            price_min_minor: Some(0),
+            price_max_minor: Some(0),
+            category_id: Some(go_cat.id.clone()),
+            location: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_all_day.clone(),
+            title: "Mystery Souvenir".into(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+
+    // Day 1 Evening: standalone dinner (Eat) ¥100–¥150
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_evening.id.clone(),
+            title: "Izakaya".into(),
+            notes: None,
+            price_min_minor: Some(10_000),
+            price_max_minor: Some(15_000),
+            category_id: Some(eat_cat.id.clone()),
+            location: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+
+    // Day 2 All-Day: hotel overridden to ¥450–¥600
+    service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day2_all_day.clone(),
+            card_id: hotel.id.clone(),
+            notes: Some("Weekend rate".into()),
+            price_min_minor: Some(45_000),
+            price_max_minor: Some(60_000),
+            travel_mode_override: None,
+        })
+        .unwrap();
+
+    // Total = (400..500) + (0..0) + unpriced + (100..150) + (450..600) = 950..1250 (4 priced, 1 unpriced)
+    // Budget = 1000 => Straddling (remainingMax = 50, overageMax = 250)
+    let snapshot = service.load_full_trip_snapshot(&trip.id).unwrap();
+    let summary = compute_trip_budget_summary(&snapshot);
+    assert_eq!(summary.currency, "CNY");
+    assert_eq!(summary.budget_minor, Some(100_000));
+    assert_eq!(
+        summary.total,
+        BudgetRollup {
+            min_minor: 95_000,
+            max_minor: 125_000,
+            priced_count: 4,
+            unpriced_count: 1,
+        }
+    );
+    assert_eq!(
+        summary.status,
+        Some(BudgetStatus::Straddling {
+            remaining_max_minor: 5_000,
+            overage_max_minor: 25_000,
+        })
+    );
+
+    // Day 1: 500..650 (3 priced, 1 unpriced); Day 2: 450..600 (1 priced, 0 unpriced)
+    assert_eq!(summary.days.len(), 2);
+    assert_eq!(
+        summary.days[0].rollup,
+        BudgetRollup {
+            min_minor: 50_000,
+            max_minor: 65_000,
+            priced_count: 3,
+            unpriced_count: 1,
+        }
+    );
+    assert_eq!(
+        summary.days[0].sections[0].rollup,
+        BudgetRollup {
+            min_minor: 40_000,
+            max_minor: 50_000,
+            priced_count: 2,
+            unpriced_count: 1,
+        }
+    );
+    assert_eq!(
+        summary.days[0].sections[1].rollup,
+        BudgetRollup {
+            min_minor: 10_000,
+            max_minor: 15_000,
+            priced_count: 1,
+            unpriced_count: 0,
+        }
+    );
+    assert_eq!(
+        summary.days[1].rollup,
+        BudgetRollup {
+            min_minor: 45_000,
+            max_minor: 60_000,
+            priced_count: 1,
+            unpriced_count: 0,
+        }
+    );
+
+    // Category breakdown in Trip category sort order + Uncategorized at end
+    assert_eq!(summary.categories.len(), 4);
+    assert_eq!(summary.categories[0].category_name, "Places to Go");
+    assert_eq!(
+        summary.categories[0].rollup,
+        BudgetRollup {
+            min_minor: 0,
+            max_minor: 0,
+            priced_count: 1,
+            unpriced_count: 0,
+        }
+    );
+    assert_eq!(summary.categories[1].category_name, "Places to Eat");
+    assert_eq!(summary.categories[1].rollup.min_minor, 10_000);
+    assert_eq!(summary.categories[2].category_name, "Places to Stay");
+    assert_eq!(summary.categories[2].rollup.min_minor, 85_000);
+    assert_eq!(summary.categories[2].rollup.max_minor, 110_000);
+    assert_eq!(summary.categories[3].category_name, "Uncategorized");
+    assert_eq!(summary.categories[3].category_id, None);
+    assert_eq!(summary.categories[3].rollup.priced_count, 0);
+    assert_eq!(summary.categories[3].rollup.unpriced_count, 1);
+
+    // Budget status transitions: Within and Over
+    assert_eq!(
+        evaluate_budget_status(&summary.total, Some(150_000)),
+        Some(BudgetStatus::Within {
+            remaining_min_minor: 25_000,
+            remaining_max_minor: 55_000,
+        })
+    );
+    assert_eq!(
+        evaluate_budget_status(&summary.total, Some(80_000)),
+        Some(BudgetStatus::Over {
+            overage_min_minor: 15_000,
+            overage_max_minor: 45_000,
+        })
+    );
+    assert_eq!(evaluate_budget_status(&summary.total, None), None);
+}
+
+
+#[test]
+fn migration_0007_upgrades_v6_trips_without_data_loss() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("trip_planner.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE _migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        let v1_to_v6: &[(i64, &str)] = &[
+            (1, include_str!("../../migrations/0001_initial.sql")),
+            (2, include_str!("../../migrations/0002_schedule_entries.sql")),
+            (3, include_str!("../../migrations/0002_cards_and_camera.sql")),
+            (4, include_str!("../../migrations/0004_groups.sql")),
+            (5, include_str!("../../migrations/0005_categories.sql")),
+            (6, include_str!("../../migrations/0006_budgeting.sql")),
+        ];
+        for (version, sql) in v1_to_v6 {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO _migrations (version, applied_at) VALUES (?1, datetime('now'))",
+                params![version],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO trips (id, title, start_date, currency, budget_minor, camera_x, camera_y, camera_zoom, created_at, updated_at)
+             VALUES ('trip-v6', 'Kyoto v6', '2026-04-01', 'JPY', 500000, 0.0, 0.0, 1.0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO schedule_days (id, trip_id, sort_order) VALUES ('day-v6', 'trip-v6', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sections (id, day_id, name, is_default_all_day, sort_order)
+             VALUES ('sec-v6', 'day-v6', 'All-Day', 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cards (id, trip_id, group_id, category_id, sort_order, title, notes, source_url, image_path, image_fit, pos_x, pos_y, width, image_height, created_at, updated_at)
+             VALUES ('card-v6', 'trip-v6', NULL, NULL, 0, 'Fushimi Inari', NULL, NULL, NULL, 'fill', 10.0, 20.0, 240.0, 160.0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO schedule_entries (id, section_id, card_id, title, notes, sort_order)
+             VALUES ('entry-v6', 'sec-v6', NULL, 'Arrival', NULL, 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+    let trips = service.list_trips().unwrap();
+    assert_eq!(trips.len(), 1);
+    assert_eq!(trips[0].title, "Kyoto v6");
+    assert_eq!(trips[0].default_travel_mode, TravelMode::Driving);
+    assert_eq!(trips[0].distance_unit, DistanceUnit::Km);
+
+    let snapshot = service.load_full_trip_snapshot("trip-v6").unwrap();
+    assert_eq!(snapshot.cards.len(), 1);
+    assert_eq!(snapshot.cards[0].location, None);
+    assert_eq!(snapshot.schedule_days[0].sections[0].entries.len(), 1);
+    assert_eq!(snapshot.schedule_days[0].sections[0].entries[0].location, None);
+    assert_eq!(
+        snapshot.schedule_days[0].sections[0].entries[0].travel_mode_override,
+        None
+    );
+}
+
+#[test]
+fn location_validation_persistence_and_detach_preservation() {
+    let _dir = TempDir::new().unwrap();
+    let service = VaultService::open(_dir.path().to_path_buf()).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Tokyo".into(),
+            start_date: None,
+            day_count: Some(2),
+            currency: Some("JPY".into()),
+            budget_minor: None,
+            default_travel_mode: Some(TravelMode::Transit),
+            distance_unit: Some(DistanceUnit::Mi),
+        })
+        .unwrap();
+    assert_eq!(trip.default_travel_mode, TravelMode::Transit);
+    assert_eq!(trip.distance_unit, DistanceUnit::Mi);
+
+    // Update trip travel defaults
+    let updated_trip = service
+        .update_trip(UpdateTripInput {
+            id: trip.id.clone(),
+            title: trip.title.clone(),
+            start_date: None,
+            day_count: Some(2),
+            trim_mode: None,
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: Some(TravelMode::Walking),
+            distance_unit: Some(DistanceUnit::Km),
+        })
+        .unwrap();
+    assert_eq!(updated_trip.default_travel_mode, TravelMode::Walking);
+    assert_eq!(updated_trip.distance_unit, DistanceUnit::Km);
+
+    // Reject invalid locations
+    assert!(matches!(
+        service.create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Bad".into()),
+            notes: None,
+            source_url: None,
+            category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: Some(Location {
+                name: "   ".into(),
+                address: None,
+                latitude: 35.7,
+                longitude: 139.7,
+            }),
+            pos_x: 0.0,
+            pos_y: 0.0,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        service.create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Bad Lat".into()),
+            notes: None,
+            source_url: None,
+            category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: Some(Location {
+                name: "North Pole+".into(),
+                address: None,
+                latitude: 95.0,
+                longitude: 139.7,
+            }),
+            pos_x: 0.0,
+            pos_y: 0.0,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_location(Location {
+            name: "Bad Lng".into(),
+            address: None,
+            latitude: 35.7,
+            longitude: f64::NAN,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    let sensoji = Location {
+        name: "Senso-ji".into(),
+        address: Some("2-3-1 Asakusa, Taito, Tokyo".into()),
+        latitude: 35.714765,
+        longitude: 139.796655,
+    };
+    let card = service
+        .create_card(CreateCardInput {
+            trip_id: trip.id.clone(),
+            title: Some("Senso-ji Temple".into()),
+            notes: None,
+            source_url: None,
+            category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: Some(sensoji.clone()),
+            pos_x: 10.0,
+            pos_y: 20.0,
+        })
+        .unwrap();
+    assert_eq!(card.location, Some(sensoji.clone()));
+
+    // Quick location update & clear
+    let shibuya = Location {
+        name: "Shibuya Crossing".into(),
+        address: Some("Shibuya, Tokyo".into()),
+        latitude: 35.659482,
+        longitude: 139.700559,
+    };
+    let moved = service
+        .update_card_location(UpdateCardLocationInput {
+            card_id: card.id.clone(),
+            location: Some(shibuya.clone()),
+        })
+        .unwrap();
+    assert_eq!(moved.location, Some(shibuya.clone()));
+
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_sec = days[0].sections[0].id.clone();
+
+    // Linked entry inherits Card's Location and rejects explicit location writes
+    let linked = service
+        .create_linked_entry(CreateLinkedEntryInput {
+            section_id: day1_sec.clone(),
+            card_id: card.id.clone(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: Some(TravelMode::Transit),
+        })
+        .unwrap();
+    assert_eq!(resolve_effective_entry_location(&linked), Some(&shibuya));
+    assert_eq!(linked.travel_mode_override, Some(TravelMode::Transit));
+
+    assert!(matches!(
+        service.update_schedule_entry(UpdateScheduleEntryInput {
+            id: linked.id.clone(),
+            title: None,
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: Some(Some(sensoji.clone())),
+            travel_mode_override: None,
+        }),
+        Err(VaultError::Validation(_))
+    ));
+
+    // Dedicated travel_mode_override update works on linked entries
+    let linked_walking = service
+        .update_schedule_entry_travel_mode(UpdateScheduleEntryTravelModeInput {
+            entry_id: linked.id.clone(),
+            travel_mode_override: Some(TravelMode::Walking),
+        })
+        .unwrap();
+    assert_eq!(linked_walking.travel_mode_override, Some(TravelMode::Walking));
+
+    // Detaching the Card preserves its Location onto the resulting standalone Schedule Entry
+    service
+        .delete_card(&card.id, Some(DeleteCardMode::DetachEntries))
+        .unwrap();
+    let days_after = service.get_trip_schedule_days(&trip.id).unwrap();
+    let detached = &days_after[0].sections[0].entries[0];
+    assert_eq!(detached.card_id, None);
+    assert_eq!(detached.location, Some(shibuya));
+    assert_eq!(detached.travel_mode_override, Some(TravelMode::Walking));
+}
+
+#[test]
+fn route_cache_same_spot_hit_miss_and_no_error_caching() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct FakeMapProvider {
+        calls: AtomicUsize,
+        should_fail: AtomicBool,
+    }
+
+    impl MapProvider for FakeMapProvider {
+        fn search_locations(
+            &self,
+            _query: &str,
+            _region: Option<&LocationSearchRegion>,
+        ) -> Result<Vec<LocationSearchResult>, MapError> {
+            Ok(vec![])
+        }
+
+        fn calculate_route(
+            &self,
+            _origin_lat: f64,
+            _origin_lng: f64,
+            _dest_lat: f64,
+            _dest_lng: f64,
+            _travel_mode: TravelMode,
+        ) -> Result<MapRouteResult, MapError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.should_fail.load(Ordering::SeqCst) {
+                return Err(MapError::Unavailable("offline".into()));
+            }
+            Ok(MapRouteResult {
+                distance_meters: 6_250,
+                duration_seconds: 840,
+            })
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let provider = Arc::new(FakeMapProvider {
+        calls: AtomicUsize::new(0),
+        should_fail: AtomicBool::new(false),
+    });
+    let service = VaultService::open_with_map_provider(dir.path().to_path_buf(), provider.clone())
+        .unwrap();
+
+    // 1. Same spot (< 50m) short-circuits without calling MapProvider
+    let same_spot_query = RoutePairQuery {
+        origin_lat: 35.71476,
+        origin_lng: 139.79665,
+        dest_lat: 35.71480,
+        dest_lng: 139.79668,
+        travel_mode: TravelMode::Walking,
+    };
+    let same = service.resolve_route(&same_spot_query).unwrap();
+    assert_eq!(same.source, RouteSource::SameSpot);
+    assert_eq!(same.distance_meters, 0);
+    assert_eq!(same.duration_seconds, Some(0));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+
+    // 2. Transient error returns StraightLineFallback and does NOT cache in SQLite
+    let pair = RoutePairQuery {
+        origin_lat: 35.71476,
+        origin_lng: 139.79665,
+        dest_lat: 35.65948,
+        dest_lng: 139.70056,
+        travel_mode: TravelMode::Transit,
+    };
+    provider.should_fail.store(true, Ordering::SeqCst);
+    let fallback = service.resolve_route(&pair).unwrap();
+    assert_eq!(fallback.source, RouteSource::StraightLineFallback);
+    assert_eq!(fallback.duration_seconds, None);
+    assert!(fallback.distance_meters > 9_000);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(service.get_cached_routes(&[pair.clone()]).unwrap().is_empty());
+
+    // 3. Recovery calls MapProvider, persists to SQLite, and subsequent call hits cache
+    provider.should_fail.store(false, Ordering::SeqCst);
+    let fresh = service.resolve_route(&pair).unwrap();
+    assert_eq!(fresh.source, RouteSource::Mapkit);
+    assert_eq!(fresh.distance_meters, 6_250);
+    assert_eq!(fresh.duration_seconds, Some(840));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    let cached = service.resolve_route(&pair).unwrap();
+    assert_eq!(cached.source, RouteSource::Cache);
+    assert_eq!(cached.distance_meters, 6_250);
+    assert_eq!(cached.duration_seconds, Some(840));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    let batch = service
+        .get_cached_routes(&[pair.clone(), same_spot_query])
+        .unwrap();
+    assert_eq!(batch.len(), 2);
+}
+
+#[test]
+fn travel_leg_chaining_and_daily_summaries() {
+    let _dir = TempDir::new().unwrap();
+    let service = VaultService::open(_dir.path().to_path_buf()).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Kyoto".into(),
+            start_date: None,
+            day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: Some(TravelMode::Driving),
+            distance_unit: Some(DistanceUnit::Km),
+        })
+        .unwrap();
+
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let day1_all_day = days[0].sections[0].id.clone();
+    let day1_morning = service.create_section(&days[0].id, "Morning").unwrap().id;
+    let day2_all_day = days[1].sections[0].id.clone();
+
+    let loc_a = Location {
+        name: "Kyoto Station".into(),
+        address: None,
+        latitude: 34.985849,
+        longitude: 135.758767,
+    };
+    let loc_b = Location {
+        name: "Fushimi Inari".into(),
+        address: None,
+        latitude: 34.967140,
+        longitude: 135.772672,
+    };
+    let loc_c = Location {
+        name: "Kiyomizu-dera".into(),
+        address: None,
+        latitude: 34.994856,
+        longitude: 135.785046,
+    };
+
+    // Day 1 All-Day: A (located), Note (unlocated)
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_all_day.clone(),
+            title: "Arrive Kyoto Station".into(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: Some(loc_a.clone()),
+            travel_mode_override: None,
+        })
+        .unwrap();
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_all_day.clone(),
+            title: "Buy ICOCA card".into(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: None,
+            travel_mode_override: None,
+        })
+        .unwrap();
+
+    // Day 1 Morning: B (located, transit override), C (located, default driving)
+    let entry_b = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_morning.clone(),
+            title: "Fushimi Inari".into(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: Some(loc_b.clone()),
+            travel_mode_override: Some(TravelMode::Transit),
+        })
+        .unwrap();
+    let entry_c = service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day1_morning.clone(),
+            title: "Kiyomizu-dera".into(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: Some(loc_c.clone()),
+            travel_mode_override: None,
+        })
+        .unwrap();
+
+    // Day 2 All-Day: single located entry -> 0 legs (resets per day!)
+    service
+        .create_standalone_entry(CreateStandaloneEntryInput {
+            section_id: day2_all_day,
+            title: "Arashiyama".into(),
+            notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            category_id: None,
+            location: Some(loc_a.clone()),
+            travel_mode_override: None,
+        })
+        .unwrap();
+
+    let key_ab = RouteCacheKey::from_coords(
+        loc_a.latitude,
+        loc_a.longitude,
+        loc_b.latitude,
+        loc_b.longitude,
+        TravelMode::Transit,
+    );
+    service.store_cached_route(key_ab, 3_100, 600).unwrap();
+
+    let reloaded_days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let cached_map = service
+        .load_schedule_cached_routes_map(&reloaded_days, TravelMode::Driving)
+        .unwrap();
+    let summaries = compute_trip_travel_summaries(&reloaded_days, TravelMode::Driving, &cached_map);
+
+    assert_eq!(summaries.len(), 2);
+    // Day 1: 2 legs (A->B crosses section, skips unlocated note, uses Transit cache; B->C uses Driving Haversine fallback)
+    assert_eq!(summaries[0].leg_count, 2);
+    assert_eq!(summaries[0].routed_leg_count, 1);
+    assert_eq!(summaries[0].estimated_leg_count, 1);
+    assert!(summaries[0].has_estimates);
+
+    let leg_ab = &summaries[0].legs[0];
+    assert_eq!(leg_ab.to_entry_id, entry_b.id);
+    assert!(leg_ab.crosses_section);
+    assert_eq!(leg_ab.travel_mode, TravelMode::Transit);
+    assert!(leg_ab.is_mode_override);
+    assert_eq!(leg_ab.distance_meters, 3_100);
+    assert_eq!(leg_ab.duration_seconds, Some(600));
+    assert!(!leg_ab.is_estimate);
+
+    let leg_bc = &summaries[0].legs[1];
+    assert_eq!(leg_bc.to_entry_id, entry_c.id);
+    assert!(!leg_bc.crosses_section);
+    assert_eq!(leg_bc.travel_mode, TravelMode::Driving);
+    assert!(!leg_bc.is_mode_override);
+    assert!(leg_bc.is_estimate);
+    assert_eq!(leg_bc.duration_seconds, None);
+
+    // Day 2: 0 legs
+    assert_eq!(summaries[1].leg_count, 0);
+
+    // Formatting & Apple Maps URL helpers
+    assert_eq!(format_distance(20.0, DistanceUnit::Km), "Same spot");
+    assert_eq!(format_distance(354.0, DistanceUnit::Km), "350 m");
+    assert_eq!(format_distance(1_420.0, DistanceUnit::Km), "1.4 km");
+    assert_eq!(format_distance(14_200.0, DistanceUnit::Km), "14 km");
+    assert_eq!(format_distance(100.0, DistanceUnit::Mi), "350 ft");
+    assert_eq!(format_distance(3_700.0, DistanceUnit::Mi), "2.3 mi");
+    assert_eq!(format_distance(29_000.0, DistanceUnit::Mi), "18 mi");
+    assert_eq!(format_duration(45), "< 1 min");
+    assert_eq!(format_duration(840), "14 min");
+    assert_eq!(format_duration(4_800), "1h 20m");
+    assert_eq!(format_duration(7_200), "2h");
+    assert_eq!(
+        build_apple_maps_url(&loc_a),
+        "https://maps.apple.com/?ll=34.985849,135.758767&q=Kyoto%20Station"
+    );
+}
+
+
+#[test]
+fn day_travel_summary_does_not_count_same_spot_as_routed() {
+    let _dir = TempDir::new().unwrap();
+    let service = VaultService::open(_dir.path().to_path_buf()).unwrap();
+    let trip = service
+        .create_trip(CreateTripInput {
+            title: "Same Spot Mix".into(),
+            start_date: None,
+            day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: Some(TravelMode::Walking),
+            distance_unit: Some(DistanceUnit::Km),
+        })
+        .unwrap();
+    let days = service.get_trip_schedule_days(&trip.id).unwrap();
+    let sec_id = days[0].sections[0].id.clone();
+
+    let spot_a1 = Location {
+        name: "Lobby".into(),
+        address: None,
+        latitude: 35.71476,
+        longitude: 139.79665,
+    };
+    let spot_a2 = Location {
+        name: "Cafe Next Door".into(),
+        address: None,
+        latitude: 35.71480,
+        longitude: 139.79668,
+    };
+    let spot_far = Location {
+        name: "Shibuya".into(),
+        address: None,
+        latitude: 35.65948,
+        longitude: 139.70056,
+    };
+
+    for (title, loc) in [("Lobby", spot_a1), ("Cafe", spot_a2), ("Shibuya", spot_far)] {
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id: sec_id.clone(),
+                title: title.into(),
+                notes: None,
+                price_min_minor: None,
+                price_max_minor: None,
+                category_id: None,
+                location: Some(loc),
+                travel_mode_override: None,
+            })
+            .unwrap();
+    }
+
+    let reloaded = service.get_trip_schedule_days(&trip.id).unwrap();
+    let summary = compute_day_travel_summary(&reloaded[0], TravelMode::Walking, &std::collections::HashMap::new());
+    assert_eq!(summary.leg_count, 2);
+    assert!(summary.legs[0].is_same_spot);
+    assert!(summary.legs[1].is_estimate);
+    assert_eq!(summary.routed_leg_count, 0);
+    assert_eq!(summary.estimated_leg_count, 1);
+    assert!(summary.has_estimates);
 }

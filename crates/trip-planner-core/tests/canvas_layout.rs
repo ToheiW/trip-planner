@@ -25,6 +25,9 @@ fn make_card(
         title: Some(format!("Card {id}")),
         notes: None,
         source_url: None,
+        price_min_minor: None,
+        price_max_minor: None,
+        location: None,
         image_path: None,
         image_fit: "fill".to_string(),
         pos_x,
@@ -258,6 +261,10 @@ fn vault_atomic_group_tree_and_card_batches_rollback_on_validation_error_and_nev
             title: "Kyoto".into(),
             start_date: None,
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -282,6 +289,9 @@ fn vault_atomic_group_tree_and_card_batches_rollback_on_validation_error_and_nev
             pos_x: 610.0,
             pos_y: 120.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -343,6 +353,9 @@ fn vault_atomic_group_tree_and_card_batches_rollback_on_validation_error_and_nev
                         category_id: None,
                         image_fit: Some("fit".into()),
                         image: None,
+                        price_min_minor: None,
+                        price_max_minor: None,
+                        location: None,
                     },
                     BatchCardInput {
                         title: Some("Hotel B".into()),
@@ -482,6 +495,10 @@ fn card_footprint_and_batch_auto_placement_account_for_category_pill_height() {
             title: "Category Layout".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let cats = vault.list_categories(&trip.id).unwrap();

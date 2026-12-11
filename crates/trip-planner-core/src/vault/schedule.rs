@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
+use super::budget::validate_price_bounds;
 use super::canvas::{card_display_title, fetch_card_row, normalize_optional_text};
+use super::categories::ensure_category_in_trip;
+use super::location::{location_from_columns, validate_optional_location, TravelMode};
 use super::trips::ensure_trip_exists;
 use super::types::{
     BatchAddScheduleEntriesResult, BatchScheduleEntryInput, BatchScheduleEntryKind, Card,
@@ -11,13 +14,19 @@ use super::types::{
     DeleteSectionSummary, MoveScheduleEntryInput, MoveScheduleEntrySemanticInput,
     MoveScheduleEntrySemanticResult, PatchScheduleEntryInput, ResolvedScheduleEntry,
     ResolvedSectionResult, ScheduleDay, ScheduleDayTarget, ScheduleEntry, ScheduleSectionTarget,
-    Section, SemanticMoveScheduleEntryTarget, UpdateScheduleEntryInput, VaultError,
+    Section, SemanticMoveScheduleEntryTarget, UpdateScheduleEntryInput,
+    UpdateScheduleEntryTravelModeInput, VaultError,
 };
 use super::VaultService;
 
 const SCHEDULE_ENTRY_SELECT: &str = "
-    SELECT e.id, e.section_id, e.card_id, e.title, e.notes, e.sort_order,
+    SELECT e.id, e.section_id, e.card_id, e.title, e.notes,
+           e.price_min_minor, e.price_max_minor, e.category_id,
+           e.location_name, e.location_address, e.location_lat, e.location_lng,
+           e.travel_mode_override, e.sort_order,
            c.id, c.trip_id, c.group_id, c.category_id, c.sort_order, c.title, c.notes, c.source_url,
+           c.price_min_minor, c.price_max_minor,
+           c.location_name, c.location_address, c.location_lat, c.location_lng,
            c.image_path, c.image_fit, c.pos_x, c.pos_y, c.width, c.image_height,
            c.created_at, c.updated_at
     FROM schedule_entries e
@@ -251,18 +260,40 @@ impl VaultService {
             ));
         }
         let notes = normalize_optional_text(input.notes);
+        let price = validate_price_bounds(input.price_min_minor, input.price_max_minor)?;
+        let (price_min_minor, price_max_minor) = price
+            .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+            .unwrap_or((None, None));
+        let category_id = normalize_optional_text(input.category_id);
+        let location = validate_optional_location(input.location)?;
+        let travel_mode_override = input.travel_mode_override;
 
         self.with_tx(|tx, _effects| {
-            let section_exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sections WHERE id = ?1)",
-                params![input.section_id],
-                |row| row.get(0),
-            )?;
-            if !section_exists {
-                return Err(VaultError::NotFound(format!(
-                    "Section {} not found",
-                    input.section_id
-                )));
+            let (loc_name, loc_addr, loc_lat, loc_lng) = match location.as_ref() {
+                Some(loc) => (
+                    Some(loc.name.as_str()),
+                    loc.address.as_deref(),
+                    Some(loc.latitude),
+                    Some(loc.longitude),
+                ),
+                None => (None, None, None, None),
+            };
+            let section_trip_id: Option<String> = tx
+                .query_row(
+                    "SELECT d.trip_id
+                     FROM sections s
+                     JOIN schedule_days d ON s.day_id = d.id
+                     WHERE s.id = ?1",
+                    params![input.section_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let section_trip_id = section_trip_id.ok_or_else(|| {
+                VaultError::NotFound(format!("Section {} not found", input.section_id))
+            })?;
+
+            if let Some(ref cid) = category_id {
+                ensure_category_in_trip(tx, cid, &section_trip_id)?;
             }
 
             let next_order: i64 = tx.query_row(
@@ -273,9 +304,27 @@ impl VaultService {
 
             let id = Uuid::new_v4().to_string();
             tx.execute(
-                "INSERT INTO schedule_entries (id, section_id, card_id, title, notes, sort_order)
-                 VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
-                params![id, input.section_id, title, notes, next_order],
+                "INSERT INTO schedule_entries (
+                    id, section_id, card_id, title, notes,
+                    price_min_minor, price_max_minor, category_id,
+                    location_name, location_address, location_lat, location_lng,
+                    travel_mode_override, sort_order
+                 ) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    id,
+                    input.section_id,
+                    title,
+                    notes,
+                    price_min_minor,
+                    price_max_minor,
+                    category_id,
+                    loc_name,
+                    loc_addr,
+                    loc_lat,
+                    loc_lng,
+                    travel_mode_override.map(|m| m.as_str()),
+                    next_order
+                ],
             )?;
 
             Ok(ScheduleEntry {
@@ -284,6 +333,11 @@ impl VaultService {
                 card_id: None,
                 title: Some(title),
                 notes,
+                price_min_minor,
+                price_max_minor,
+                category_id,
+                location,
+                travel_mode_override,
                 sort_order: next_order,
                 linked_card: None,
             })
@@ -295,6 +349,11 @@ impl VaultService {
         input: CreateLinkedEntryInput,
     ) -> Result<ScheduleEntry, VaultError> {
         let notes = normalize_optional_text(input.notes);
+        let price = validate_price_bounds(input.price_min_minor, input.price_max_minor)?;
+        let (price_min_minor, price_max_minor) = price
+            .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+            .unwrap_or((None, None));
+        let travel_mode_override = input.travel_mode_override;
 
         self.with_tx(|tx, _effects| {
             let section_trip_id: Option<String> = tx
@@ -327,9 +386,21 @@ impl VaultService {
 
             let id = Uuid::new_v4().to_string();
             tx.execute(
-                "INSERT INTO schedule_entries (id, section_id, card_id, title, notes, sort_order)
-                 VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
-                params![id, input.section_id, input.card_id, notes, next_order],
+                "INSERT INTO schedule_entries (
+                    id, section_id, card_id, title, notes,
+                    price_min_minor, price_max_minor, category_id,
+                    travel_mode_override, sort_order
+                 ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, NULL, ?7, ?8)",
+                params![
+                    id,
+                    input.section_id,
+                    input.card_id,
+                    notes,
+                    price_min_minor,
+                    price_max_minor,
+                    travel_mode_override.map(|m| m.as_str()),
+                    next_order
+                ],
             )?;
 
             Ok(ScheduleEntry {
@@ -338,6 +409,11 @@ impl VaultService {
                 card_id: Some(input.card_id),
                 title: None,
                 notes,
+                price_min_minor,
+                price_max_minor,
+                category_id: None,
+                location: None,
+                travel_mode_override,
                 sort_order: next_order,
                 linked_card: Some(card),
             })
@@ -349,25 +425,64 @@ impl VaultService {
         input: UpdateScheduleEntryInput,
     ) -> Result<ScheduleEntry, VaultError> {
         let notes = normalize_optional_text(input.notes);
+        let validated_location = match input.location {
+            Some(explicit) => Some(validate_optional_location(explicit)?),
+            None => None,
+        };
 
         self.with_tx(|tx, _effects| {
-            let existing_card_id: Option<String> = tx
-                .query_row(
-                    "SELECT card_id FROM schedule_entries WHERE id = ?1",
-                    params![input.id],
-                    |row| row.get(0),
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => {
-                        VaultError::NotFound(format!("Schedule Entry {} not found", input.id))
-                    }
-                    other => VaultError::Db(other),
-                })?;
+            let existing = fetch_schedule_entry_by_id(tx, &input.id)?;
+            let trip_id: String = tx.query_row(
+                "SELECT d.trip_id
+                 FROM sections s
+                 JOIN schedule_days d ON s.day_id = d.id
+                 WHERE s.id = ?1",
+                params![existing.section_id],
+                |row| row.get(0),
+            )?;
 
-            if existing_card_id.is_some() {
+            let raw_min = match input.price_min_minor {
+                Some(explicit) => explicit,
+                None => existing.price_min_minor,
+            };
+            let raw_max = match input.price_max_minor {
+                Some(explicit) => explicit,
+                None => existing.price_max_minor,
+            };
+            let price = validate_price_bounds(raw_min, raw_max)?;
+            let (price_min_minor, price_max_minor) = price
+                .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+                .unwrap_or((None, None));
+            let travel_mode_override = match input.travel_mode_override {
+                Some(explicit) => explicit,
+                None => existing.travel_mode_override,
+            };
+
+            if existing.card_id.is_some() {
+                if input.category_id.is_some() {
+                    return Err(VaultError::Validation(
+                        "Cannot set category on a Card-linked Schedule Entry; update the linked Card instead"
+                            .into(),
+                    ));
+                }
+                if validated_location.is_some() {
+                    return Err(VaultError::Validation(
+                        "Cannot set location on a Card-linked Schedule Entry; update the linked Card instead"
+                            .into(),
+                    ));
+                }
                 tx.execute(
-                    "UPDATE schedule_entries SET notes = ?1 WHERE id = ?2",
-                    params![notes, input.id],
+                    "UPDATE schedule_entries
+                     SET notes = ?1, price_min_minor = ?2, price_max_minor = ?3,
+                         travel_mode_override = ?4
+                     WHERE id = ?5",
+                    params![
+                        notes,
+                        price_min_minor,
+                        price_max_minor,
+                        travel_mode_override.map(|m| m.as_str()),
+                        input.id
+                    ],
                 )?;
             } else {
                 let title = input.title.unwrap_or_default().trim().to_string();
@@ -376,13 +491,76 @@ impl VaultService {
                         "Schedule Entry title cannot be empty".into(),
                     ));
                 }
+                let category_id = match input.category_id {
+                    Some(explicit) => {
+                        let normalized = normalize_optional_text(explicit);
+                        if let Some(ref cid) = normalized {
+                            ensure_category_in_trip(tx, cid, &trip_id)?;
+                        }
+                        normalized
+                    }
+                    None => existing.category_id,
+                };
+                let next_location = match validated_location {
+                    Some(explicit) => explicit,
+                    None => existing.location,
+                };
+                let (loc_name, loc_addr, loc_lat, loc_lng) = match next_location.as_ref() {
+                    Some(loc) => (
+                        Some(loc.name.as_str()),
+                        loc.address.as_deref(),
+                        Some(loc.latitude),
+                        Some(loc.longitude),
+                    ),
+                    None => (None, None, None, None),
+                };
                 tx.execute(
-                    "UPDATE schedule_entries SET title = ?1, notes = ?2 WHERE id = ?3",
-                    params![title, notes, input.id],
+                    "UPDATE schedule_entries
+                     SET title = ?1, notes = ?2, price_min_minor = ?3, price_max_minor = ?4,
+                         category_id = ?5, location_name = ?6, location_address = ?7,
+                         location_lat = ?8, location_lng = ?9, travel_mode_override = ?10
+                     WHERE id = ?11",
+                    params![
+                        title,
+                        notes,
+                        price_min_minor,
+                        price_max_minor,
+                        category_id,
+                        loc_name,
+                        loc_addr,
+                        loc_lat,
+                        loc_lng,
+                        travel_mode_override.map(|m| m.as_str()),
+                        input.id
+                    ],
                 )?;
             }
 
             fetch_schedule_entry_by_id(tx, &input.id)
+        })
+    }
+
+    pub fn update_schedule_entry_travel_mode(
+        &self,
+        input: UpdateScheduleEntryTravelModeInput,
+    ) -> Result<ScheduleEntry, VaultError> {
+        self.with_tx(|tx, _effects| {
+            let updated = tx.execute(
+                "UPDATE schedule_entries
+                 SET travel_mode_override = ?1
+                 WHERE id = ?2",
+                params![
+                    input.travel_mode_override.map(|m| m.as_str()),
+                    input.entry_id
+                ],
+            )?;
+            if updated == 0 {
+                return Err(VaultError::NotFound(format!(
+                    "Schedule Entry {} not found",
+                    input.entry_id
+                )));
+            }
+            fetch_schedule_entry_by_id(tx, &input.entry_id)
         })
     }
 
@@ -466,6 +644,10 @@ impl VaultService {
                 }
 
                 let notes = normalize_optional_text(item.notes);
+                let price = validate_price_bounds(item.price_min_minor, item.price_max_minor)?;
+                let (price_min_minor, price_max_minor) = price
+                    .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+                    .unwrap_or((None, None));
                 let next_order: i64 = tx.query_row(
                     "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM schedule_entries WHERE section_id = ?1",
                     params![resolved_target.section_id],
@@ -473,6 +655,7 @@ impl VaultService {
                 )?;
 
                 let entry_id = Uuid::new_v4().to_string();
+                let travel_mode_override = item.travel_mode_override;
                 let entry = match item.kind {
                     BatchScheduleEntryKind::Standalone { title } => {
                         let trimmed = title.trim().to_string();
@@ -481,14 +664,40 @@ impl VaultService {
                                 "Schedule Entry title cannot be empty".into(),
                             ));
                         }
+                        let category_id = normalize_optional_text(item.category_id);
+                        if let Some(ref cid) = category_id {
+                            ensure_category_in_trip(tx, cid, &resolved_target.trip_id)?;
+                        }
+                        let location = validate_optional_location(item.location)?;
+                        let (loc_name, loc_addr, loc_lat, loc_lng) = match location.as_ref() {
+                            Some(loc) => (
+                                Some(loc.name.as_str()),
+                                loc.address.as_deref(),
+                                Some(loc.latitude),
+                                Some(loc.longitude),
+                            ),
+                            None => (None, None, None, None),
+                        };
                         tx.execute(
-                            "INSERT INTO schedule_entries (id, section_id, card_id, title, notes, sort_order)
-                             VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
+                            "INSERT INTO schedule_entries (
+                                id, section_id, card_id, title, notes,
+                                price_min_minor, price_max_minor, category_id,
+                                location_name, location_address, location_lat, location_lng,
+                                travel_mode_override, sort_order
+                             ) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                             params![
                                 entry_id,
                                 resolved_target.section_id,
                                 trimmed,
                                 notes,
+                                price_min_minor,
+                                price_max_minor,
+                                category_id,
+                                loc_name,
+                                loc_addr,
+                                loc_lat,
+                                loc_lng,
+                                travel_mode_override.map(|m| m.as_str()),
                                 next_order
                             ],
                         )?;
@@ -498,11 +707,28 @@ impl VaultService {
                             card_id: None,
                             title: Some(trimmed),
                             notes,
+                            price_min_minor,
+                            price_max_minor,
+                            category_id,
+                            location,
+                            travel_mode_override,
                             sort_order: next_order,
                             linked_card: None,
                         }
                     }
                     BatchScheduleEntryKind::Linked { card_id } => {
+                        if item.category_id.is_some() {
+                            return Err(VaultError::Validation(
+                                "Cannot set category on a Card-linked Schedule Entry; update the linked Card instead"
+                                    .into(),
+                            ));
+                        }
+                        if item.location.is_some() {
+                            return Err(VaultError::Validation(
+                                "Cannot set location on a Card-linked Schedule Entry; update the linked Card instead"
+                                    .into(),
+                            ));
+                        }
                         let card = fetch_card_row(tx, &card_id)?;
                         if card.trip_id != resolved_target.trip_id {
                             return Err(VaultError::Validation(
@@ -510,13 +736,19 @@ impl VaultService {
                             ));
                         }
                         tx.execute(
-                            "INSERT INTO schedule_entries (id, section_id, card_id, title, notes, sort_order)
-                             VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+                            "INSERT INTO schedule_entries (
+                                id, section_id, card_id, title, notes,
+                                price_min_minor, price_max_minor, category_id,
+                                travel_mode_override, sort_order
+                             ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, NULL, ?7, ?8)",
                             params![
                                 entry_id,
                                 resolved_target.section_id,
                                 card_id,
                                 notes,
+                                price_min_minor,
+                                price_max_minor,
+                                travel_mode_override.map(|m| m.as_str()),
                                 next_order
                             ],
                         )?;
@@ -526,6 +758,11 @@ impl VaultService {
                             card_id: Some(card_id),
                             title: None,
                             notes,
+                            price_min_minor,
+                            price_max_minor,
+                            category_id: None,
+                            location: None,
+                            travel_mode_override,
                             sort_order: next_order,
                             linked_card: Some(card),
                         }
@@ -551,12 +788,42 @@ impl VaultService {
         &self,
         input: PatchScheduleEntryInput,
     ) -> Result<ResolvedScheduleEntry, VaultError> {
+        let validated_location = match input.location {
+            Some(explicit) => Some(validate_optional_location(explicit)?),
+            None => None,
+        };
+
         self.with_tx(|tx, _effects| {
             let existing = fetch_schedule_entry_by_id(tx, &input.id)?;
+            let trip_id: String = tx.query_row(
+                "SELECT d.trip_id
+                 FROM sections s
+                 JOIN schedule_days d ON s.day_id = d.id
+                 WHERE s.id = ?1",
+                params![existing.section_id],
+                |row| row.get(0),
+            )?;
 
             let next_notes = match input.notes {
                 Some(explicit) => normalize_optional_text(explicit),
                 None => existing.notes.clone(),
+            };
+
+            let raw_min = match input.price_min_minor {
+                Some(explicit) => explicit,
+                None => existing.price_min_minor,
+            };
+            let raw_max = match input.price_max_minor {
+                Some(explicit) => explicit,
+                None => existing.price_max_minor,
+            };
+            let price = validate_price_bounds(raw_min, raw_max)?;
+            let (price_min_minor, price_max_minor) = price
+                .map(|p| (Some(p.min_minor), Some(p.max_minor)))
+                .unwrap_or((None, None));
+            let travel_mode_override = match input.travel_mode_override {
+                Some(explicit) => explicit,
+                None => existing.travel_mode_override,
             };
 
             if existing.card_id.is_some() {
@@ -566,9 +833,30 @@ impl VaultService {
                             .into(),
                     ));
                 }
+                if input.category_id.is_some() {
+                    return Err(VaultError::Validation(
+                        "Cannot set category on a Card-linked Schedule Entry; update the linked Card instead"
+                            .into(),
+                    ));
+                }
+                if validated_location.is_some() {
+                    return Err(VaultError::Validation(
+                        "Cannot set location on a Card-linked Schedule Entry; update the linked Card instead"
+                            .into(),
+                    ));
+                }
                 tx.execute(
-                    "UPDATE schedule_entries SET notes = ?1 WHERE id = ?2",
-                    params![next_notes, input.id],
+                    "UPDATE schedule_entries
+                     SET notes = ?1, price_min_minor = ?2, price_max_minor = ?3,
+                         travel_mode_override = ?4
+                     WHERE id = ?5",
+                    params![
+                        next_notes,
+                        price_min_minor,
+                        price_max_minor,
+                        travel_mode_override.map(|m| m.as_str()),
+                        input.id
+                    ],
                 )?;
             } else {
                 let next_title = match input.title {
@@ -583,9 +871,48 @@ impl VaultService {
                     }
                     None => existing.title.clone().unwrap_or_default(),
                 };
+                let category_id = match input.category_id {
+                    Some(explicit) => {
+                        let normalized = normalize_optional_text(explicit);
+                        if let Some(ref cid) = normalized {
+                            ensure_category_in_trip(tx, cid, &trip_id)?;
+                        }
+                        normalized
+                    }
+                    None => existing.category_id,
+                };
+                let next_location = match validated_location {
+                    Some(explicit) => explicit,
+                    None => existing.location,
+                };
+                let (loc_name, loc_addr, loc_lat, loc_lng) = match next_location.as_ref() {
+                    Some(loc) => (
+                        Some(loc.name.as_str()),
+                        loc.address.as_deref(),
+                        Some(loc.latitude),
+                        Some(loc.longitude),
+                    ),
+                    None => (None, None, None, None),
+                };
                 tx.execute(
-                    "UPDATE schedule_entries SET title = ?1, notes = ?2 WHERE id = ?3",
-                    params![next_title, next_notes, input.id],
+                    "UPDATE schedule_entries
+                     SET title = ?1, notes = ?2, price_min_minor = ?3, price_max_minor = ?4,
+                         category_id = ?5, location_name = ?6, location_address = ?7,
+                         location_lat = ?8, location_lng = ?9, travel_mode_override = ?10
+                     WHERE id = ?11",
+                    params![
+                        next_title,
+                        next_notes,
+                        price_min_minor,
+                        price_max_minor,
+                        category_id,
+                        loc_name,
+                        loc_addr,
+                        loc_lat,
+                        loc_lng,
+                        travel_mode_override.map(|m| m.as_str()),
+                        input.id
+                    ],
                 )?;
             }
 
@@ -1171,7 +1498,10 @@ fn load_schedule_days_inner(
     cards_by_id: Option<&HashMap<&str, &Card>>,
 ) -> Result<Vec<ScheduleDay>, VaultError> {
     let select_clause = if cards_by_id.is_some() {
-        "SELECT e.id, e.section_id, e.card_id, e.title, e.notes, e.sort_order
+        "SELECT e.id, e.section_id, e.card_id, e.title, e.notes,
+                e.price_min_minor, e.price_max_minor, e.category_id,
+                e.location_name, e.location_address, e.location_lat, e.location_lng,
+                e.travel_mode_override, e.sort_order
          FROM schedule_entries e"
     } else {
         SCHEDULE_ENTRY_SELECT
@@ -1191,13 +1521,24 @@ fn load_schedule_days_inner(
             let linked_card = card_id
                 .as_deref()
                 .and_then(|id| cards.get(id).copied().cloned());
+            let location =
+                location_from_columns(row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?);
+            let raw_mode: Option<String> = row.get(12)?;
+            let travel_mode_override = raw_mode
+                .as_deref()
+                .and_then(|m| TravelMode::parse_str(m).ok());
             Ok(ScheduleEntry {
                 id: row.get(0)?,
                 section_id: row.get(1)?,
                 card_id,
                 title: row.get(3)?,
                 notes: row.get(4)?,
-                sort_order: row.get(5)?,
+                price_min_minor: row.get(5)?,
+                price_max_minor: row.get(6)?,
+                category_id: row.get(7)?,
+                location,
+                travel_mode_override,
+                sort_order: row.get(13)?,
                 linked_card,
             })
         }
@@ -1283,26 +1624,38 @@ fn assemble_schedule_days(
 }
 
 fn row_to_schedule_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleEntry> {
-    let linked_card_id: Option<String> = row.get(6)?;
+    let location = location_from_columns(row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?);
+    let raw_mode: Option<String> = row.get(12)?;
+    let travel_mode_override = raw_mode
+        .as_deref()
+        .and_then(|m| TravelMode::parse_str(m).ok());
+    let linked_card_id: Option<String> = row.get(14)?;
     let linked_card = match linked_card_id {
-        Some(id) => Some(Card {
-            id,
-            trip_id: row.get(7)?,
-            group_id: row.get(8)?,
-            category_id: row.get(9)?,
-            sort_order: row.get(10)?,
-            title: row.get(11)?,
-            notes: row.get(12)?,
-            source_url: row.get(13)?,
-            image_path: row.get(14)?,
-            image_fit: row.get(15)?,
-            pos_x: row.get(16)?,
-            pos_y: row.get(17)?,
-            width: row.get(18)?,
-            image_height: row.get(19)?,
-            created_at: row.get(20)?,
-            updated_at: row.get(21)?,
-        }),
+        Some(id) => {
+            let card_location =
+                location_from_columns(row.get(24)?, row.get(25)?, row.get(26)?, row.get(27)?);
+            Some(Card {
+                id,
+                trip_id: row.get(15)?,
+                group_id: row.get(16)?,
+                category_id: row.get(17)?,
+                sort_order: row.get(18)?,
+                title: row.get(19)?,
+                notes: row.get(20)?,
+                source_url: row.get(21)?,
+                price_min_minor: row.get(22)?,
+                price_max_minor: row.get(23)?,
+                location: card_location,
+                image_path: row.get(28)?,
+                image_fit: row.get(29)?,
+                pos_x: row.get(30)?,
+                pos_y: row.get(31)?,
+                width: row.get(32)?,
+                image_height: row.get(33)?,
+                created_at: row.get(34)?,
+                updated_at: row.get(35)?,
+            })
+        }
         None => None,
     };
 
@@ -1312,7 +1665,12 @@ fn row_to_schedule_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleEn
         card_id: row.get(2)?,
         title: row.get(3)?,
         notes: row.get(4)?,
-        sort_order: row.get(5)?,
+        price_min_minor: row.get(5)?,
+        price_max_minor: row.get(6)?,
+        category_id: row.get(7)?,
+        location,
+        travel_mode_override,
+        sort_order: row.get(13)?,
         linked_card,
     })
 }

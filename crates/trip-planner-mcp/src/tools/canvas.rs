@@ -2,11 +2,12 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Number, Value};
 use trip_planner_core::vault::{
-    validate_image_fit, validate_pastel_group_color, BatchCardInput, Card, CreateCardsBatchInput,
-    CreateGroupNodeInput, CreateGroupTreeInput, CreatedGroupTree, DeleteCardMode, Group,
-    UpdateCardFieldsInput, UpdateGroupFieldsInput, VALID_GROUP_COLORS,
+    validate_image_fit, validate_location, validate_pastel_group_color, BatchCardInput, Card,
+    CreateCardsBatchInput, CreateGroupNodeInput, CreateGroupTreeInput, CreatedGroupTree,
+    DeleteCardMode, Group, Location, UpdateCardFieldsInput, UpdateGroupFieldsInput,
+    VALID_GROUP_COLORS,
 };
 
 use crate::protocol::{
@@ -14,10 +15,14 @@ use crate::protocol::{
     ToolDefinition, ToolError,
 };
 
+use super::budget::{
+    parse_create_price_bounds, parse_patch_price_bounds, resolve_trip_currency, SemanticPrice,
+};
 use super::images::{
     resolve_optional_image_source_with_policy, validate_optional_image_source_spec,
     RemoteImagePolicy,
 };
+use super::locations::location_input_schema;
 use super::{ToolContext, ToolRegistry};
 
 pub const MAX_BATCH_CARDS: usize = 50;
@@ -36,8 +41,14 @@ pub struct CardSpecInput {
     pub notes: Option<String>,
     #[serde(default)]
     pub source_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "categoryId")]
     pub category_id: Option<String>,
+    #[serde(default, alias = "priceMin")]
+    pub price_min: Option<Number>,
+    #[serde(default, alias = "priceMax")]
+    pub price_max: Option<Number>,
+    #[serde(default)]
+    pub location: Option<Location>,
     #[serde(default)]
     pub image_fit: Option<String>,
     #[serde(default)]
@@ -48,6 +59,10 @@ pub struct CardSpecInput {
 
 impl CardSpecInput {
     fn validate_scalars(&self, policy: &RemoteImagePolicy) -> Result<(), ToolError> {
+        parse_create_price_bounds(self.price_min.as_ref(), self.price_max.as_ref())?;
+        if let Some(ref loc) = self.location {
+            validate_location(loc.clone())?;
+        }
         if let Some(ref fit) = self.image_fit {
             validate_image_fit(Some(fit))?;
         }
@@ -64,6 +79,8 @@ impl CardSpecInput {
         total_image_bytes: &mut usize,
     ) -> Result<BatchCardInput, ToolError> {
         self.validate_scalars(policy)?;
+        let (price_min_minor, price_max_minor) =
+            parse_create_price_bounds(self.price_min.as_ref(), self.price_max.as_ref())?;
         let image =
             resolve_optional_image_source_with_policy(self.image_path, self.image_url, policy)?;
         if let Some(ref preloaded) = image {
@@ -80,6 +97,9 @@ impl CardSpecInput {
             notes: self.notes,
             source_url: self.source_url,
             category_id: self.category_id,
+            price_min_minor,
+            price_max_minor,
+            location: self.location,
             image_fit: self.image_fit,
             image,
         })
@@ -107,6 +127,17 @@ pub fn card_spec_schema() -> Value {
                 "type": ["string", "null"],
                 "description": "Optional Category ID belonging to the same Trip."
             },
+            "price_min": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "description": "Optional minimum Price in major currency units (up to 2 decimal places). Supplying price_min alone sets an exact Price (min == max); 0 sets Free."
+            },
+            "price_max": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "description": "Optional maximum Price in major currency units (requires price_min and must be >= price_min)."
+            },
+            "location": location_input_schema(true),
             "image_fit": {
                 "type": "string",
                 "enum": ["fill", "fit"],
@@ -255,8 +286,26 @@ struct UpdateCardArgs {
     notes: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     source_url: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    #[serde(
+        default,
+        alias = "categoryId",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
     category_id: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "priceMin",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    price_min: Option<Option<Number>>,
+    #[serde(
+        default,
+        alias = "priceMax",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    price_max: Option<Option<Number>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    location: Option<Option<Location>>,
     #[serde(default)]
     image_fit: Option<String>,
 }
@@ -289,17 +338,24 @@ pub(super) struct CanvasCardView {
     title: Option<String>,
     notes: Option<String>,
     source_url: Option<String>,
+    price: Option<SemanticPrice>,
+    location: Option<Location>,
     has_image: bool,
     image_path: Option<String>,
     image_fit: String,
 }
 
 impl CanvasCardView {
-    pub(super) fn from_card(vault_root: &Path, card: &Card) -> Self {
+    pub(super) fn from_card(vault_root: &Path, card: &Card, currency: &str) -> Self {
         let image_path = card
             .image_path
             .as_deref()
             .map(|rel| vault_root.join(rel).to_string_lossy().into_owned());
+        let price = SemanticPrice::from_optional_bounds(
+            card.price_min_minor,
+            card.price_max_minor,
+            currency,
+        );
         Self {
             id: card.id.clone(),
             group_id: card.group_id.clone(),
@@ -308,6 +364,8 @@ impl CanvasCardView {
             title: card.title.clone(),
             notes: card.notes.clone(),
             source_url: card.source_url.clone(),
+            price,
+            location: card.location.clone(),
             has_image: image_path.is_some(),
             image_path,
             image_fit: card.image_fit.clone(),
@@ -350,7 +408,7 @@ struct CreatedGroupTreeView {
 }
 
 impl CreatedGroupTreeView {
-    fn from_tree(vault_root: &Path, tree: &CreatedGroupTree) -> Self {
+    fn from_tree(vault_root: &Path, tree: &CreatedGroupTree, currency: &str) -> Self {
         Self {
             id: tree.group.id.clone(),
             parent_group_id: tree.group.parent_group_id.clone(),
@@ -360,12 +418,12 @@ impl CreatedGroupTreeView {
             cards: tree
                 .cards
                 .iter()
-                .map(|c| CanvasCardView::from_card(vault_root, c))
+                .map(|c| CanvasCardView::from_card(vault_root, c, currency))
                 .collect(),
             subgroups: tree
                 .subgroups
                 .iter()
-                .map(|sub| Self::from_tree(vault_root, sub))
+                .map(|sub| Self::from_tree(vault_root, sub, currency))
                 .collect(),
         }
     }
@@ -570,7 +628,7 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(
         ToolDefinition {
             name: "update_card",
-            description: "Update a Card's title, notes, source_url, category_id, and/or image_fit ('fill' or 'fit'). Omit fields to keep current values; pass null to clear title, notes, source_url, or category_id.",
+            description: "Update a Card's title, notes, source_url, category_id, price_min/price_max (major currency units), location ({ name, address?, latitude, longitude }), and/or image_fit ('fill' or 'fit'). Omit fields to keep current values; pass null to clear title, notes, source_url, category_id, location, or price_min (clears Price). Passing price_min alone sets an exact Price (min == max).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -594,6 +652,17 @@ pub fn register(registry: &mut ToolRegistry) {
                         "type": ["string", "null"],
                         "description": "Updated Category ID belonging to the same Trip, or null to clear. Omit to keep current Category."
                     },
+                    "price_min": {
+                        "type": ["number", "null"],
+                        "minimum": 0,
+                        "description": "Updated minimum Price in major currency units (up to 2 decimals), or null to clear Price. Supplying price_min alone sets exact Price (min == max)."
+                    },
+                    "price_max": {
+                        "type": ["number", "null"],
+                        "minimum": 0,
+                        "description": "Updated maximum Price in major currency units (requires price_min and must be >= price_min)."
+                    },
+                    "location": location_input_schema(true),
                     "image_fit": {
                         "type": "string",
                         "enum": ["fill", "fit"],
@@ -713,6 +782,7 @@ fn handle_create_group(
         .map(|s| s.into_group_node_input(&ctx.remote_image_policy, &mut total_image_bytes))
         .collect::<Result<Vec<_>, _>>()?;
 
+    let currency = resolve_trip_currency(ctx.vault, &args.trip_id);
     let tree = ctx.vault.create_group_tree_auto_placed(CreateGroupTreeInput {
         trip_id: args.trip_id,
         parent_group_id: args.parent_group_id,
@@ -727,7 +797,7 @@ fn handle_create_group(
     let mut created_group_ids = Vec::new();
     let mut created_card_ids = Vec::new();
     collect_created_tree_ids(&tree, &mut created_group_ids, &mut created_card_ids);
-    let view = CreatedGroupTreeView::from_tree(ctx.vault.vault_root(), &tree);
+    let view = CreatedGroupTreeView::from_tree(ctx.vault.vault_root(), &tree, &currency);
 
     ToolCallResult::json(&json!({
         "group": view,
@@ -821,6 +891,7 @@ fn handle_create_cards(
         .map(|c| c.into_batch_card_input(&ctx.remote_image_policy, &mut total_image_bytes))
         .collect::<Result<Vec<_>, _>>()?;
 
+    let currency = resolve_trip_currency(ctx.vault, &args.trip_id);
     let created = ctx.vault.create_cards_auto_placed(CreateCardsBatchInput {
         trip_id: args.trip_id,
         group_id: args.group_id,
@@ -830,7 +901,7 @@ fn handle_create_cards(
     let created_card_ids: Vec<String> = created.iter().map(|c| c.id.clone()).collect();
     let views: Vec<CanvasCardView> = created
         .iter()
-        .map(|c| CanvasCardView::from_card(ctx.vault.vault_root(), c))
+        .map(|c| CanvasCardView::from_card(ctx.vault.vault_root(), c, &currency))
         .collect();
 
     ToolCallResult::json(&json!({
@@ -844,15 +915,23 @@ fn handle_update_card(
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: UpdateCardArgs = parse_tool_args(arguments)?;
+    let (price_min_minor, price_max_minor) = parse_patch_price_bounds(
+        args.price_min.as_ref().map(|opt| opt.as_ref()),
+        args.price_max.as_ref().map(|opt| opt.as_ref()),
+    )?;
     let updated = ctx.vault.update_card_fields(UpdateCardFieldsInput {
         id: args.card_id,
         title: args.title,
         notes: args.notes,
         source_url: args.source_url,
         category_id: args.category_id,
+        price_min_minor,
+        price_max_minor,
+        location: args.location,
         image_fit: args.image_fit,
     })?;
-    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated);
+    let currency = resolve_trip_currency(ctx.vault, &updated.trip_id);
+    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated, &currency);
     ToolCallResult::json(&json!({ "card": view }))
 }
 
@@ -915,7 +994,8 @@ fn handle_move_card(
         args.target_group_id.as_deref(),
         args.target_index,
     )?;
-    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &moved);
+    let currency = resolve_trip_currency(ctx.vault, &moved.trip_id);
+    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &moved, &currency);
     ToolCallResult::json(&json!({ "card": view }))
 }
 

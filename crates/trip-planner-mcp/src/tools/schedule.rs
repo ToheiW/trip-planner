@@ -1,11 +1,12 @@
 use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Number, Value};
 use trip_planner_core::vault::{
-    schedule_entry_display_title, BatchScheduleEntryInput, BatchScheduleEntryKind,
-    CreatedSectionSummary, MoveScheduleEntrySemanticInput, PatchScheduleEntryInput,
-    ResolvedScheduleEntry, ScheduleDayTarget, ScheduleSectionTarget, Section,
-    SemanticMoveScheduleEntryTarget,
+    resolve_effective_entry_category_id, resolve_effective_entry_location,
+    resolve_effective_entry_price, schedule_entry_display_title, BatchScheduleEntryInput,
+    BatchScheduleEntryKind, CreatedSectionSummary, Location, MoveScheduleEntrySemanticInput,
+    PatchScheduleEntryInput, ResolvedScheduleEntry, ScheduleDayTarget, ScheduleSectionTarget,
+    Section, SemanticMoveScheduleEntryTarget, TravelMode,
 };
 
 use crate::protocol::{
@@ -13,6 +14,11 @@ use crate::protocol::{
     ToolDefinition, ToolError,
 };
 
+use super::budget::{
+    parse_create_price_bounds, parse_patch_price_bounds, resolve_trip_currency_for_day,
+    SemanticPrice,
+};
+use super::locations::{location_input_schema, travel_mode_schema};
 use super::{ToolContext, ToolRegistry};
 
 #[derive(Debug, Deserialize)]
@@ -40,6 +46,16 @@ struct AddScheduleEntryItemArgs {
     title: Option<String>,
     #[serde(default)]
     notes: Option<String>,
+    #[serde(default, alias = "priceMin")]
+    price_min: Option<Number>,
+    #[serde(default, alias = "priceMax")]
+    price_max: Option<Number>,
+    #[serde(default, alias = "categoryId")]
+    category_id: Option<String>,
+    #[serde(default)]
+    location: Option<Location>,
+    #[serde(default, alias = "travelModeOverride")]
+    travel_mode_override: Option<TravelMode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,6 +66,32 @@ struct UpdateScheduleEntryArgs {
     title: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     notes: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "priceMin",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    price_min: Option<Option<Number>>,
+    #[serde(
+        default,
+        alias = "priceMax",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    price_max: Option<Option<Number>>,
+    #[serde(
+        default,
+        alias = "categoryId",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    category_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    location: Option<Option<Location>>,
+    #[serde(
+        default,
+        alias = "travelModeOverride",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    travel_mode_override: Option<Option<TravelMode>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +168,8 @@ struct ExportItineraryHtmlArgs {
     output_path: Option<String>,
     #[serde(default)]
     include_backup_ideas: Option<bool>,
+    #[serde(default, alias = "includeBudget")]
+    include_budget: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,6 +238,11 @@ struct SemanticScheduleEntryResult {
     card_id: Option<String>,
     title: String,
     notes: Option<String>,
+    category_id: Option<String>,
+    price: Option<SemanticPrice>,
+    is_price_override: bool,
+    location: Option<Location>,
+    travel_mode_override: Option<TravelMode>,
     sort_order: i64,
 }
 
@@ -206,9 +255,16 @@ struct SemanticCreatedSection {
     name: String,
 }
 
-impl From<ResolvedScheduleEntry> for SemanticScheduleEntryResult {
-    fn from(resolved: ResolvedScheduleEntry) -> Self {
+impl SemanticScheduleEntryResult {
+    fn from_resolved(resolved: ResolvedScheduleEntry, currency: &str) -> Self {
         let title = schedule_entry_display_title(&resolved.entry).to_string();
+        let category_id = resolve_effective_entry_category_id(&resolved.entry).map(str::to_string);
+        let effective_price = resolve_effective_entry_price(&resolved.entry);
+        let price = effective_price
+            .range
+            .map(|range| SemanticPrice::from_range(range, currency));
+        let location = resolve_effective_entry_location(&resolved.entry).cloned();
+        let travel_mode_override = resolved.entry.travel_mode_override;
         Self {
             id: resolved.entry.id,
             section_id: resolved.entry.section_id,
@@ -218,6 +274,11 @@ impl From<ResolvedScheduleEntry> for SemanticScheduleEntryResult {
             card_id: resolved.entry.card_id,
             title,
             notes: resolved.entry.notes,
+            category_id,
+            price,
+            is_price_override: effective_price.is_override,
+            location,
+            travel_mode_override,
             sort_order: resolved.entry.sort_order,
         }
     }
@@ -281,7 +342,23 @@ pub fn register(registry: &mut ToolRegistry) {
                                 "notes": {
                                     "type": ["string", "null"],
                                     "description": "Optional notes for this Schedule Entry."
-                                }
+                                },
+                                "price_min": {
+                                    "type": ["number", "null"],
+                                    "minimum": 0,
+                                    "description": "Optional minimum Price in major currency units (standalone entry Price or linked entry Price override; supplying price_min alone sets exact min == max)."
+                                },
+                                "price_max": {
+                                    "type": ["number", "null"],
+                                    "minimum": 0,
+                                    "description": "Optional maximum Price in major currency units (requires price_min and must be >= price_min)."
+                                },
+                                "category_id": {
+                                    "type": ["string", "null"],
+                                    "description": "Optional Category ID belonging to the same Trip (standalone Schedule Entries only; rejected on Card-linked entries)."
+                                },
+                                "location": location_input_schema(true),
+                                "travel_mode_override": travel_mode_schema(true)
                             },
                             "additionalProperties": false
                         }
@@ -298,7 +375,7 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(
         ToolDefinition {
             name: "update_schedule_entry",
-            description: "Update a Schedule Entry's title (standalone entries only) and/or notes. Omitted fields keep their current values; pass notes=null to clear notes.",
+            description: "Update a Schedule Entry's title (standalone entries only), notes, price_min/price_max (major currency units; pass price_min=null to clear standalone Price or reset linked entry override back to inherit), category_id (standalone entries only; pass null to clear), location (standalone entries only; pass null to clear; rejected on linked entries), and/or travel_mode_override (driving/transit/walking or null to use Trip default). Omitted fields keep their current values.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -313,7 +390,23 @@ pub fn register(registry: &mut ToolRegistry) {
                     "notes": {
                         "type": ["string", "null"],
                         "description": "Updated notes for the Schedule Entry, or null to clear."
-                    }
+                    },
+                    "price_min": {
+                        "type": ["number", "null"],
+                        "minimum": 0,
+                        "description": "Updated minimum Price in major currency units (up to 2 decimals), or null to clear Price (resets linked entry override to inherit Card Price). Supplying price_min alone sets exact Price (min == max)."
+                    },
+                    "price_max": {
+                        "type": ["number", "null"],
+                        "minimum": 0,
+                        "description": "Updated maximum Price in major currency units (requires price_min and must be >= price_min)."
+                    },
+                    "category_id": {
+                        "type": ["string", "null"],
+                        "description": "Updated Category ID for a standalone Schedule Entry, or null to clear. Rejected on Card-linked entries."
+                    },
+                    "location": location_input_schema(true),
+                    "travel_mode_override": travel_mode_schema(true)
                 },
                 "required": ["entry_id"],
                 "additionalProperties": false
@@ -539,6 +632,10 @@ pub fn register(registry: &mut ToolRegistry) {
                     "include_backup_ideas": {
                         "type": "boolean",
                         "description": "Whether to include unscheduled Canvas Cards as a Backup Ideas appendix (defaults to false)."
+                    },
+                    "include_budget": {
+                        "type": "boolean",
+                        "description": "Whether to include Prices, Section subtotals, day totals, overall Schedule total, Budget summary, and per-Category breakdown (defaults to false)."
                     }
                 },
                 "required": ["trip_id"],
@@ -623,18 +720,39 @@ fn handle_add_schedule_entries(
             }
         };
 
+        let (price_min_minor, price_max_minor) =
+            parse_create_price_bounds(item.price_min.as_ref(), item.price_max.as_ref()).map_err(
+                |err| ToolError::InvalidParams(format!("Entry #{}: {}", idx + 1, err.message())),
+            )?;
+
         batch_items.push(BatchScheduleEntryInput {
             target,
             kind,
             notes: item.notes,
+            price_min_minor,
+            price_max_minor,
+            category_id: item.category_id,
+            location: item.location,
+            travel_mode_override: item.travel_mode_override,
         });
     }
 
     let result = ctx.vault.add_schedule_entries_batch(batch_items)?;
+    let currency = result
+        .entries
+        .first()
+        .map(|first| {
+            let trip_hint = args
+                .trip_id
+                .as_deref()
+                .or_else(|| first.entry.linked_card.as_ref().map(|c| c.trip_id.as_str()));
+            resolve_trip_currency_for_day(ctx.vault, trip_hint, &first.day_id)
+        })
+        .unwrap_or_else(|| trip_planner_core::vault::DEFAULT_TRIP_CURRENCY.to_string());
     let entries: Vec<SemanticScheduleEntryResult> = result
         .entries
         .into_iter()
-        .map(SemanticScheduleEntryResult::from)
+        .map(|resolved| SemanticScheduleEntryResult::from_resolved(resolved, &currency))
         .collect();
     let created_sections: Vec<SemanticCreatedSection> = result
         .created_sections
@@ -653,13 +771,28 @@ fn handle_update_schedule_entry(
     arguments: Value,
 ) -> Result<ToolCallResult, ToolError> {
     let args: UpdateScheduleEntryArgs = parse_tool_args(arguments)?;
+    let (price_min_minor, price_max_minor) = parse_patch_price_bounds(
+        args.price_min.as_ref().map(|opt| opt.as_ref()),
+        args.price_max.as_ref().map(|opt| opt.as_ref()),
+    )?;
     let updated = ctx.vault.patch_schedule_entry(PatchScheduleEntryInput {
         id: args.entry_id,
         title: args.title,
         notes: args.notes,
+        price_min_minor,
+        price_max_minor,
+        category_id: args.category_id,
+        location: args.location,
+        travel_mode_override: args.travel_mode_override,
     })?;
+    let trip_hint = updated
+        .entry
+        .linked_card
+        .as_ref()
+        .map(|c| c.trip_id.as_str());
+    let currency = resolve_trip_currency_for_day(ctx.vault, trip_hint, &updated.day_id);
     ToolCallResult::json(&json!({
-        "entry": SemanticScheduleEntryResult::from(updated)
+        "entry": SemanticScheduleEntryResult::from_resolved(updated, &currency)
     }))
 }
 
@@ -691,13 +824,26 @@ fn handle_move_schedule_entry(
         .vault
         .move_schedule_entry_semantic(MoveScheduleEntrySemanticInput {
             entry_id: args.entry_id,
-            expected_trip_id: args.trip_id,
+            expected_trip_id: args.trip_id.clone(),
             target,
             target_index: args.target_index,
         })?;
 
+    let trip_hint = args
+        .trip_id
+        .as_deref()
+        .or_else(|| {
+            result
+                .entry
+                .entry
+                .linked_card
+                .as_ref()
+                .map(|c| c.trip_id.as_str())
+        });
+    let currency = resolve_trip_currency_for_day(ctx.vault, trip_hint, &result.entry.day_id);
+
     ToolCallResult::json(&json!({
-        "entry": SemanticScheduleEntryResult::from(result.entry),
+        "entry": SemanticScheduleEntryResult::from_resolved(result.entry, &currency),
         "sectionCreated": result.section_created
     }))
 }
@@ -830,16 +976,19 @@ fn handle_export_itinerary_html(
 ) -> Result<ToolCallResult, ToolError> {
     let args: ExportItineraryHtmlArgs = parse_tool_args(arguments)?;
     let include_backup_ideas = args.include_backup_ideas.unwrap_or(false);
+    let include_budget = args.include_budget.unwrap_or(false);
     let (written_path, bytes_written) = ctx.vault.export_itinerary_html_to_file(
         &args.trip_id,
         args.output_path.as_deref(),
         include_backup_ideas,
+        include_budget,
     )?;
 
     ToolCallResult::json(&json!({
         "path": written_path.to_string_lossy(),
         "bytesWritten": bytes_written,
         "tripId": args.trip_id,
-        "includeBackupIdeas": include_backup_ideas
+        "includeBackupIdeas": include_backup_ideas,
+        "includeBudget": include_budget
     }))
 }

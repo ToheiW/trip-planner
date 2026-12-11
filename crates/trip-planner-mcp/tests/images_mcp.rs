@@ -111,6 +111,10 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             title: "Kyoto Screenshots".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -127,6 +131,9 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             pos_x: 80.0,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let png_card = vault
@@ -146,6 +153,9 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             pos_x: 360.0,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let jpg_card = vault
@@ -165,6 +175,9 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             pos_x: 640.0,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
     let webp_card = vault
@@ -184,6 +197,9 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             pos_x: 920.0,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -269,6 +285,10 @@ fn attach_card_image_supports_local_files_image_fit_replacement_and_orphan_clean
             title: "Local Media Trip".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let card = vault
@@ -280,6 +300,9 @@ fn attach_card_image_supports_local_files_image_fit_replacement_and_orphan_clean
             pos_x: 80.0,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -689,6 +712,10 @@ fn attach_card_image_downloads_valid_remote_images_and_rejects_invalid_payloads_
             title: "Remote Media Trip".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let card = vault
@@ -700,6 +727,9 @@ fn attach_card_image_downloads_valid_remote_images_and_rejects_invalid_payloads_
             pos_x: 80.0,
             pos_y: 80.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -880,6 +910,10 @@ fn create_cards_and_create_group_support_local_and_remote_images_with_atomic_rol
             title: "Batch Images Trip".into(),
             start_date: None,
             day_count: Some(3),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -1166,6 +1200,10 @@ fn ssrf_guard_blocks_private_loopback_link_local_cgnat_mapped_ipv6_and_private_r
             title: "SSRF Test".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let card = vault
@@ -1177,6 +1215,9 @@ fn ssrf_guard_blocks_private_loopback_link_local_cgnat_mapped_ipv6_and_private_r
             pos_x: 0.0,
             pos_y: 0.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -1279,6 +1320,10 @@ fn create_cards_and_create_group_validate_scalars_ids_and_batch_caps_before_imag
             title: "Prevalidate".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 

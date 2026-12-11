@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
-import type { Card, Category, ScheduleDay, Trip } from "./lib/domain/types";
+import type { Card, Category, Location, RouteEstimate, ScheduleDay, Trip } from "./lib/domain/types";
+import { quantizeCoordE5 } from "./lib/domain/location";
 import type { ScenarioSeed } from "./test/scenarioData";
 import { scheduleFixture } from "./test/scenarioData";
 import { createWorkflowScenario } from "./test/workflowScenario";
@@ -11,7 +12,7 @@ function makeTrip(overrides: Partial<Trip> = {}): Trip {
     id: "t1",
     title: "Kyoto Spring",
     startDate: "2026-04-10",
-    cameraX: 0,
+    currency: "CNY", budgetMinor: null, cameraX: 0,
     cameraY: 0,
     cameraZoom: 1,
     cameraInitialized: false,
@@ -57,8 +58,10 @@ function scenarioApp(
   seed: ScenarioSeed = {},
   vault: Parameters<typeof createWorkflowScenario>[1] = {},
   desktop: Parameters<typeof createWorkflowScenario>[2] = {},
+  itinerary: Parameters<typeof createWorkflowScenario>[3] = {},
+  maps: Parameters<typeof createWorkflowScenario>[4] = {},
 ) {
-  const scenario = createWorkflowScenario(seed, vault, desktop);
+  const scenario = createWorkflowScenario(seed, vault, desktop, itinerary, maps);
   return Object.assign(scenario.services, { test: scenario });
 }
 
@@ -974,5 +977,1092 @@ describe("ScheduleBoard & ScheduleCardsTray", () => {
     triggerTop = 200;
     await fireEvent(window, new Event("resize"));
     expect(dialog.style.top).toBe("230px");
+  });
+
+  it("displays formatted Price pills in the Schedule Cards tray alongside Category pills and omits them when unpriced", async () => {
+    const trip = makeTrip({ dayCount: 1, currency: "JPY" });
+    const categories = makeCategories(trip.id);
+    const hotel = makeCard({
+      id: "c-hotel",
+      title: "Hoshinoya Kyoto",
+      categoryId: "cat-stay",
+      priceMinMinor: 48000,
+      priceMaxMinor: 65000,
+    });
+    const park = makeCard({
+      id: "c-park",
+      title: "Maruyama Park",
+      categoryId: "cat-go",
+      priceMinMinor: 0,
+      priceMaxMinor: 0,
+    });
+    const unpriced = makeCard({
+      id: "c-walk",
+      title: "Philosopher's Path",
+      categoryId: null,
+      priceMinMinor: null,
+      priceMaxMinor: null,
+    });
+
+    const adapter = scenarioApp({
+      initialTrips: [trip],
+      initialCards: [hotel, park, unpriced],
+      initialCategories: categories,
+      scheduleDays: { [trip.id]: scheduleFixture(trip) },
+    });
+
+    const board = await openScheduleTab(adapter);
+    const tray = within(board).getByRole("complementary", { name: /Cards tray/i });
+
+    const hotelTile = tray.querySelector('[data-tray-card-id="c-hotel"]') as HTMLElement;
+    expect(within(hotelTile).getByText("Places to Stay")).toBeInTheDocument();
+    const hotelPrice = within(hotelTile).getByTestId("tray-card-price");
+    expect(hotelPrice).toHaveTextContent("JP¥480–JP¥650");
+    expect(hotelPrice).toHaveAttribute("aria-label", "Price: JP¥480 to JP¥650");
+    expect(hotelPrice.className).toContain("tabular-nums");
+
+    const parkTile = tray.querySelector('[data-tray-card-id="c-park"]') as HTMLElement;
+    expect(within(parkTile).getByTestId("tray-card-price")).toHaveTextContent("Free");
+
+    const unpricedTile = tray.querySelector('[data-tray-card-id="c-walk"]') as HTMLElement;
+    expect(within(unpricedTile).queryByTestId("tray-card-price")).not.toBeInTheDocument();
+  });
+
+  it("supports linked entry price inheritance, override cue, one-click Reset to Card price, validation, and standalone entry Category + Price forms", async () => {
+    const trip = makeTrip({ dayCount: 1, currency: "CNY" });
+    const categories = makeCategories(trip.id);
+    const hotel = makeCard({
+      id: "c-hotel",
+      title: "Ace Hotel Kyoto",
+      categoryId: "cat-stay",
+      priceMinMinor: 48000,
+      priceMaxMinor: 65000,
+    });
+
+    let currentDays = scheduleFixture(trip);
+    const secId = currentDays[0].sections[0].id;
+    currentDays[0].sections[0].entries = [
+      {
+        id: "e-hotel",
+        sectionId: secId,
+        cardId: hotel.id,
+        title: null,
+        notes: null,
+        priceMinMinor: null,
+        priceMaxMinor: null,
+        categoryId: null,
+        sortOrder: 0,
+        linkedCard: hotel,
+      },
+    ];
+
+    const adapter = scenarioApp(
+      {
+        initialTrips: [trip],
+        initialCards: [hotel],
+        initialCategories: categories,
+        scheduleDays: { [trip.id]: currentDays },
+      },
+      {
+        createStandaloneEntry: async (input) => {
+          currentDays = structuredClone(currentDays);
+          const created = {
+            id: "e-standalone-new",
+            sectionId: input.sectionId,
+            cardId: null,
+            title: input.title,
+            notes: input.notes,
+            priceMinMinor: input.priceMinMinor ?? null,
+            priceMaxMinor: input.priceMaxMinor ?? null,
+            categoryId: input.categoryId ?? null,
+            sortOrder: currentDays[0].sections[0].entries.length,
+            linkedCard: null,
+          };
+          currentDays[0].sections[0].entries.push(created);
+          return created;
+        },
+        updateScheduleEntry: async (input) => {
+          currentDays = structuredClone(currentDays);
+          const entry = currentDays[0].sections[0].entries.find((e) => e.id === input.id)!;
+          if (input.title !== undefined) entry.title = input.title;
+          entry.notes = input.notes;
+          if (input.priceMinMinor !== undefined) entry.priceMinMinor = input.priceMinMinor;
+          if (input.priceMaxMinor !== undefined) entry.priceMaxMinor = input.priceMaxMinor;
+          if (input.categoryId !== undefined) entry.categoryId = input.categoryId;
+          return entry;
+        },
+        getTripScheduleDays: async () => structuredClone(currentDays),
+      },
+    );
+
+    const board = await openScheduleTab(adapter);
+    const linkedTile = board.querySelector('[data-entry-id="e-hotel"]') as HTMLElement;
+
+    // Inherits Card price by default (no override attribute)
+    const inheritedPill = within(linkedTile).getByTestId("entry-price-pill");
+    expect(inheritedPill).toHaveTextContent("¥480–¥650");
+    expect(inheritedPill).not.toHaveAttribute("data-price-override");
+
+    // Click price pill -> opens inline editor with inherited hint; test invalid max < min first
+    await fireEvent.click(inheritedPill);
+    expect(within(linkedTile).getByText(/Inherits Card price \(¥480–¥650\)/i)).toBeInTheDocument();
+
+    await fireEvent.input(within(linkedTile).getByLabelText(/Minimum price/i), {
+      target: { value: "950" },
+    });
+    await fireEvent.input(within(linkedTile).getByLabelText(/Maximum price/i), {
+      target: { value: "800" },
+    });
+    await fireEvent.click(within(linkedTile).getByRole("button", { name: /^Save$/i }));
+    expect(within(linkedTile).getByRole("alert")).toHaveTextContent(/Maximum price cannot be less/i);
+    expect(adapter.vault.updateScheduleEntry).not.toHaveBeenCalled();
+
+    // Clear max so single Min saves exact override ¥950
+    await fireEvent.input(within(linkedTile).getByLabelText(/Maximum price/i), {
+      target: { value: "" },
+    });
+    await fireEvent.click(within(linkedTile).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateScheduleEntry).toHaveBeenCalledWith({
+        id: "e-hotel",
+        title: null,
+        notes: null,
+        priceMinMinor: 95000,
+        priceMaxMinor: 95000,
+      });
+    });
+
+    // Overridden pill shows override cue + tooltip with Card's price
+    const overridePill = await within(linkedTile).findByTestId("entry-price-pill");
+    expect(overridePill).toHaveTextContent("¥950");
+    expect(overridePill).toHaveAttribute("data-price-override", "true");
+    expect(overridePill).toHaveAttribute("title", "Entry price override (Card price: ¥480–¥650)");
+
+    // One-click Reset to Card price restores inherited Card price
+    await fireEvent.click(overridePill);
+    await fireEvent.click(within(linkedTile).getByRole("button", { name: /Reset to Card price/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateScheduleEntry).toHaveBeenLastCalledWith({
+        id: "e-hotel",
+        title: null,
+        notes: null,
+        priceMinMinor: null,
+        priceMaxMinor: null,
+      });
+    });
+    await waitFor(() => {
+      const restored = within(linkedTile).getByTestId("entry-price-pill");
+      expect(restored).toHaveTextContent("¥480–¥650");
+      expect(restored).not.toHaveAttribute("data-price-override");
+    });
+
+    // Add standalone entry with Category and Price range
+    await fireEvent.click(within(board).getByRole("button", { name: /Add note to Day 1/i }));
+    await fireEvent.input(within(board).getByLabelText(/Entry title/i), {
+      target: { value: "Ramen Dinner" },
+    });
+    await fireEvent.change(within(board).getByLabelText(/Entry category/i), {
+      target: { value: "cat-eat" },
+    });
+    await fireEvent.input(within(board).getByLabelText(/Minimum price/i), {
+      target: { value: "45" },
+    });
+    await fireEvent.input(within(board).getByLabelText(/Maximum price/i), {
+      target: { value: "80" },
+    });
+    await fireEvent.click(within(board).getByRole("button", { name: /^Add Entry$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.createStandaloneEntry).toHaveBeenCalledWith({
+        sectionId: secId,
+        title: "Ramen Dinner",
+        notes: null,
+        priceMinMinor: 4500,
+        priceMaxMinor: 8000,
+        categoryId: "cat-eat",
+      });
+    });
+
+    const standaloneTile = (await within(board).findByText("Ramen Dinner")).closest(
+      "[data-entry-id]",
+    ) as HTMLElement;
+    expect(within(standaloneTile).getByText("Places to Eat")).toBeInTheDocument();
+    expect(within(standaloneTile).getByTestId("entry-price-pill")).toHaveTextContent("¥45–¥80");
+
+    // Edit standalone entry using Free preset
+    await fireEvent.click(within(standaloneTile).getByTestId("entry-price-pill"));
+    await fireEvent.click(within(standaloneTile).getByRole("button", { name: /^Free$/i }));
+    await fireEvent.click(within(standaloneTile).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(within(standaloneTile).getByTestId("entry-price-pill")).toHaveTextContent("Free");
+    });
+  });
+
+  it("renders Section subtotals and Day totals with unpriced counts and omits them when no entries are priced", async () => {
+    const trip = makeTrip({ dayCount: 2, currency: "CNY" });
+    const days = scheduleFixture(trip);
+    // Day 1 subdivided into All-Day (1 priced + 1 unpriced), Morning (1 Free), Afternoon (1 unpriced only)
+    days[0].sections = [
+      {
+        id: "d1-all",
+        dayId: days[0].id,
+        name: "All-Day",
+        isDefaultAllDay: true,
+        sortOrder: 0,
+        entries: [
+          {
+            id: "e1",
+            sectionId: "d1-all",
+            cardId: null,
+            title: "Train pass",
+            notes: null,
+            priceMinMinor: 20000,
+            priceMaxMinor: 25000,
+            categoryId: null,
+            sortOrder: 0,
+            linkedCard: null,
+          },
+          {
+            id: "e2",
+            sectionId: "d1-all",
+            cardId: null,
+            title: "Walk around Gion",
+            notes: null,
+            priceMinMinor: null,
+            priceMaxMinor: null,
+            categoryId: null,
+            sortOrder: 1,
+            linkedCard: null,
+          },
+        ],
+      },
+      {
+        id: "d1-morning",
+        dayId: days[0].id,
+        name: "Morning",
+        isDefaultAllDay: false,
+        sortOrder: 1,
+        entries: [
+          {
+            id: "e3",
+            sectionId: "d1-morning",
+            cardId: null,
+            title: "Shrine grounds",
+            notes: null,
+            priceMinMinor: 0,
+            priceMaxMinor: 0,
+            categoryId: null,
+            sortOrder: 0,
+            linkedCard: null,
+          },
+        ],
+      },
+      {
+        id: "d1-afternoon",
+        dayId: days[0].id,
+        name: "Afternoon",
+        isDefaultAllDay: false,
+        sortOrder: 2,
+        entries: [
+          {
+            id: "e4",
+            sectionId: "d1-afternoon",
+            cardId: null,
+            title: "Window shopping",
+            notes: null,
+            priceMinMinor: null,
+            priceMaxMinor: null,
+            categoryId: null,
+            sortOrder: 0,
+            linkedCard: null,
+          },
+        ],
+      },
+    ];
+    // Day 2 has only an unpriced entry -> day total must be omitted
+    days[1].sections[0].entries = [
+      {
+        id: "e5",
+        sectionId: days[1].sections[0].id,
+        cardId: null,
+        title: "Explore neighborhood",
+        notes: null,
+        priceMinMinor: null,
+        priceMaxMinor: null,
+        categoryId: null,
+        sortOrder: 0,
+        linkedCard: null,
+      },
+    ];
+
+    const adapter = scenarioApp({
+      initialTrips: [trip],
+      scheduleDays: { [trip.id]: days },
+    });
+
+    const board = await openScheduleTab(adapter);
+    const day1 = within(board).getByRole("region", { name: /Day 1/i });
+    const day2 = within(board).getByRole("region", { name: /Day 2/i });
+
+    // Day 1 header total shows ¥200–¥250 · 2 unpriced
+    const day1Total = within(day1).getByTestId("day-total");
+    expect(day1Total).toHaveTextContent("¥200–¥250");
+    expect(day1Total).toHaveTextContent("· 2 unpriced");
+
+    // Day 2 header omits day-total completely
+    expect(within(day2).queryByTestId("day-total")).not.toBeInTheDocument();
+
+    // Section subtotals
+    const allDaySec = within(day1).getByRole("region", { name: "All-Day" });
+    expect(within(allDaySec).getByTestId("section-subtotal")).toHaveTextContent("¥200–¥250");
+    expect(within(allDaySec).getByTestId("section-subtotal")).toHaveTextContent("· 1 unpriced");
+
+    const morningSec = within(day1).getByRole("region", { name: "Morning" });
+    expect(within(morningSec).getByTestId("section-subtotal")).toHaveTextContent("Free");
+
+    const afternoonSec = within(day1).getByRole("region", { name: "Afternoon" });
+    expect(within(afternoonSec).queryByTestId("section-subtotal")).not.toBeInTheDocument();
+  });
+
+  it("shows overall total, Budget status transitions (within/straddling/over), per-Category breakdown popover, and defers live refresh while open", async () => {
+    let currentTrip = makeTrip({ dayCount: 1, currency: "CNY", budgetMinor: null });
+    const categories = makeCategories(currentTrip.id);
+    const hotel = makeCard({
+      id: "c-hotel",
+      title: "Kyoto Hotel",
+      categoryId: "cat-stay",
+      priceMinMinor: 100000,
+      priceMaxMinor: 150000,
+    });
+    let currentDays = scheduleFixture(currentTrip);
+    const secId = currentDays[0].sections[0].id;
+    currentDays[0].sections[0].entries = [
+      {
+        id: "e-hotel",
+        sectionId: secId,
+        cardId: hotel.id,
+        title: null,
+        notes: null,
+        priceMinMinor: null,
+        priceMaxMinor: null,
+        categoryId: null,
+        sortOrder: 0,
+        linkedCard: hotel,
+      },
+      {
+        id: "e-taxi",
+        sectionId: secId,
+        cardId: null,
+        title: "Airport taxi",
+        notes: null,
+        priceMinMinor: null,
+        priceMaxMinor: null,
+        categoryId: null,
+        sortOrder: 1,
+        linkedCard: null,
+      },
+    ];
+
+    let onVaultChangedCb: (() => void) | null = null;
+    const triggerVaultChanged = () => {
+      onVaultChangedCb?.();
+    };
+    const adapter = scenarioApp(
+      {
+        initialTrips: [currentTrip],
+        initialCards: [hotel],
+        initialCategories: categories,
+        scheduleDays: { [currentTrip.id]: currentDays },
+      },
+      {
+        listTrips: async () => [structuredClone(currentTrip)],
+        getTripSnapshot: async () => ({
+          cards: [hotel],
+          groups: [],
+          categories,
+          scheduleDays: structuredClone(currentDays),
+        }),
+        getTripScheduleDays: async () => structuredClone(currentDays),
+        updateTrip: async (input) => {
+          currentTrip = {
+            ...currentTrip,
+            title: input.title,
+            startDate: input.startDate,
+            dayCount: input.dayCount ?? currentTrip.dayCount,
+            currency: input.currency ?? currentTrip.currency,
+            budgetMinor: input.budgetMinor !== undefined ? input.budgetMinor : currentTrip.budgetMinor,
+          };
+          return structuredClone(currentTrip);
+        },
+      },
+      {
+        onVaultChanged: (handler) => {
+          onVaultChangedCb = handler;
+          return () => {
+            onVaultChangedCb = null;
+          };
+        },
+      },
+    );
+
+    const board = await openScheduleTab(adapter);
+    const summary = within(board).getByTestId("schedule-summary");
+
+    // Unset budget shows overall total + · 1 unpriced + quiet Set budget button
+    expect(within(summary).getByTestId("schedule-total")).toHaveTextContent("¥1,000–¥1,500");
+    expect(within(summary).getByTestId("schedule-total")).toHaveTextContent("· 1 unpriced");
+    const setBudgetBtn = within(summary).getByRole("button", { name: /Set budget/i });
+
+    // Open Budget & Category Breakdown popover
+    await fireEvent.click(setBudgetBtn);
+    const dialog = await screen.findByRole("dialog", {
+      name: /Trip Budget and Category Breakdown/i,
+    });
+
+    // Category breakdown includes Places to Stay and Uncategorized, omits empty Places to Go / Eat
+    const breakdownList = within(dialog).getByRole("list", {
+      name: /Category budget breakdown/i,
+    });
+    expect(within(breakdownList).getByText("Places to Stay")).toBeInTheDocument();
+    expect(within(breakdownList).getByText("¥1,000–¥1,500")).toBeInTheDocument();
+    expect(within(breakdownList).getByText("Uncategorized")).toBeInTheDocument();
+    expect(within(breakdownList).getByText("1 unpriced")).toBeInTheDocument();
+    expect(within(breakdownList).queryByText("Places to Go")).not.toBeInTheDocument();
+
+    // External vault-changed while popover is open must be deferred
+    currentDays = structuredClone(currentDays);
+    currentDays[0].sections[0].entries.push({
+      id: "e-deferred",
+      sectionId: secId,
+      cardId: null,
+      title: "Deferred External Entry",
+      notes: null,
+      priceMinMinor: null,
+      priceMaxMinor: null,
+      categoryId: null,
+      sortOrder: 2,
+      linkedCard: null,
+    });
+    triggerVaultChanged();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(board).queryByText("Deferred External Entry")).not.toBeInTheDocument();
+
+    // Set Budget = 2000 -> within (¥500–¥1,000 left)
+    const budgetInput = within(dialog).getByLabelText(/Trip budget/i);
+    await fireEvent.input(budgetInput, { target: { value: "2000" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      const pill = within(summary).getByTestId("budget-status-pill");
+      expect(pill).toHaveAttribute("data-budget-status", "within");
+      expect(pill).toHaveTextContent("¥500–¥1,000 left");
+    });
+
+    // Set Budget = 1200 -> straddling (up to ¥300 over)
+    await fireEvent.input(budgetInput, { target: { value: "1200" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      const pill = within(summary).getByTestId("budget-status-pill");
+      expect(pill).toHaveAttribute("data-budget-status", "straddling");
+      expect(pill).toHaveTextContent("up to ¥300 over");
+    });
+
+    // Set Budget = 800 -> over (¥200–¥700 over)
+    await fireEvent.input(budgetInput, { target: { value: "800" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      const pill = within(summary).getByTestId("budget-status-pill");
+      expect(pill).toHaveAttribute("data-budget-status", "over");
+      expect(pill).toHaveTextContent("¥200–¥700 over");
+    });
+
+    // Clear budget -> returns to Set budget
+    await fireEvent.click(within(dialog).getByRole("button", { name: /^Clear$/i }));
+    await waitFor(() => {
+      expect(within(summary).queryByTestId("budget-status-pill")).not.toBeInTheDocument();
+      expect(within(summary).getByRole("button", { name: /Set budget/i })).toBeInTheDocument();
+    });
+
+    // Escape dismisses dialog, restores focus to a live toolbar trigger, and flushes deferred external reload
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Trip Budget and Category Breakdown/i }),
+      ).not.toBeInTheDocument();
+      expect(summary.contains(document.activeElement)).toBe(true);
+    });
+    expect(await within(board).findByText("Deferred External Entry")).toBeInTheDocument();
+  });
+
+  it("wires the opt-in Include prices & budget export checkbox (default unchecked) to HTML and PDF export", async () => {
+    const trip = makeTrip({ dayCount: 1 });
+    const adapter = scenarioApp({
+      initialTrips: [trip],
+      scheduleDays: { [trip.id]: scheduleFixture(trip) },
+    });
+
+    const board = await openScheduleTab(adapter);
+    await fireEvent.click(within(board).getByRole("button", { name: /Export Itinerary/i }));
+
+    const exportDialog = await screen.findByRole("dialog", { name: /Export Itinerary/i });
+    const budgetCheckbox = within(exportDialog).getByLabelText(
+      /Include prices & budget/i,
+    ) as HTMLInputElement;
+    expect(budgetCheckbox.checked).toBe(false);
+
+    // Export HTML with default unchecked -> includeBudget: false
+    await fireEvent.click(within(exportDialog).getByRole("button", { name: /Offline HTML/i }));
+    await waitFor(() => {
+      expect(adapter.itinerary.saveItineraryHtml).toHaveBeenCalledWith({
+        tripId: trip.id,
+        includeBackupIdeas: false,
+        includeBudget: false,
+        defaultFilename: "kyoto-spring.html",
+      });
+    });
+
+    // Re-open, check Include prices & budget, export PDF -> includeBudget: true
+    await fireEvent.click(within(board).getByRole("button", { name: /Export Itinerary/i }));
+    const exportDialog2 = await screen.findByRole("dialog", { name: /Export Itinerary/i });
+    const budgetCheckbox2 = within(exportDialog2).getByLabelText(
+      /Include prices & budget/i,
+    ) as HTMLInputElement;
+    await fireEvent.click(budgetCheckbox2);
+    expect(budgetCheckbox2.checked).toBe(true);
+
+    await fireEvent.click(within(exportDialog2).getByRole("button", { name: /Print-Ready PDF/i }));
+    await waitFor(() => {
+      expect(adapter.itinerary.printItineraryPdf).toHaveBeenCalledWith({
+        tripId: trip.id,
+        includeBackupIdeas: false,
+        includeBudget: true,
+      });
+    });
+  });
+
+  it("displays compact Location pills on located Cards in the Schedule Cards tray alongside Category and Price pills", async () => {
+    const trip = makeTrip({ dayCount: 1 });
+    const categories = makeCategories(trip.id);
+    const locatedCard = makeCard({
+      id: "card-loc",
+      title: "Kiyomizu-dera",
+      categoryId: "cat-go",
+      priceMinMinor: 40000,
+      priceMaxMinor: 40000,
+      location: {
+        name: "Kiyomizu-dera Temple",
+        address: "1-294 Kiyomizu, Higashiyama Ward, Kyoto",
+        latitude: 34.9949,
+        longitude: 135.785,
+      },
+    });
+    const unlocatedCard = makeCard({
+      id: "card-unloc",
+      title: "Packing List",
+      location: null,
+    });
+
+    const adapter = scenarioApp({
+      initialTrips: [trip],
+      initialCards: [locatedCard, unlocatedCard],
+      initialCategories: categories,
+      scheduleDays: { [trip.id]: scheduleFixture(trip) },
+    });
+
+    const board = await openScheduleTab(adapter);
+    const tray = within(board).getByRole("complementary", { name: /Cards tray/i });
+
+    const locatedTile = tray.querySelector('[data-tray-card-id="card-loc"]') as HTMLElement;
+    expect(within(locatedTile).getByText("Places to Go")).toBeInTheDocument();
+    expect(within(locatedTile).getByTestId("tray-card-price")).toHaveTextContent("¥400");
+    expect(within(locatedTile).getByTestId("tray-card-location")).toHaveTextContent(
+      "Kiyomizu-dera Temple",
+    );
+
+    const unlocatedTile = tray.querySelector('[data-tray-card-id="card-unloc"]') as HTMLElement;
+    expect(within(unlocatedTile).queryByTestId("tray-card-location")).not.toBeInTheDocument();
+
+    // Filtering the tray by location name finds the located card
+    await fireEvent.input(within(tray).getByLabelText(/Filter cards/i), {
+      target: { value: "Higashiyama" },
+    });
+    expect(tray.querySelector('[data-tray-card-id="card-loc"]')).toBeInTheDocument();
+    expect(tray.querySelector('[data-tray-card-id="card-unloc"]')).not.toBeInTheDocument();
+  });
+
+  it("displays inherited Location read-only on linked entries with Open in Maps, and supports attaching, editing, and clearing Location on standalone entries", async () => {
+    const trip = makeTrip({ dayCount: 1 });
+    const kiyomizuLoc: Location = {
+      name: "Kiyomizu-dera",
+      address: "Kyoto, Japan",
+      latitude: 34.9949,
+      longitude: 135.785,
+    };
+    const linkedCard = makeCard({
+      id: "c-kiyomizu",
+      title: "Kiyomizu-dera",
+      location: kiyomizuLoc,
+    });
+    let currentDays = scheduleFixture(trip);
+    currentDays[0].sections[0].entries = [
+      {
+        id: "e-linked",
+        sectionId: currentDays[0].sections[0].id,
+        cardId: linkedCard.id,
+        title: null,
+        notes: null,
+        sortOrder: 0,
+        linkedCard,
+      },
+    ];
+
+    const adapter = scenarioApp(
+      {
+        initialTrips: [trip],
+        initialCards: [linkedCard],
+        scheduleDays: { [trip.id]: currentDays },
+      },
+      {
+        createStandaloneEntry: async (input) => {
+          const created = {
+            id: "e-standalone-loc",
+            sectionId: input.sectionId,
+            cardId: null,
+            title: input.title,
+            notes: input.notes,
+            location: input.location ?? null,
+            sortOrder: currentDays[0].sections[0].entries.length,
+            linkedCard: null,
+          };
+          currentDays = structuredClone(currentDays);
+          currentDays[0].sections[0].entries.push(created);
+          return created;
+        },
+        updateScheduleEntry: async (input) => {
+          currentDays = structuredClone(currentDays);
+          const entry = currentDays[0].sections[0].entries.find((e) => e.id === input.id)!;
+          if (input.title !== undefined) entry.title = input.title;
+          entry.notes = input.notes;
+          if ("location" in input) {
+            entry.location = input.location ?? null;
+          }
+          return entry;
+        },
+        getTripScheduleDays: async () => structuredClone(currentDays),
+      },
+    );
+
+    const board = await openScheduleTab(adapter);
+    const day1 = within(board).getByRole("region", { name: /Day 1/i });
+
+    // Linked entry shows inherited Card location + Open in Maps button
+    const linkedTile = day1.querySelector('[data-entry-id="e-linked"]') as HTMLElement;
+    expect(within(linkedTile).getByTestId("entry-location")).toHaveTextContent("Kiyomizu-dera");
+    await fireEvent.click(within(linkedTile).getByRole("button", { name: /Open Kiyomizu-dera in Maps/i }));
+    expect(adapter.test.log.openedUrls).toEqual([
+      "https://maps.apple.com/?ll=34.994900,135.785000&q=Kiyomizu-dera",
+    ]);
+
+    // Linked edit form displays inherited Card Location read-only (no search combobox override)
+    await fireEvent.click(within(linkedTile).getByRole("button", { name: /Edit Kiyomizu-dera/i }));
+    expect(within(linkedTile).getByTestId("edit-linked-location")).toHaveTextContent("Kiyomizu-dera");
+    expect(within(linkedTile).getByTestId("edit-linked-location")).toHaveTextContent("from Card");
+    expect(within(linkedTile).queryByRole("combobox")).not.toBeInTheDocument();
+    await fireEvent.click(within(linkedTile).getByRole("button", { name: /^Cancel$/i }));
+
+    // Add standalone entry with pasted coordinates via LocationSearchInput
+    await fireEvent.click(within(day1).getByRole("button", { name: /Add note to Day 1/i }));
+    await fireEvent.input(within(day1).getByLabelText(/^Entry title$/i), {
+      target: { value: "Arrive at Kyoto Station" },
+    });
+    const addCombo = within(day1).getByRole("combobox");
+    await fireEvent.input(addCombo, { target: { value: "34.9858, 135.7588" } });
+    const coordOption = await within(day1).findByRole("option", {
+      name: /Use coordinates \(34\.9858, 135\.7588\)/i,
+    });
+    await fireEvent.click(coordOption);
+    await fireEvent.click(within(day1).getByRole("button", { name: /^Add Entry$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.createStandaloneEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Arrive at Kyoto Station",
+          location: {
+            name: "34.9858, 135.7588",
+            address: null,
+            latitude: 34.9858,
+            longitude: 135.7588,
+          },
+        }),
+      );
+    });
+
+    const standaloneTile = (await waitFor(() => {
+      const el = day1.querySelector('[data-entry-id="e-standalone-loc"]') as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    }));
+    expect(within(standaloneTile).getByTestId("entry-location")).toHaveTextContent("34.9858, 135.7588");
+
+    // Edit standalone entry -> clear Location and verify null is persisted
+    await fireEvent.click(within(standaloneTile).getByRole("button", { name: /Edit Arrive at Kyoto Station/i }));
+    await fireEvent.click(within(standaloneTile).getByRole("button", { name: /^Clear$/i }));
+    await fireEvent.click(within(standaloneTile).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(adapter.vault.updateScheduleEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "e-standalone-loc",
+          location: null,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(within(standaloneTile).queryByTestId("entry-location")).not.toBeInTheDocument();
+    });
+  });
+
+  it("chains Travel Legs across Sections, skips unlocated entries, resets per Day, shows routed/estimate/same-spot states, and displays daily travel summaries", async () => {
+    const trip = makeTrip({ dayCount: 2, defaultTravelMode: "driving", distanceUnit: "km" });
+    const locA: Location = { name: "Kyoto Station", address: null, latitude: 34.9858, longitude: 135.7588 };
+    const locB: Location = { name: "Fushimi Inari", address: null, latitude: 34.9671, longitude: 135.7727 };
+    const locBSameSpot: Location = { name: "Inari Tea House", address: null, latitude: 34.9672, longitude: 135.7727 };
+    const locC: Location = { name: "Arashiyama", address: null, latitude: 35.0094, longitude: 135.6668 };
+    const locDay2: Location = { name: "Kinkaku-ji", address: null, latitude: 35.0394, longitude: 135.7292 };
+
+    const cardA = makeCard({ id: "c-a", title: "Kyoto Station", location: locA });
+    const cardB = makeCard({ id: "c-b", title: "Fushimi Inari", location: locB });
+    const cardC = makeCard({ id: "c-c", title: "Arashiyama", location: locC });
+    const cardD2 = makeCard({ id: "c-d2", title: "Kinkaku-ji", location: locDay2 });
+
+    const days = scheduleFixture(trip);
+    days[0].sections = [
+      {
+        id: "sec-all-day",
+        dayId: days[0].id,
+        name: "All-Day",
+        isDefaultAllDay: true,
+        sortOrder: 0,
+        entries: [
+          {
+            id: "e-a",
+            sectionId: "sec-all-day",
+            cardId: cardA.id,
+            title: null,
+            notes: null,
+            sortOrder: 0,
+            linkedCard: cardA,
+          },
+          {
+            id: "e-unlocated",
+            sectionId: "sec-all-day",
+            cardId: null,
+            title: "Buy ICOCA card",
+            notes: null,
+            location: null,
+            sortOrder: 1,
+            linkedCard: null,
+          },
+        ],
+      },
+      {
+        id: "sec-morning",
+        dayId: days[0].id,
+        name: "Morning",
+        isDefaultAllDay: false,
+        sortOrder: 1,
+        entries: [
+          {
+            id: "e-b",
+            sectionId: "sec-morning",
+            cardId: cardB.id,
+            title: null,
+            notes: null,
+            sortOrder: 0,
+            linkedCard: cardB,
+          },
+          {
+            id: "e-same",
+            sectionId: "sec-morning",
+            cardId: null,
+            title: "Inari Tea House",
+            notes: null,
+            location: locBSameSpot,
+            sortOrder: 1,
+            linkedCard: null,
+          },
+        ],
+      },
+      {
+        id: "sec-afternoon",
+        dayId: days[0].id,
+        name: "Afternoon",
+        isDefaultAllDay: false,
+        sortOrder: 2,
+        entries: [
+          {
+            id: "e-c",
+            sectionId: "sec-afternoon",
+            cardId: cardC.id,
+            title: null,
+            notes: null,
+            sortOrder: 0,
+            linkedCard: cardC,
+          },
+        ],
+      },
+    ];
+    // Day 2 has only one located entry -> 0 legs -> no incoming leg from Day 1, no daily travel summary
+    days[1].sections[0].entries = [
+      {
+        id: "e-day2-first",
+        sectionId: days[1].sections[0].id,
+        cardId: cardD2.id,
+        title: null,
+        notes: null,
+        sortOrder: 0,
+        linkedCard: cardD2,
+      },
+    ];
+
+    const cachedAB: RouteEstimate = {
+      originLatE5: quantizeCoordE5(locA.latitude),
+      originLngE5: quantizeCoordE5(locA.longitude),
+      destLatE5: quantizeCoordE5(locB.latitude),
+      destLngE5: quantizeCoordE5(locB.longitude),
+      travelMode: "driving",
+      distanceMeters: 6200,
+      durationSeconds: 840, // 14 min
+      source: "cache",
+      fetchedAt: "2026-01-01T00:00:00Z",
+    };
+
+    const adapter = scenarioApp(
+      {
+        initialTrips: [trip],
+        initialCards: [cardA, cardB, cardC, cardD2],
+        scheduleDays: { [trip.id]: days },
+      },
+      {},
+      {},
+      {},
+      {
+        getCachedRoutes: async () => [cachedAB],
+        resolveRoute: async (query) => ({
+          originLatE5: quantizeCoordE5(query.originLat),
+          originLngE5: quantizeCoordE5(query.originLng),
+          destLatE5: quantizeCoordE5(query.destLat),
+          destLngE5: quantizeCoordE5(query.destLng),
+          travelMode: query.travelMode,
+          distanceMeters: 10800,
+          durationSeconds: null,
+          source: "straight_line_fallback",
+          fetchedAt: null,
+        }),
+      },
+    );
+
+    const board = await openScheduleTab(adapter);
+    const day1 = within(board).getByRole("region", { name: /Day 1/i });
+    const day2 = within(board).getByRole("region", { name: /Day 2/i });
+
+    // Unlocated entry has no Travel Leg
+    expect(day1.querySelector('[data-travel-leg-for="e-unlocated"]')).not.toBeInTheDocument();
+    // First located entry on Day 1 has no Travel Leg
+    expect(day1.querySelector('[data-travel-leg-for="e-a"]')).not.toBeInTheDocument();
+
+    // e-b bridges from e-a across All-Day -> Morning, skipping e-unlocated, with routed MapKit time
+    const legAB = day1.querySelector('[data-leg-to-entry-id="e-b"]') as HTMLElement;
+    expect(legAB).toBeInTheDocument();
+    expect(legAB).toHaveAttribute("data-leg-cross-section", "true");
+    expect(legAB).toHaveTextContent("14 min · 6.2 km");
+    expect(day1.querySelector('[data-travel-leg-for="e-b"]')).toHaveTextContent("From Kyoto Station");
+
+    // e-same is < 50 m from e-b -> Same spot
+    const legSame = day1.querySelector('[data-leg-to-entry-id="e-same"]') as HTMLElement;
+    expect(legSame).toHaveTextContent("Same spot");
+
+    // e-c has unroutable fallback -> dashed straight-line estimate (~11 km)
+    const legC = day1.querySelector('[data-leg-to-entry-id="e-c"]') as HTMLElement;
+    expect(legC).toHaveAttribute("data-leg-estimate", "true");
+    expect(legC.textContent).toMatch(/~\d+/);
+
+    // Day 1 header shows daily travel summary with estimate flag
+    const day1Travel = within(day1).getByTestId("day-travel-summary");
+    expect(day1Travel).toHaveAttribute("data-has-estimates", "true");
+    expect(day1Travel).toHaveTextContent("14 min");
+    expect(day1Travel).toHaveTextContent("+1 est.");
+
+    // Day 2 resets per Day: first entry has no incoming leg and Day 2 header omits travel summary
+    expect(day2.querySelector('[data-travel-leg-for="e-day2-first"]')).not.toBeInTheDocument();
+    expect(within(day2).queryByTestId("day-travel-summary")).not.toBeInTheDocument();
+  });
+
+  it("supports per-leg travel mode override popover, Schedule default travel mode switcher, and reorder recomputation", async () => {
+    let activeTrip = makeTrip({ dayCount: 1, defaultTravelMode: "driving", distanceUnit: "km" });
+    const locA: Location = { name: "Hotel", address: null, latitude: 35.0, longitude: 135.75 };
+    const locB: Location = { name: "Nishiki Market", address: null, latitude: 35.005, longitude: 135.7649 };
+    const locC: Location = { name: "Gion", address: null, latitude: 35.0037, longitude: 135.7785 };
+
+    const cardA = makeCard({ id: "c-a", title: "Hotel", location: locA });
+    const cardB = makeCard({ id: "c-b", title: "Nishiki Market", location: locB });
+    const cardC = makeCard({ id: "c-c", title: "Gion", location: locC });
+
+    let currentDays = scheduleFixture(activeTrip);
+    currentDays[0].sections[0].entries = [
+      { id: "e-a", sectionId: currentDays[0].sections[0].id, cardId: cardA.id, title: null, notes: null, sortOrder: 0, linkedCard: cardA },
+      { id: "e-b", sectionId: currentDays[0].sections[0].id, cardId: cardB.id, title: null, notes: null, sortOrder: 1, linkedCard: cardB },
+      { id: "e-c", sectionId: currentDays[0].sections[0].id, cardId: cardC.id, title: null, notes: null, sortOrder: 2, linkedCard: cardC },
+    ];
+
+    const routeFor = (
+      from: Location,
+      to: Location,
+      travelMode: "driving" | "transit" | "walking",
+      distanceMeters: number,
+      durationSeconds: number,
+    ): RouteEstimate => ({
+      originLatE5: quantizeCoordE5(from.latitude),
+      originLngE5: quantizeCoordE5(from.longitude),
+      destLatE5: quantizeCoordE5(to.latitude),
+      destLngE5: quantizeCoordE5(to.longitude),
+      travelMode,
+      distanceMeters,
+      durationSeconds,
+      source: "cache",
+      fetchedAt: "2026-01-01T00:00:00Z",
+    });
+
+    const cachedRoutes = [
+      routeFor(locA, locB, "driving", 1800, 360), // 6 min · 1.8 km
+      routeFor(locA, locB, "walking", 1500, 1080), // 18 min · 1.5 km
+      routeFor(locA, locB, "transit", 2000, 600), // 10 min · 2.0 km
+      routeFor(locB, locC, "driving", 1400, 300), // 5 min · 1.4 km
+      routeFor(locB, locC, "transit", 1600, 540), // 9 min · 1.6 km
+      routeFor(locA, locC, "transit", 3100, 900), // 15 min · 3.1 km
+      routeFor(locC, locB, "walking", 1200, 900), // 15 min · 1.2 km
+    ];
+
+    const adapter = scenarioApp(
+      {
+        initialTrips: [activeTrip],
+        initialCards: [cardA, cardB, cardC],
+        scheduleDays: { [activeTrip.id]: currentDays },
+      },
+      {
+        updateTrip: async (input) => {
+          activeTrip = {
+            ...activeTrip,
+            defaultTravelMode: input.defaultTravelMode ?? activeTrip.defaultTravelMode,
+            distanceUnit: input.distanceUnit ?? activeTrip.distanceUnit,
+          };
+          return activeTrip;
+        },
+        updateScheduleEntryTravelMode: async ({ entryId, travelModeOverride }) => {
+          currentDays = structuredClone(currentDays);
+          const entry = currentDays[0].sections[0].entries.find((e) => e.id === entryId)!;
+          entry.travelModeOverride = travelModeOverride;
+          return entry;
+        },
+        moveScheduleEntry: async ({ entryId, targetIndex }) => {
+          currentDays = structuredClone(currentDays);
+          const entries = currentDays[0].sections[0].entries;
+          const fromIdx = entries.findIndex((e) => e.id === entryId);
+          const [moved] = entries.splice(fromIdx, 1);
+          entries.splice(targetIndex, 0, moved);
+          entries.forEach((e, idx) => {
+            e.sortOrder = idx;
+          });
+        },
+        getTripScheduleDays: async () => structuredClone(currentDays),
+      },
+      {},
+      {},
+      {
+        getCachedRoutes: async () => cachedRoutes,
+      },
+    );
+
+    const board = await openScheduleTab(adapter);
+    const day1 = within(board).getByRole("region", { name: /Day 1/i });
+
+    // Initial state: driving default -> 6 min · 1.8 km + 5 min · 1.4 km = 11 min · 3.2 km
+    await waitFor(() => {
+      expect(day1.querySelector('[data-leg-to-entry-id="e-b"]')).toHaveTextContent("6 min · 1.8 km");
+      expect(day1.querySelector('[data-leg-to-entry-id="e-c"]')).toHaveTextContent("5 min · 1.4 km");
+      expect(within(day1).getByTestId("day-travel-summary")).toHaveTextContent("11 min · 3.2 km");
+    });
+
+    // Click Travel Leg to e-b -> open anchored popover and override to Walking
+    const legBTrigger = day1.querySelector('[data-leg-to-entry-id="e-b"]') as HTMLElement;
+    await fireEvent.click(legBTrigger);
+    const popover = await screen.findByTestId("travel-leg-popover");
+    expect(within(popover).queryByRole("button", { name: /Use trip default/i })).not.toBeInTheDocument();
+
+    await fireEvent.click(within(popover).getByRole("button", { name: /^Walking$/i }));
+    await waitFor(() => {
+      expect(adapter.vault.updateScheduleEntryTravelMode).toHaveBeenCalledWith({
+        entryId: "e-b",
+        travelModeOverride: "walking",
+      });
+    });
+
+    await waitFor(() => {
+      const updatedLegB = day1.querySelector('[data-leg-to-entry-id="e-b"]') as HTMLElement;
+      expect(updatedLegB).toHaveAttribute("data-leg-override", "true");
+      expect(updatedLegB).toHaveAttribute("data-leg-mode", "walking");
+      expect(updatedLegB).toHaveTextContent("18 min · 1.5 km");
+      // Day total updates immediately: 18 + 5 = 23 min, 1.5 + 1.4 = 2.9 km
+      expect(within(day1).getByTestId("day-travel-summary")).toHaveTextContent("23 min · 2.9 km");
+    });
+
+    // Switch Trip default travel mode in Schedule sub-header to Transit -> non-overridden leg (e-c) updates, overridden leg (e-b) stays Walking
+    const modeSwitcher = within(board).getByTestId("schedule-travel-mode-switcher");
+    await fireEvent.click(within(modeSwitcher).getByRole("button", { name: /^Transit$/i }));
+    await waitFor(() => {
+      expect(adapter.vault.updateTrip).toHaveBeenCalledWith(
+        expect.objectContaining({ defaultTravelMode: "transit" }),
+      );
+      expect(day1.querySelector('[data-leg-to-entry-id="e-c"]')).toHaveTextContent("9 min · 1.6 km");
+      expect(day1.querySelector('[data-leg-to-entry-id="e-b"]')).toHaveTextContent("18 min · 1.5 km");
+      // Day total: 18 + 9 = 27 min, 1.5 + 1.6 = 3.1 km
+      expect(within(day1).getByTestId("day-travel-summary")).toHaveTextContent("27 min · 3.1 km");
+    });
+
+    // Reorder: move Nishiki Market (e-b) down after Gion (e-c) -> sequence becomes A -> C (transit) -> B (walking)
+    const entryBTile = day1.querySelector('[data-entry-id="e-b"]') as HTMLElement;
+    await fireEvent.click(within(entryBTile).getByRole("button", { name: /Move entry Nishiki Market down/i }));
+    await waitFor(() => {
+      expect(day1.querySelector('[data-leg-to-entry-id="e-c"]')).toHaveTextContent("15 min · 3.1 km");
+      expect(day1.querySelector('[data-leg-to-entry-id="e-b"]')).toHaveTextContent("15 min · 1.2 km");
+      // Day total: 15 + 15 = 30 min, 3.1 + 1.2 = 4.3 km
+      expect(within(day1).getByTestId("day-travel-summary")).toHaveTextContent("30 min · 4.3 km");
+    });
+
+    // Re-open e-b popover -> Escape dismisses & restores focus; then reopen and click Use trip default
+    const legBAfterReorder = day1.querySelector('[data-leg-to-entry-id="e-b"]') as HTMLElement;
+    await fireEvent.click(legBAfterReorder);
+    expect(await screen.findByTestId("travel-leg-popover")).toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("travel-leg-popover")).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(legBAfterReorder);
+    });
+
+    await fireEvent.click(legBAfterReorder);
+    const popover2 = await screen.findByTestId("travel-leg-popover");
+    await fireEvent.click(within(popover2).getByRole("button", { name: /Use trip default \(Transit\)/i }));
+    await waitFor(() => {
+      expect(adapter.vault.updateScheduleEntryTravelMode).toHaveBeenCalledWith({
+        entryId: "e-b",
+        travelModeOverride: null,
+      });
+      expect(day1.querySelector('[data-leg-to-entry-id="e-b"]')).not.toHaveAttribute("data-leg-override");
+    });
   });
 });

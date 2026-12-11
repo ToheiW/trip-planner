@@ -829,6 +829,16 @@ export class CanvasController implements CanvasInteraction {
         this.closeGroupEditor();
         return true;
       }
+      const escapeActiveEl = typeof document !== "undefined" ? document.activeElement : null;
+      if (isEditableTarget(escapeActiveEl) || isEditableTarget(event.target ?? null)) {
+        return false;
+      }
+      if (this.hasSelection) {
+        event.preventDefault?.();
+        this.selectedCardId = null;
+        this.selectedGroupId = null;
+        return true;
+      }
       return false;
     }
 

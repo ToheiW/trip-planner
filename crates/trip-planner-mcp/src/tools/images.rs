@@ -22,6 +22,7 @@ use crate::protocol::{
     parse_tool_args, ToolAnnotations, ToolCallResult, ToolDefinition, ToolError,
 };
 
+use super::budget::resolve_trip_currency;
 use super::canvas::CanvasCardView;
 use super::{ToolContext, ToolRegistry};
 
@@ -363,7 +364,8 @@ fn handle_attach_card_image(
     let updated = ctx
         .vault
         .attach_card_image_bytes(&args.card_id, preloaded, validated_fit)?;
-    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated);
+    let currency = resolve_trip_currency(ctx.vault, &updated.trip_id);
+    let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated, &currency);
     ToolCallResult::json(&json!({ "card": view }))
 }
 

@@ -1,7 +1,91 @@
+export type TravelMode = "driving" | "transit" | "walking";
+export type DistanceUnit = "km" | "mi";
+
+export interface Location {
+  name: string;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+export interface LocationSearchRegion {
+  centerLat: number;
+  centerLng: number;
+  spanLatDelta: number;
+  spanLngDelta: number;
+}
+
+export interface LocationSearchResult {
+  name: string;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+export type RouteSource =
+  | "same_spot"
+  | "cache"
+  | "mapkit"
+  | "straight_line_fallback";
+
+export interface RoutePairQuery {
+  originLat: number;
+  originLng: number;
+  destLat: number;
+  destLng: number;
+  travelMode: TravelMode;
+}
+
+export interface RouteEstimate {
+  originLatE5: number;
+  originLngE5: number;
+  destLatE5: number;
+  destLngE5: number;
+  travelMode: TravelMode;
+  distanceMeters: number;
+  durationSeconds: number | null;
+  source: RouteSource;
+  fetchedAt: string | null;
+}
+
+export interface TravelLeg {
+  dayId: string;
+  fromEntryId: string;
+  fromTitle: string;
+  fromSectionId: string;
+  toEntryId: string;
+  toTitle: string;
+  toSectionId: string;
+  crossesSection: boolean;
+  origin: Location;
+  destination: Location;
+  travelMode: TravelMode;
+  isModeOverride: boolean;
+  distanceMeters: number;
+  durationSeconds: number | null;
+  isEstimate: boolean;
+  isSameSpot: boolean;
+}
+
+export interface DayTravelSummary {
+  dayId: string;
+  legCount: number;
+  totalDistanceMeters: number;
+  totalDurationSeconds: number;
+  routedLegCount: number;
+  estimatedLegCount: number;
+  hasEstimates: boolean;
+  legs: TravelLeg[];
+}
+
 export interface Trip {
   id: string;
   title: string;
   startDate: string | null;
+  currency: string;
+  budgetMinor: number | null;
+  defaultTravelMode?: TravelMode;
+  distanceUnit?: DistanceUnit;
   cameraX: number;
   cameraY: number;
   cameraZoom: number;
@@ -17,6 +101,11 @@ export interface ScheduleEntry {
   cardId: string | null;
   title: string | null;
   notes: string | null;
+  priceMinMinor?: number | null;
+  priceMaxMinor?: number | null;
+  categoryId?: string | null;
+  location?: Location | null;
+  travelModeOverride?: TravelMode | null;
   sortOrder: number;
   linkedCard?: Card | null;
 }
@@ -51,6 +140,10 @@ export interface CreateTripInput {
   title: string;
   startDate: string | null;
   dayCount?: number;
+  currency?: string;
+  budgetMinor?: number | null;
+  defaultTravelMode?: TravelMode;
+  distanceUnit?: DistanceUnit;
 }
 
 export type TrimDaysMode = "move_to_last_day_all_day" | "delete_entries";
@@ -61,24 +154,46 @@ export interface UpdateTripInput {
   startDate: string | null;
   dayCount?: number;
   trimMode?: TrimDaysMode;
+  currency?: string;
+  budgetMinor?: number | null;
+  defaultTravelMode?: TravelMode;
+  distanceUnit?: DistanceUnit;
 }
 
 export interface CreateStandaloneEntryInput {
   sectionId: string;
   title: string;
   notes: string | null;
+  priceMinMinor?: number | null;
+  priceMaxMinor?: number | null;
+  categoryId?: string | null;
+  location?: Location | null;
+  travelModeOverride?: TravelMode | null;
 }
 
 export interface CreateLinkedEntryInput {
   sectionId: string;
   cardId: string;
   notes?: string | null;
+  priceMinMinor?: number | null;
+  priceMaxMinor?: number | null;
+  travelModeOverride?: TravelMode | null;
 }
 
 export interface UpdateScheduleEntryInput {
   id: string;
   title?: string | null;
   notes: string | null;
+  priceMinMinor?: number | null;
+  priceMaxMinor?: number | null;
+  categoryId?: string | null;
+  location?: Location | null;
+  travelModeOverride?: TravelMode | null;
+}
+
+export interface UpdateScheduleEntryTravelModeInput {
+  entryId: string;
+  travelModeOverride: TravelMode | null;
 }
 
 export type DeleteCardMode = "delete_entries" | "detach_entries";
@@ -105,6 +220,9 @@ export interface Card {
   title: string | null;
   notes: string | null;
   sourceUrl: string | null;
+  priceMinMinor?: number | null;
+  priceMaxMinor?: number | null;
+  location?: Location | null;
   imagePath: string | null;
   imageFit: "fill" | "fit";
   posX: number;
@@ -121,6 +239,9 @@ export interface CreateCardInput {
   notes?: string | null;
   sourceUrl?: string | null;
   categoryId?: string | null;
+  priceMinMinor?: number | null;
+  priceMaxMinor?: number | null;
+  location?: Location | null;
   posX: number;
   posY: number;
 }
@@ -131,11 +252,25 @@ export interface UpdateCardInput {
   notes: string | null;
   sourceUrl: string | null;
   categoryId?: string | null;
+  priceMinMinor?: number | null;
+  priceMaxMinor?: number | null;
+  location?: Location | null;
+}
+
+export interface UpdateCardLocationInput {
+  cardId: string;
+  location: Location | null;
 }
 
 export interface UpdateCardCategoryInput {
   cardId: string;
   categoryId: string | null;
+}
+
+export interface UpdateCardPriceInput {
+  cardId: string;
+  priceMinMinor: number | null;
+  priceMaxMinor: number | null;
 }
 
 export interface UpdateCardPositionInput {
@@ -280,5 +415,6 @@ export interface MoveCardInput {
 export interface ExportItineraryInput {
   tripId: string;
   includeBackupIdeas: boolean;
+  includeBudget?: boolean;
   defaultFilename?: string;
 }

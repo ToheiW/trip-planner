@@ -14,15 +14,24 @@ import type {
   CreateStandaloneEntryInput,
   CreateTripInput,
   DeleteCardMode,
+  DistanceUnit,
   Group,
+  Location,
+  LocationSearchRegion,
+  LocationSearchResult,
   MoveCardInput,
   MoveGroupInput,
   MoveScheduleEntryInput,
+  RouteEstimate,
+  RoutePairQuery,
   ScheduleDay,
+  TravelLeg,
+  TravelMode,
   Trip,
   TripSnapshot,
   UpdateCardImageFitInput,
   UpdateCardInput,
+  UpdateCardPriceInput,
   UpdateCategoryInput,
   UpdateGroupInput,
   UpdateScheduleEntryInput,
@@ -30,6 +39,25 @@ import type {
   UpdateTripInput,
   WorkspaceTab,
 } from "../domain/types";
+import {
+  computeScheduleBudget,
+  DEFAULT_TRIP_CURRENCY,
+  type DayBudgetSummary,
+  type SectionBudgetSummary,
+  type TripBudgetSummary,
+} from "../domain/budget";
+import {
+  computeTripLocationRegion,
+  computeTripTravelSummaries,
+  DEFAULT_DISTANCE_UNIT,
+  DEFAULT_TRAVEL_MODE,
+  haversineMeters,
+  resolveEffectiveEntryLocation,
+  routeCacheKeyString,
+  routeEstimateKey,
+  SAME_SPOT_THRESHOLD_METERS,
+} from "../domain/location";
+import type { DayTravelSummary } from "../domain/types";
 import { formatCardDayBadge } from "../domain/scheduleFormat";
 import {
   clampCardImageHeight,
@@ -114,11 +142,24 @@ export class VaultState {
   activeCanvasCategoryFilter = $state<CanvasCategoryFilter>(null);
   pendingCanvasFocusCardId = $state<string | null>(null);
   highlightedEntryId = $state<string | null>(null);
+  routeCache = $state<Map<string, RouteEstimate>>(new Map());
+  inFlightRouteKeys = $state<Set<string>>(new Set());
 
   private canvasCameraByTrip = new Map<string, { panX: number; panY: number; zoom: number }>();
 
   private requestSequence = 0;
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private routeQueue: Array<{
+    key: string;
+    query: RoutePairQuery;
+    scope: "schedule" | "canvas";
+  }> = [];
+  private queuedRouteKeys = new Set<string>();
+  private failedRouteKeys = new Set<string>();
+  private activeRouteFetches = 0;
+  private routeQueueTimer: ReturnType<typeof setTimeout> | null = null;
+  private routeGeneration = 0;
+  private static readonly MAX_CONCURRENT_ROUTES = 2;
   private previews = new Set<{ cancel(): void }>();
   private activeInlineEdits = new Set<string>();
   private unsubscribeVaultChanged: (() => void) | null = null;
@@ -133,6 +174,14 @@ export class VaultState {
 
   get activeTrip(): Trip | null {
     return this.trips.find((trip) => trip.id === this.activeTripId) ?? null;
+  }
+
+  get defaultTravelMode(): TravelMode {
+    return this.activeTrip?.defaultTravelMode ?? DEFAULT_TRAVEL_MODE;
+  }
+
+  get distanceUnit(): DistanceUnit {
+    return this.activeTrip?.distanceUnit ?? DEFAULT_DISTANCE_UNIT;
   }
 
   get rootCards(): Card[] {
@@ -164,6 +213,383 @@ export class VaultState {
   categoryMap = $derived.by((): Map<string, Category> => {
     return new Map(this.categories.map((category) => [category.id, category]));
   });
+
+  budgetSummary = $derived.by((): TripBudgetSummary => {
+    return computeScheduleBudget(
+      this.scheduleDays,
+      this.categories,
+      this.activeTrip?.currency ?? DEFAULT_TRIP_CURRENCY,
+      this.activeTrip?.budgetMinor ?? null,
+    );
+  });
+
+  dayBudgetMap = $derived.by((): Map<string, DayBudgetSummary> => {
+    return new Map(this.budgetSummary.days.map((day) => [day.dayId, day]));
+  });
+
+  sectionBudgetMap = $derived.by((): Map<string, SectionBudgetSummary> => {
+    const map = new Map<string, SectionBudgetSummary>();
+    for (const day of this.budgetSummary.days) {
+      for (const section of day.sections) {
+        map.set(section.sectionId, section);
+      }
+    }
+    return map;
+  });
+
+  hasLocatedCards = $derived.by((): boolean => {
+    return this.cards.some((card) => Boolean(card.location));
+  });
+
+  tripLocationRegion = $derived.by((): LocationSearchRegion | null => {
+    const locations: Location[] = [];
+    for (const card of this.cards) {
+      if (card.location) locations.push(card.location);
+    }
+    for (const day of this.scheduleDays) {
+      for (const section of day.sections) {
+        for (const entry of section.entries) {
+          if (entry.cardId === null && entry.location) {
+            locations.push(entry.location);
+          }
+        }
+      }
+    }
+    return computeTripLocationRegion(locations);
+  });
+
+  dayTravelSummaryMap = $derived.by((): Map<string, DayTravelSummary> => {
+    const summaries = computeTripTravelSummaries(
+      this.scheduleDays,
+      this.defaultTravelMode,
+      this.routeCache,
+    );
+    return new Map(summaries.map((summary) => [summary.dayId, summary]));
+  });
+
+  scheduleTravelLegsMap = $derived.by((): Map<string, TravelLeg> => {
+    const map = new Map<string, TravelLeg>();
+    for (const summary of this.dayTravelSummaryMap.values()) {
+      for (const leg of summary.legs) {
+        map.set(leg.toEntryId, leg);
+      }
+    }
+    return map;
+  });
+
+  getRouteEstimate(
+    origin: Location,
+    destination: Location,
+    mode: TravelMode = this.defaultTravelMode,
+  ): RouteEstimate | null {
+    const key = routeCacheKeyString(
+      origin.latitude,
+      origin.longitude,
+      destination.latitude,
+      destination.longitude,
+      mode,
+    );
+    return this.routeCache.get(key) ?? null;
+  }
+
+  isRouteResolving(
+    origin: Location,
+    destination: Location,
+    mode: TravelMode = this.defaultTravelMode,
+  ): boolean {
+    const key = routeCacheKeyString(
+      origin.latitude,
+      origin.longitude,
+      destination.latitude,
+      destination.longitude,
+      mode,
+    );
+    return this.inFlightRouteKeys.has(key);
+  }
+
+  searchLocations(
+    query: string,
+    region: LocationSearchRegion | null = this.tripLocationRegion,
+  ): Promise<LocationSearchResult[]> {
+    if (!this.services.maps) return Promise.resolve([]);
+    return this.services.maps.searchLocations(query, region);
+  }
+
+  async hydrateCachedRoutes(queries: readonly RoutePairQuery[]): Promise<void> {
+    if (!this.services.maps || this.disposed || queries.length === 0) return;
+
+    const toFetch: RoutePairQuery[] = [];
+    const seen = new Set<string>();
+    for (const query of queries) {
+      const dist = haversineMeters(
+        query.originLat,
+        query.originLng,
+        query.destLat,
+        query.destLng,
+      );
+      if (dist < SAME_SPOT_THRESHOLD_METERS) continue;
+      const key = routeCacheKeyString(
+        query.originLat,
+        query.originLng,
+        query.destLat,
+        query.destLng,
+        query.travelMode,
+      );
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cached = this.routeCache.get(key);
+      if (cached && cached.source !== "straight_line_fallback") continue;
+      toFetch.push(query);
+    }
+
+    if (toFetch.length === 0) return;
+
+    const generation = this.routeGeneration;
+    try {
+      const hits = await this.services.maps.getCachedRoutes(toFetch);
+      if (this.disposed || generation !== this.routeGeneration) return;
+      if (hits.length > 0) {
+        const nextCache = new Map(this.routeCache);
+        for (const est of hits) {
+          nextCache.set(routeEstimateKey(est), est);
+        }
+        this.routeCache = nextCache;
+      }
+    } catch {
+      // Fall back quietly to straight-line estimates if cache hydration fails.
+    }
+  }
+
+  clearCanvasRouteQueue(): void {
+    if (this.routeQueue.length > 0) {
+      const remaining: typeof this.routeQueue = [];
+      for (const item of this.routeQueue) {
+        if (item.scope === "canvas") {
+          this.queuedRouteKeys.delete(item.key);
+        } else {
+          remaining.push(item);
+        }
+      }
+      this.routeQueue = remaining;
+    }
+    if (this.routeQueue.length === 0 && this.routeQueueTimer) {
+      clearTimeout(this.routeQueueTimer);
+      this.routeQueueTimer = null;
+    }
+  }
+
+  replaceCanvasRouteQueue(
+    queries: readonly RoutePairQuery[],
+    options: { debounceMs?: number } = {},
+  ): void {
+    this.clearCanvasRouteQueue();
+    if (!this.services.maps || this.disposed || queries.length === 0) return;
+    this.enqueueRoutes(queries, "canvas", {
+      priority: "high",
+      debounceMs: options.debounceMs ?? 0,
+    });
+  }
+
+  queueRouteResolutions(
+    queries: readonly RoutePairQuery[],
+    options: { priority?: "high" | "normal"; debounceMs?: number } = {},
+  ): void {
+    this.enqueueRoutes(queries, "schedule", options);
+  }
+
+  private enqueueRoutes(
+    queries: readonly RoutePairQuery[],
+    scope: "schedule" | "canvas",
+    options: { priority?: "high" | "normal"; debounceMs?: number } = {},
+  ): void {
+    if (!this.services.maps || this.disposed || queries.length === 0) return;
+
+    const priority = options.priority ?? "normal";
+    const toAdd: Array<{
+      key: string;
+      query: RoutePairQuery;
+      scope: "schedule" | "canvas";
+    }> = [];
+    let promoted = false;
+
+    for (const query of queries) {
+      const dist = haversineMeters(
+        query.originLat,
+        query.originLng,
+        query.destLat,
+        query.destLng,
+      );
+      if (dist < SAME_SPOT_THRESHOLD_METERS) continue;
+
+      const key = routeCacheKeyString(
+        query.originLat,
+        query.originLng,
+        query.destLat,
+        query.destLng,
+        query.travelMode,
+      );
+      const cached = this.routeCache.get(key);
+      if (cached && cached.source !== "straight_line_fallback") continue;
+      if (this.failedRouteKeys.has(key)) continue;
+      if (this.inFlightRouteKeys.has(key)) continue;
+      if (this.queuedRouteKeys.has(key)) {
+        if (priority === "high") {
+          const idx = this.routeQueue.findIndex((item) => item.key === key);
+          if (idx > 0) {
+            const [item] = this.routeQueue.splice(idx, 1);
+            this.routeQueue.unshift(item);
+            promoted = true;
+          }
+        }
+        continue;
+      }
+
+      this.queuedRouteKeys.add(key);
+      toAdd.push({ key, query, scope });
+    }
+
+    if (toAdd.length > 0) {
+      if (priority === "high") {
+        this.routeQueue.unshift(...toAdd);
+      } else {
+        this.routeQueue.push(...toAdd);
+      }
+    }
+
+    if (this.routeQueue.length === 0) return;
+
+    const debounceMs = options.debounceMs ?? 0;
+    if (debounceMs > 0) {
+      if (toAdd.length > 0 || promoted || this.routeQueueTimer === null) {
+        if (this.routeQueueTimer) clearTimeout(this.routeQueueTimer);
+        this.routeQueueTimer = setTimeout(() => {
+          this.routeQueueTimer = null;
+          this.pumpRouteQueue();
+        }, debounceMs);
+      }
+    } else {
+      this.pumpRouteQueue();
+    }
+  }
+
+  private pumpRouteQueue(): void {
+    if (this.disposed || !this.services.maps) return;
+    if (this.previews.size > 0) return;
+
+    const maps = this.services.maps;
+    const generation = this.routeGeneration;
+
+    while (
+      this.activeRouteFetches < VaultState.MAX_CONCURRENT_ROUTES &&
+      this.routeQueue.length > 0
+    ) {
+      const next = this.routeQueue.shift();
+      if (!next) break;
+      this.queuedRouteKeys.delete(next.key);
+
+      const cached = this.routeCache.get(next.key);
+      if (
+        (cached && cached.source !== "straight_line_fallback") ||
+        this.failedRouteKeys.has(next.key) ||
+        this.inFlightRouteKeys.has(next.key)
+      ) {
+        continue;
+      }
+
+      this.activeRouteFetches += 1;
+      const nextInFlight = new Set(this.inFlightRouteKeys);
+      nextInFlight.add(next.key);
+      this.inFlightRouteKeys = nextInFlight;
+
+      void maps
+        .resolveRoute(next.query)
+        .then((estimate) => {
+          if (this.disposed || generation !== this.routeGeneration) return;
+          if (estimate.source === "straight_line_fallback") {
+            this.failedRouteKeys.add(next.key);
+          } else {
+            const nextCache = new Map(this.routeCache);
+            nextCache.set(routeEstimateKey(estimate), estimate);
+            this.routeCache = nextCache;
+          }
+        })
+        .catch(() => {
+          if (this.disposed || generation !== this.routeGeneration) return;
+          this.failedRouteKeys.add(next.key);
+        })
+        .finally(() => {
+          if (generation === this.routeGeneration) {
+            this.activeRouteFetches = Math.max(0, this.activeRouteFetches - 1);
+            const cleaned = new Set(this.inFlightRouteKeys);
+            cleaned.delete(next.key);
+            this.inFlightRouteKeys = cleaned;
+            if (!this.disposed) {
+              this.pumpRouteQueue();
+            }
+          }
+        });
+    }
+  }
+
+  private collectScheduleRouteQueries(): RoutePairQuery[] {
+    const queries: RoutePairQuery[] = [];
+    const defaultMode = this.defaultTravelMode;
+    for (const day of this.scheduleDays) {
+      let prev: Location | null = null;
+      for (const section of day.sections) {
+        for (const entry of section.entries) {
+          const loc = resolveEffectiveEntryLocation(entry);
+          if (!loc) continue;
+          if (prev) {
+            const dist = haversineMeters(
+              prev.latitude,
+              prev.longitude,
+              loc.latitude,
+              loc.longitude,
+            );
+            if (dist >= SAME_SPOT_THRESHOLD_METERS) {
+              queries.push({
+                originLat: prev.latitude,
+                originLng: prev.longitude,
+                destLat: loc.latitude,
+                destLng: loc.longitude,
+                travelMode: entry.travelModeOverride ?? defaultMode,
+              });
+            }
+          }
+          prev = loc;
+        }
+      }
+    }
+    return queries;
+  }
+
+  async hydrateTripRoutes(options: { resolveMissing?: boolean } = {}): Promise<void> {
+    if (!this.services.maps || this.disposed) return;
+    const queries = this.collectScheduleRouteQueries();
+    if (queries.length === 0) return;
+
+    const generation = this.routeGeneration;
+    await this.hydrateCachedRoutes(queries);
+
+    if (options.resolveMissing !== false && !this.disposed && generation === this.routeGeneration) {
+      this.queueRouteResolutions(queries, { priority: "normal" });
+    }
+  }
+
+  private resetRouteState(): void {
+    this.routeGeneration += 1;
+    if (this.routeQueueTimer) {
+      clearTimeout(this.routeQueueTimer);
+      this.routeQueueTimer = null;
+    }
+    this.routeQueue = [];
+    this.queuedRouteKeys.clear();
+    this.failedRouteKeys.clear();
+    this.activeRouteFetches = 0;
+    this.routeCache = new Map();
+    this.inFlightRouteKeys = new Set();
+  }
 
   cardScheduleMap = $derived.by((): Map<string, CardScheduleSummary> => {
     const entries = new Map<string, { days: number[]; count: number; dayId: string; entryId: string }>();
@@ -358,6 +784,7 @@ export class VaultState {
         this.categories = snapshot.categories ?? [];
         this.scheduleDays = snapshot.scheduleDays;
         this.loadedTripId = currentActiveTripId;
+        void this.hydrateTripRoutes();
         if (
           this.activeCanvasCategoryFilter === "uncategorized" &&
           !this.cards.some((card) => card.categoryId === null)
@@ -414,9 +841,11 @@ export class VaultState {
     this.categories = snapshot.categories ?? [];
     this.scheduleDays = snapshot.scheduleDays;
     this.loadedTripId = tripId;
+    void this.hydrateTripRoutes();
   }
 
   private clearActiveTripState(): void {
+    this.resetRouteState();
     this.cards = [];
     this.groups = [];
     this.categories = [];
@@ -432,6 +861,7 @@ export class VaultState {
     const days = await this.services.vault.getTripScheduleDays(tripId);
     if (sequence !== this.requestSequence || tripId !== this.activeTripId) return;
     this.scheduleDays = days;
+    void this.hydrateTripRoutes();
   }
 
   async reloadCanvas(tripId = this.activeTripId): Promise<void> {
@@ -565,6 +995,11 @@ export class VaultState {
       const affectedLinked = this.cards.some(
         (card) => card.categoryId === categoryId && this.cardScheduleMap.has(card.id),
       );
+      const affectedStandalone = this.scheduleDays.some((day) =>
+        day.sections.some((section) =>
+          section.entries.some((entry) => entry.cardId === null && entry.categoryId === categoryId),
+        ),
+      );
       await this.services.vault.deleteCategory(categoryId);
       this.categories = this.categories.filter((category) => category.id !== categoryId);
       this.cards = this.cards.map((card) =>
@@ -573,7 +1008,7 @@ export class VaultState {
       if (this.activeCanvasCategoryFilter === categoryId) {
         this.activeCanvasCategoryFilter = null;
       }
-      if (affectedLinked) await this.reloadSchedule();
+      if (affectedLinked || affectedStandalone) await this.reloadSchedule();
     } finally {
       endMutation();
     }
@@ -584,6 +1019,74 @@ export class VaultState {
       () => this.services.vault.updateCardCategory({ cardId, categoryId }),
       cardId,
     );
+  }
+
+  updateCardPrice(input: UpdateCardPriceInput): Promise<Card> {
+    return this.replaceCardAndSync(
+      () => this.services.vault.updateCardPrice(input),
+      input.cardId,
+    );
+  }
+
+  async updateCardLocation(
+    cardId: string,
+    location: Location | null,
+    options: { autoFillTitle?: boolean } = {},
+  ): Promise<Card> {
+    const existing = this.cards.find((candidate) => candidate.id === cardId);
+    const shouldAutoFill =
+      Boolean(options.autoFillTitle) &&
+      location !== null &&
+      existing !== undefined &&
+      (!existing.title || !existing.title.trim());
+
+    if (shouldAutoFill && existing) {
+      return this.updateCard({
+        id: cardId,
+        title: location.name,
+        notes: existing.notes,
+        sourceUrl: existing.sourceUrl,
+        location,
+      });
+    }
+
+    return this.replaceCardAndSync(
+      () => this.services.vault.updateCardLocation({ cardId, location }),
+      cardId,
+    );
+  }
+
+  async updateScheduleEntryTravelMode(
+    entryId: string,
+    travelModeOverride: TravelMode | null,
+  ): Promise<void> {
+    const end = this.beginLocalMutation();
+    try {
+      await this.services.vault.updateScheduleEntryTravelMode({
+        entryId,
+        travelModeOverride,
+      });
+      await this.reloadSchedule();
+    } finally {
+      end();
+    }
+  }
+
+  async setTripDefaultTravelMode(mode: TravelMode): Promise<Trip | null> {
+    const trip = this.activeTrip;
+    if (!trip) return null;
+    if (this.defaultTravelMode === mode) return trip;
+    const result = await this.updateTrip({
+      id: trip.id,
+      title: trip.title,
+      startDate: trip.startDate,
+      dayCount: trip.dayCount,
+      currency: trip.currency,
+      budgetMinor: trip.budgetMinor,
+      defaultTravelMode: mode,
+      distanceUnit: trip.distanceUnit,
+    });
+    return result.status === "updated" ? result.trip : null;
   }
 
   async addDay(tripId = this.requireTripId()): Promise<ScheduleDay> {
@@ -910,6 +1413,9 @@ export class VaultState {
       }
       active = false;
       this.previews.delete(session);
+      if (this.previews.size === 0 && this.routeQueue.length > 0) {
+        this.pumpRouteQueue();
+      }
       if (shouldFlush) this.flushPendingExternalReload();
     };
     this.previews.add(session);
@@ -983,13 +1489,24 @@ export class VaultState {
   resolveImageSrc(path: string): string { return this.services.desktop.resolveImageSrc(path); }
   openExternalUrl(url: string): Promise<void> { return this.services.desktop.openExternalUrl(url); }
   onNativeFileDrop(handler: (paths: string[], position: { x: number; y: number }) => void): () => void { return this.services.desktop.onNativeFileDrop?.(handler) ?? (() => {}); }
-  async saveItineraryHtml(includeBackupIdeas: boolean): Promise<string | null> {
+  async saveItineraryHtml(includeBackupIdeas: boolean, includeBudget = false): Promise<string | null> {
     const trip = this.activeTrip;
     if (!trip) throw new Error("No active Trip");
     const slug = trip.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    return this.services.itinerary.saveItineraryHtml({ tripId: trip.id, includeBackupIdeas, defaultFilename: `${slug || "itinerary"}.html` });
+    return this.services.itinerary.saveItineraryHtml({
+      tripId: trip.id,
+      includeBackupIdeas,
+      includeBudget,
+      defaultFilename: `${slug || "itinerary"}.html`,
+    });
   }
-  async printItineraryPdf(includeBackupIdeas: boolean): Promise<void> { await this.services.itinerary.printItineraryPdf({ tripId: this.requireTripId(), includeBackupIdeas }); }
+  async printItineraryPdf(includeBackupIdeas: boolean, includeBudget = false): Promise<void> {
+    await this.services.itinerary.printItineraryPdf({
+      tripId: this.requireTripId(),
+      includeBackupIdeas,
+      includeBudget,
+    });
+  }
 
   private requireTripId(): string {
     if (!this.activeTripId) throw new Error("No active Trip");
@@ -1005,5 +1522,6 @@ export class VaultState {
     this.unsubscribeVaultChanged = null;
     this.clearHighlight();
     this.cancelPreviews();
+    this.resetRouteState();
   }
 }

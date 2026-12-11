@@ -50,6 +50,7 @@ pub fn run() {
             commands::create_standalone_entry,
             commands::create_linked_entry,
             commands::update_schedule_entry,
+            commands::update_schedule_entry_travel_mode,
             commands::delete_schedule_entry,
             commands::move_schedule_entry,
             commands::update_trip_camera,
@@ -57,6 +58,11 @@ pub fn run() {
             commands::create_card,
             commands::update_card,
             commands::update_card_category,
+            commands::update_card_price,
+            commands::update_card_location,
+            commands::search_locations,
+            commands::get_cached_routes,
+            commands::resolve_route,
             commands::update_card_position,
             commands::delete_card,
             commands::create_card_from_image_bytes,
@@ -168,6 +174,10 @@ mod tests {
                 title: "Palawan".into(),
                 start_date: None,
                 day_count: Some(2),
+                currency: None,
+                budget_minor: None,
+                default_travel_mode: None,
+                distance_unit: None,
             })
             .unwrap();
         assert!(!poll_vault_version_changed(&desktop_vault, &mut last_version));
@@ -180,6 +190,9 @@ mod tests {
                 notes: None,
                 source_url: None,
                 category_id: None,
+                price_min_minor: None,
+                price_max_minor: None,
+                location: None,
                 pos_x: 80.0,
                 pos_y: 80.0,
             })

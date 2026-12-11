@@ -1,6 +1,8 @@
+pub mod budget;
 pub mod canvas;
 pub mod categories;
 pub mod images;
+pub mod locations;
 pub mod schedule;
 pub mod trips;
 
@@ -38,6 +40,7 @@ impl ToolRegistry {
         canvas::register(&mut registry);
         schedule::register(&mut registry);
         images::register(&mut registry);
+        locations::register(&mut registry);
         registry
     }
 

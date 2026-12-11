@@ -4,6 +4,7 @@
   import { CanvasController } from "../canvas/CanvasController.svelte";
   import { setCanvasContext } from "../canvas/canvasContext";
   import { createDomCanvasGeometry } from "../canvas/geometry";
+  import type { Card, Group, RoutePairQuery } from "../domain/types";
   import { useVault } from "../state/vaultContext";
   import CanvasLightbox from "./CanvasLightbox.svelte";
   import CanvasToolbar from "./CanvasToolbar.svelte";
@@ -42,6 +43,121 @@
   function hasDraggedFiles(event: DragEvent): boolean {
     return Array.from(event.dataTransfer?.types ?? []).includes("Files");
   }
+
+  function resolveCardWorldRect(
+    card: Card,
+    groupMap: ReadonlyMap<string, Group>,
+  ): { minX: number; minY: number; maxX: number; maxY: number } {
+    const approxHeight = card.imagePath ? card.imageHeight + 120 : 140;
+    if (!card.groupId) {
+      return {
+        minX: card.posX,
+        minY: card.posY,
+        maxX: card.posX + card.width,
+        maxY: card.posY + approxHeight,
+      };
+    }
+    let current = groupMap.get(card.groupId) ?? null;
+    const visited = new Set<string>();
+    while (current?.parentGroupId && !visited.has(current.id)) {
+      visited.add(current.id);
+      const parent = groupMap.get(current.parentGroupId) ?? null;
+      if (!parent) break;
+      current = parent;
+    }
+    const baseX = current?.posX ?? card.posX;
+    const baseY = current?.posY ?? card.posY;
+    const baseWidth = current?.wrapWidth ?? Math.max(card.width, 320);
+    return {
+      minX: baseX,
+      minY: baseY,
+      maxX: baseX + baseWidth,
+      maxY: baseY + approxHeight + 80,
+    };
+  }
+
+  $effect(() => {
+    const selectedCardId = controller.selectedCardId;
+    const gestureKind = controller.gestureKind;
+    const travelMode = vault.defaultTravelMode;
+    const cards = vault.cards;
+    const groups = vault.groups;
+    const panX = controller.panX;
+    const panY = controller.panY;
+    const zoom = controller.zoom;
+
+    if (!selectedCardId || gestureKind !== "idle") {
+      untrack(() => vault.clearCanvasRouteQueue());
+      return;
+    }
+    const anchor = cards.find((candidate) => candidate.id === selectedCardId);
+    if (!anchor?.location) {
+      untrack(() => vault.clearCanvasRouteQueue());
+      return;
+    }
+
+    const targets = cards.filter(
+      (candidate) => candidate.id !== anchor.id && Boolean(candidate.location),
+    );
+    if (targets.length === 0) {
+      untrack(() => vault.clearCanvasRouteQueue());
+      return;
+    }
+
+    const surfaceRect = canvasSurfaceEl?.getBoundingClientRect();
+    const hasViewportRect =
+      surfaceRect !== undefined &&
+      surfaceRect.width > 0 &&
+      surfaceRect.height > 0;
+
+    const visibleQueries: RoutePairQuery[] = [];
+    const offscreenQueries: RoutePairQuery[] = [];
+
+    if (hasViewportRect && zoom > 0) {
+      const viewMinX = -panX / zoom;
+      const viewMinY = -panY / zoom;
+      const viewMaxX = (surfaceRect.width - panX) / zoom;
+      const viewMaxY = (surfaceRect.height - panY) / zoom;
+      const groupMap = new Map(groups.map((group) => [group.id, group]));
+
+      for (const target of targets) {
+        const rect = resolveCardWorldRect(target, groupMap);
+        const isVisible =
+          rect.maxX >= viewMinX &&
+          rect.minX <= viewMaxX &&
+          rect.maxY >= viewMinY &&
+          rect.minY <= viewMaxY;
+        const query: RoutePairQuery = {
+          originLat: anchor.location.latitude,
+          originLng: anchor.location.longitude,
+          destLat: target.location!.latitude,
+          destLng: target.location!.longitude,
+          travelMode,
+        };
+        if (isVisible) {
+          visibleQueries.push(query);
+        } else {
+          offscreenQueries.push(query);
+        }
+      }
+    } else {
+      for (const target of targets) {
+        visibleQueries.push({
+          originLat: anchor.location.latitude,
+          originLng: anchor.location.longitude,
+          destLat: target.location!.latitude,
+          destLng: target.location!.longitude,
+          travelMode,
+        });
+      }
+    }
+
+    const orderedQueries = [...visibleQueries, ...offscreenQueries];
+    untrack(() => {
+      void vault.hydrateCachedRoutes(orderedQueries);
+      vault.replaceCanvasRouteQueue(orderedQueries, { debounceMs: 200 });
+    });
+  });
 
   $effect(() => {
     const focusCardId = vault.pendingCanvasFocusCardId;
@@ -109,6 +225,7 @@
       window.removeEventListener("pointercancel", handlePointerCancel);
       window.removeEventListener("blur", handleWindowBlur);
       unlistenDrop();
+      vault.clearCanvasRouteQueue();
       controller.dispose();
     };
   });

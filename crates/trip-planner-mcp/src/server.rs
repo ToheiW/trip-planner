@@ -17,22 +17,37 @@ pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
 pub const SERVER_INSTRUCTIONS: &str = "\
-Trip Planner manages local-first Trips stored in a single Vault. Each Trip owns Trip-scoped Categories \
-(pre-seeded with Places to Go, Places to Eat, and Places to Stay; customizable with list_categories, \
-create_category, update_category, and non-destructive delete_category which resets affected Cards to \
-uncategorized), a free-form Canvas (color-coded Groups containing Cards and nested sub-Groups, plus \
-ungrouped Cards, each optionally assigned at most one Category via category_id independent of Groups), \
-and a chronological day-by-day Schedule (1-based days, Sections starting with All-Day, and Schedule \
-Entries linked to Cards or standalone). Prefer organizing Cards inside pastel Groups and classifying \
-them with Trip Categories, leave Canvas coordinates and pixel sizes to the server (root items are \
-auto-placed without overlapping or moving existing user items), inspect pasted screenshots on demand \
-with get_card_image when a Card has hasImage=true, link winning Cards into the Schedule, and export \
-shareable Itinerary HTML files to disk. Act directly without asking for confirmation when reading or \
-editing an existing Trip (creating, updating, or moving Cards, Groups, Categories, images, Schedule \
-Entries, Sections, or exporting HTML); only ask for user confirmation before creating a new Trip \
-(create_trip), deleting items (delete_card, delete_group, delete_category, delete_schedule_entry, \
-delete_section), or shortening a Trip with trim_mode=delete_entries. delete_trip is intentionally \
-omitted for safety.";
+Trip Planner manages local-first Trips stored in a single Vault. Each Trip owns a currency (3-letter \
+ISO code defaulting to CNY; changing currency relabels display without converting amounts), an optional \
+Budget spending cap, default_travel_mode (driving, transit, or walking; defaults to driving) and \
+distance_unit (km or mi; defaults to km), Trip-scoped Categories (pre-seeded with Places to Go, Places to Eat, and Places to \
+Stay; customizable with list_categories, create_category, update_category, and non-destructive \
+delete_category which resets affected Cards and standalone Schedule Entries to uncategorized), a \
+free-form Canvas (color-coded Groups containing Cards and nested sub-Groups, plus ungrouped Cards, each \
+optionally assigned at most one Category via category_id independent of Groups, an optional min-max \
+Price, and an optional mappable Location with name, optional address, and WGS-84 latitude/longitude), \
+and a chronological day-by-day Schedule (1-based days, Sections starting with All-Day, and \
+Schedule Entries linked to Cards or standalone). Use search_locations (backed by native macOS MapKit) \
+to find verified coordinates before attaching a Location to a Card or standalone Schedule Entry; linked \
+Schedule Entries automatically inherit their Card's Location (no per-entry Location override) and support \
+optional travel_mode_override for the incoming Travel Leg. All monetary inputs (budget, price_min, price_max) use \
+major-unit decimal numbers with up to 2 decimal places (never pre-multiplied by 100); providing \
+price_min alone sets an exact Price (min == max), 0 sets Free, and explicit null clears. Linked \
+Schedule Entries inherit their Card's Category and Price unless overridden per entry (pass \
+price_min=null to reset to inherit); standalone Schedule Entries support optional category_id, Location, and \
+Price. get_trip returns computed Section subtotals, day totals, overall Schedule total (with unpriced \
+counts), Budget status (within/straddling/over), per-Category breakdown in budgetSummary, and per-day \
+travelLegs and travelSummary (using cached SQLite routes with straight-line fallback). Prefer \
+organizing Cards inside pastel Groups and classifying them with Trip Categories, leave Canvas \
+coordinates and pixel sizes to the server (root items are auto-placed without overlapping or moving \
+existing user items), inspect pasted screenshots on demand with get_card_image when a Card has \
+hasImage=true, link winning Cards into the Schedule, and export shareable Itinerary HTML files to disk \
+(pass include_budget=true to include prices and budget rollups). Act directly without asking for \
+confirmation when reading or editing an existing Trip (creating, updating, or moving Cards, Groups, \
+Categories, images, Schedule Entries, Sections, or exporting HTML); only ask for user confirmation \
+before creating a new Trip (create_trip), deleting items (delete_card, delete_group, delete_category, \
+delete_schedule_entry, delete_section), or shortening a Trip with trim_mode=delete_entries. delete_trip \
+is intentionally omitted for safety.";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

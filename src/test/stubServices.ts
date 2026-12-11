@@ -1,10 +1,31 @@
 import { vi } from "vitest";
-import type { Card, Category, Group, ScheduleDay, Trip, TripSnapshot } from "../lib/domain/types";
-import type { DesktopOperations, FrontendServices, ItineraryOperations, VaultPersistence } from "../lib/platform/adapter";
+import type {
+  Card,
+  Category,
+  Group,
+  RouteEstimate,
+  RoutePairQuery,
+  ScheduleDay,
+  Trip,
+  TripSnapshot,
+} from "../lib/domain/types";
+import {
+  haversineMeters,
+  quantizeCoordE5,
+  SAME_SPOT_THRESHOLD_METERS,
+} from "../lib/domain/location";
+import type {
+  DesktopOperations,
+  FrontendServices,
+  ItineraryOperations,
+  MapOperations,
+  VaultPersistence,
+} from "../lib/platform/adapter";
 
 export type VaultHandlers = Partial<VaultPersistence>;
 export type DesktopHandlers = Partial<DesktopOperations>;
 export type ItineraryHandlers = Partial<ItineraryOperations>;
+export type MapHandlers = Partial<MapOperations>;
 
 export interface StubSnapshotInput {
   cards: Card[];
@@ -20,6 +41,7 @@ export interface StubScenario {
   vault?: VaultHandlers;
   desktop?: DesktopHandlers;
   itinerary?: ItineraryHandlers;
+  maps?: MapHandlers;
 }
 
 function clone<T>(value: T): T { return structuredClone(value); }
@@ -100,6 +122,31 @@ export function createStubServices(scenario: StubScenario = {}): FrontendService
       saveItineraryHtml: async () => "/tmp/itinerary.html",
       printItineraryPdf: async () => undefined,
       ...scenario.itinerary,
+    }),
+    maps: methodProxy("Maps", {
+      searchLocations: async () => [],
+      getCachedRoutes: async () => [],
+      resolveRoute: async (query: RoutePairQuery): Promise<RouteEstimate> => {
+        const dist = haversineMeters(
+          query.originLat,
+          query.originLng,
+          query.destLat,
+          query.destLng,
+        );
+        const sameSpot = dist < SAME_SPOT_THRESHOLD_METERS;
+        return {
+          originLatE5: quantizeCoordE5(query.originLat),
+          originLngE5: quantizeCoordE5(query.originLng),
+          destLatE5: quantizeCoordE5(query.destLat),
+          destLngE5: quantizeCoordE5(query.destLng),
+          travelMode: query.travelMode,
+          distanceMeters: sameSpot ? 0 : Math.round(dist),
+          durationSeconds: sameSpot ? 0 : null,
+          source: sameSpot ? "same_spot" : "straight_line_fallback",
+          fetchedAt: null,
+        };
+      },
+      ...scenario.maps,
     }),
   };
 }

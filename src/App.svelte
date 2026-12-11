@@ -1,7 +1,21 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { FrontendServices } from "./lib/platform/adapter";
-  import type { TrimDaysMode } from "./lib/domain/types";
+  import type { DistanceUnit, TravelMode, TrimDaysMode } from "./lib/domain/types";
+  import {
+    DEFAULT_DISTANCE_UNIT,
+    DEFAULT_TRAVEL_MODE,
+    TRAVEL_MODES,
+    TRAVEL_MODE_LABELS,
+  } from "./lib/domain/location";
+  import {
+    CURATED_CURRENCIES,
+    DEFAULT_TRIP_CURRENCY,
+    formatMinorToInputValue,
+    getCurrencySymbol,
+    normalizeCurrencyCode,
+    parseMajorAmountToMinor,
+  } from "./lib/domain/budget";
   import Canvas from "./lib/components/Canvas.svelte";
   import ScheduleBoard from "./lib/components/ScheduleBoard.svelte";
   import { VaultState } from "./lib/state/VaultState.svelte";
@@ -13,10 +27,17 @@
 
   let sidebarCollapsed = $state(false);
 
+  const CUSTOM_CURRENCY_OPTION = "__custom__";
+
   let tripModalMode = $state<"create" | "edit" | null>(null);
   let formTitle = $state("");
   let formStartDate = $state("");
   let formDays = $state(3);
+  let formCurrencyChoice = $state(DEFAULT_TRIP_CURRENCY);
+  let formCustomCurrency = $state("");
+  let formBudget = $state("");
+  let formTravelMode = $state<TravelMode>(DEFAULT_TRAVEL_MODE);
+  let formDistanceUnit = $state<DistanceUnit>(DEFAULT_DISTANCE_UNIT);
   let formError = $state<string | null>(null);
   let submitting = $state(false);
 
@@ -28,6 +49,10 @@
     title: string;
     startDate: string | null;
     dayCount: number;
+    currency: string;
+    budgetMinor: number | null;
+    defaultTravelMode: TravelMode;
+    distanceUnit: DistanceUnit;
     trimmedDayCount: number;
     trimmedEntriesCount: number;
   } | null>(null);
@@ -78,6 +103,8 @@
 
   let activeDialogEl = $state<HTMLElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
+  let customCurrencyInputEl = $state<HTMLInputElement | null>(null);
+  let budgetInputEl = $state<HTMLInputElement | null>(null);
   let deleteCancelBtnEl = $state<HTMLButtonElement | null>(null);
   let trimCancelBtnEl = $state<HTMLButtonElement | null>(null);
   let previouslyFocusedEl: HTMLElement | null = null;
@@ -152,6 +179,57 @@
       Number.isFinite(Number(formDays)) &&
       Number(formDays) >= 1 &&
       Number(formDays) < vault.activeTrip.dayCount
+  );
+
+  function isCuratedCurrency(code: string): boolean {
+    return CURATED_CURRENCIES.some((option) => option.code === code);
+  }
+
+  let effectiveFormCurrency = $derived(
+    formCurrencyChoice === CUSTOM_CURRENCY_OPTION
+      ? normalizeCurrencyCode(formCustomCurrency)
+      : formCurrencyChoice
+  );
+
+  let activeCurrencyPrefix = $derived.by(() => {
+    if (effectiveFormCurrency) {
+      return getCurrencySymbol(effectiveFormCurrency).trim();
+    }
+    const rawCustom = formCustomCurrency.trim().toUpperCase();
+    return rawCustom || getCurrencySymbol(DEFAULT_TRIP_CURRENCY).trim();
+  });
+
+  let tripHasExistingAmounts = $derived.by(() => {
+    if (tripModalMode !== "edit" || !vault.activeTrip) return false;
+    if (
+      vault.activeTrip.budgetMinor !== null &&
+      vault.activeTrip.budgetMinor !== undefined
+    ) {
+      return true;
+    }
+    if (
+      vault.cards.some(
+        (card) => card.priceMinMinor !== null && card.priceMinMinor !== undefined
+      )
+    ) {
+      return true;
+    }
+    return vault.scheduleDays.some((day) =>
+      day.sections.some((section) =>
+        section.entries.some(
+          (entry) =>
+            entry.priceMinMinor !== null && entry.priceMinMinor !== undefined
+        )
+      )
+    );
+  });
+
+  let showCurrencyRelabelNotice = $derived(
+    tripModalMode === "edit" &&
+      vault.activeTrip !== null &&
+      tripHasExistingAmounts &&
+      effectiveFormCurrency !== null &&
+      effectiveFormCurrency !== vault.activeTrip.currency
   );
 
   function captureFocusOrigin() {
@@ -289,6 +367,11 @@
     formTitle = "";
     formStartDate = "";
     formDays = 3;
+    formCurrencyChoice = DEFAULT_TRIP_CURRENCY;
+    formCustomCurrency = "";
+    formBudget = "";
+    formTravelMode = DEFAULT_TRAVEL_MODE;
+    formDistanceUnit = DEFAULT_DISTANCE_UNIT;
     formError = null;
     tripModalMode = "create";
   }
@@ -299,6 +382,22 @@
     formTitle = vault.activeTrip.title;
     formStartDate = vault.activeTrip.startDate ?? "";
     formDays = vault.activeTrip.dayCount;
+    const currentCurrency =
+      normalizeCurrencyCode(vault.activeTrip.currency) ?? DEFAULT_TRIP_CURRENCY;
+    if (isCuratedCurrency(currentCurrency)) {
+      formCurrencyChoice = currentCurrency;
+      formCustomCurrency = "";
+    } else {
+      formCurrencyChoice = CUSTOM_CURRENCY_OPTION;
+      formCustomCurrency = currentCurrency;
+    }
+    formBudget =
+      vault.activeTrip.budgetMinor !== null &&
+      vault.activeTrip.budgetMinor !== undefined
+        ? formatMinorToInputValue(vault.activeTrip.budgetMinor)
+        : "";
+    formTravelMode = vault.activeTrip.defaultTravelMode ?? DEFAULT_TRAVEL_MODE;
+    formDistanceUnit = vault.activeTrip.distanceUnit ?? DEFAULT_DISTANCE_UNIT;
     formError = null;
     tripModalMode = "edit";
   }
@@ -320,6 +419,27 @@
       return;
     }
 
+    const resolvedCurrency =
+      formCurrencyChoice === CUSTOM_CURRENCY_OPTION
+        ? normalizeCurrencyCode(formCustomCurrency)
+        : formCurrencyChoice;
+    if (!resolvedCurrency) {
+      formError = "Enter a 3-letter ISO currency code (for example, NZD).";
+      customCurrencyInputEl?.focus();
+      return;
+    }
+
+    let resolvedBudgetMinor: number | null = null;
+    if (formBudget.trim() !== "") {
+      const parsedBudget = parseMajorAmountToMinor(formBudget);
+      if (!parsedBudget.ok) {
+        formError = parsedBudget.error;
+        budgetInputEl?.focus();
+        return;
+      }
+      resolvedBudgetMinor = parsedBudget.value;
+    }
+
     formError = null;
     submitting = true;
     try {
@@ -328,6 +448,10 @@
           title: trimmedTitle,
           startDate: formStartDate.trim() || null,
           dayCount: Number(formDays),
+          currency: resolvedCurrency,
+          budgetMinor: resolvedBudgetMinor,
+          defaultTravelMode: formTravelMode,
+          distanceUnit: formDistanceUnit,
         });
       } else if (tripModalMode === "edit" && vault.activeTrip) {
         const result = await vault.updateTrip({
@@ -335,6 +459,10 @@
           title: trimmedTitle,
           startDate: formStartDate.trim() || null,
           dayCount: Number(formDays),
+          currency: resolvedCurrency,
+          budgetMinor: resolvedBudgetMinor,
+          defaultTravelMode: formTravelMode,
+          distanceUnit: formDistanceUnit,
         });
         if (result.status === "needs_trim_confirmation") {
           pendingTrimConfirm = {
@@ -342,6 +470,10 @@
             title: trimmedTitle,
             startDate: formStartDate.trim() || null,
             dayCount: Number(formDays),
+            currency: resolvedCurrency,
+            budgetMinor: resolvedBudgetMinor,
+            defaultTravelMode: formTravelMode,
+            distanceUnit: formDistanceUnit,
             trimmedDayCount: result.trimmedDayCount,
             trimmedEntriesCount: result.affectedEntryCount,
           };
@@ -367,6 +499,10 @@
         title: pendingTrimConfirm.title,
         startDate: pendingTrimConfirm.startDate,
         dayCount: pendingTrimConfirm.dayCount,
+        currency: pendingTrimConfirm.currency,
+        budgetMinor: pendingTrimConfirm.budgetMinor,
+        defaultTravelMode: pendingTrimConfirm.defaultTravelMode,
+        distanceUnit: pendingTrimConfirm.distanceUnit,
         trimMode,
       });
       pendingTrimConfirm = null;
@@ -1078,6 +1214,142 @@
           <p class="text-[11px] text-[var(--ink-muted)] tabular-nums">1–60 days</p>
         </div>
       </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <div class="space-y-1.5">
+          <label for="trip-form-currency" class="block text-xs font-medium text-[var(--ink-secondary)]">
+            Currency
+          </label>
+          <select
+            id="trip-form-currency"
+            bind:value={formCurrencyChoice}
+            onchange={() => {
+              if (formError) formError = null;
+              if (formCurrencyChoice === CUSTOM_CURRENCY_OPTION) {
+                void tick().then(() => customCurrencyInputEl?.focus());
+              }
+            }}
+            class="tp-input px-2.5 py-2 text-sm"
+          >
+            {#each CURATED_CURRENCIES as option (option.code)}
+              <option value={option.code}>
+                {option.code} ({option.symbol.trim()}) — {option.name}
+              </option>
+            {/each}
+            <option value={CUSTOM_CURRENCY_OPTION}>Custom ISO…</option>
+          </select>
+          {#if formCurrencyChoice === CUSTOM_CURRENCY_OPTION}
+            <input
+              bind:this={customCurrencyInputEl}
+              id="trip-form-custom-currency"
+              type="text"
+              aria-label="Custom ISO currency code"
+              maxlength="3"
+              value={formCustomCurrency}
+              oninput={(e) => {
+                formCustomCurrency = (e.currentTarget as HTMLInputElement).value.toUpperCase();
+                if (formError) formError = null;
+              }}
+              placeholder="e.g. NZD"
+              class="tp-input px-3 py-1.5 text-sm uppercase tracking-wider tabular-nums"
+            />
+          {/if}
+        </div>
+
+        <div class="space-y-1.5">
+          <label for="trip-form-budget" class="block text-xs font-medium text-[var(--ink-secondary)]">
+            Budget (optional)
+          </label>
+          <div class="flex items-center rounded-[var(--tp-radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent)] focus-within:shadow-[0_0_0_3px_var(--accent-ring)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)]">
+            <span
+              aria-hidden="true"
+              class="pl-3 pr-1.5 text-xs font-medium text-[var(--ink-muted)] tabular-nums select-none shrink-0"
+            >
+              {activeCurrencyPrefix}
+            </span>
+            <input
+              bind:this={budgetInputEl}
+              id="trip-form-budget"
+              type="text"
+              inputmode="decimal"
+              bind:value={formBudget}
+              oninput={() => {
+                if (formError) formError = null;
+              }}
+              placeholder="No limit"
+              class="w-full min-w-0 bg-transparent pr-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] tabular-nums focus:outline-none"
+            />
+          </div>
+          <p class="text-[11px] text-[var(--ink-muted)]">Optional spending cap</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <div class="space-y-1.5">
+          <label for="trip-form-travel-mode" class="block text-xs font-medium text-[var(--ink-secondary)]">
+            Default Travel Mode
+          </label>
+          <select
+            id="trip-form-travel-mode"
+            bind:value={formTravelMode}
+            onchange={() => {
+              if (formError) formError = null;
+            }}
+            class="tp-input px-2.5 py-2 text-sm"
+          >
+            {#each TRAVEL_MODES as mode (mode)}
+              <option value={mode}>{TRAVEL_MODE_LABELS[mode]}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="space-y-1.5">
+          <span id="trip-form-distance-unit-label" class="block text-xs font-medium text-[var(--ink-secondary)]">
+            Distance Unit
+          </span>
+          <div
+            role="group"
+            aria-labelledby="trip-form-distance-unit-label"
+            class="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-[var(--surface-hover)] border border-[var(--border-subtle)]"
+          >
+            <button
+              type="button"
+              aria-pressed={formDistanceUnit === "km"}
+              onclick={() => {
+                formDistanceUnit = "km";
+                if (formError) formError = null;
+              }}
+              class="h-8 px-2 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {formDistanceUnit === 'km'
+                ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] font-semibold shadow-[var(--shadow-xs)]'
+                : 'text-[var(--ink-secondary)] font-medium hover:text-[var(--ink-primary)]'}"
+            >
+              Kilometers (km)
+            </button>
+            <button
+              type="button"
+              aria-pressed={formDistanceUnit === "mi"}
+              onclick={() => {
+                formDistanceUnit = "mi";
+                if (formError) formError = null;
+              }}
+              class="h-8 px-2 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {formDistanceUnit === 'mi'
+                ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] font-semibold shadow-[var(--shadow-xs)]'
+                : 'text-[var(--ink-secondary)] font-medium hover:text-[var(--ink-primary)]'}"
+            >
+              Miles (mi)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {#if showCurrencyRelabelNotice}
+        <div
+          role="status"
+          class="bg-[var(--warning-soft)] border border-[var(--warning-border)] text-[var(--warning-ink)] text-xs rounded-lg px-3 py-2 leading-relaxed"
+        >
+          Changing currency updates display labels only — existing numbers are not converted.
+        </div>
+      {/if}
 
       {#if tripFormPreview}
         <div

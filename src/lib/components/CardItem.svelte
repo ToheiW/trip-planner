@@ -1,10 +1,27 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type { Card, UpdateCardInput } from "../domain/types";
+  import type { Card, Location, UpdateCardInput } from "../domain/types";
+  import {
+    DEFAULT_TRIP_CURRENCY,
+    formatMinorAmount,
+    formatMinorToInputValue,
+    formatPriceRange,
+    getCurrencySymbol,
+    parseMajorAmountToMinor,
+  } from "../domain/budget";
   import { getCategoryColorStyle } from "../domain/categories";
+  import {
+    SAME_SPOT_THRESHOLD_METERS,
+    TRAVEL_MODE_LABELS,
+    formatRouteLabel,
+    haversineMeters,
+  } from "../domain/location";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
   import { useVault } from "../state/vaultContext";
   import { useCanvas } from "../canvas/canvasContext";
+  import LocationPopover from "./LocationPopover.svelte";
+  import LocationSearchInput from "./LocationSearchInput.svelte";
+  import TravelModeIcon from "./TravelModeIcon.svelte";
 
   let { card, nested = false }: { card: Card; nested?: boolean } = $props();
   const vault = useVault();
@@ -15,14 +32,25 @@
   let editNotes = $state("");
   let editSourceUrl = $state("");
   let editCategoryId = $state("");
+  let editPriceMin = $state("");
+  let editPriceMax = $state("");
+  let editLocation = $state<Location | null>(null);
   let editError = $state<string | null>(null);
   let savingEdit = $state(false);
   let days = $derived(vault.scheduleDays);
   let hasScheduleSections = $derived(days.some((d) => d.sections.length > 0));
   let tripStartDate = $derived(vault.activeTrip?.startDate ?? null);
+  let tripCurrency = $derived(vault.activeTrip?.currency ?? DEFAULT_TRIP_CURRENCY);
+  let currencyPrefix = $derived(getCurrencySymbol(tripCurrency).trim());
   let schedulePopoverCardId = $derived(canvas.schedulePopoverCardId);
   let schedulePopoverOpen = $derived(schedulePopoverCardId === card.id);
   let categoryPopoverOpen = $derived(canvas.categoryPopoverCardId === card.id);
+  let pricePopoverOpen = $state(false);
+  let locationPopoverOpen = $state(false);
+  let priceMinDraft = $state("");
+  let priceMaxDraft = $state("");
+  let pricePopoverError = $state<string | null>(null);
+  let priceSubmitting = $state(false);
   let categorySubmitting = $state(false);
   let categoryPopoverError = $state<string | null>(null);
   let schedulePopoverSectionId = $state("");
@@ -38,6 +66,11 @@
   let categoryTriggerEl = $state<HTMLButtonElement | null>(null);
   let categoryPopoverEl = $state<HTMLDivElement | null>(null);
   let categoryPopoverPos = $state({ top: 0, left: 0, width: 224 });
+  let priceTriggerEl = $state<HTMLButtonElement | null>(null);
+  let locationTriggerEl = $state<HTMLButtonElement | null>(null);
+  let pricePopoverEl = $state<HTMLDivElement | null>(null);
+  let priceMinInputEl = $state<HTMLInputElement | null>(null);
+  let pricePopoverPos = $state({ top: 0, left: 0, width: 268 });
 
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
@@ -73,6 +106,98 @@
     };
   }
 
+  function updatePricePopoverPosition() {
+    if (typeof window === "undefined") return;
+    const width = 268;
+    const maxHeight = 232;
+    const margin = 12;
+    const rect = priceTriggerEl?.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      pricePopoverPos = { top: 80, left: 80, width };
+      return;
+    }
+    const left = Math.max(
+      margin,
+      Math.min(rect.left, window.innerWidth - width - margin)
+    );
+    const fitsBelow = rect.bottom + 6 + maxHeight <= window.innerHeight - margin;
+    const top = fitsBelow
+      ? rect.bottom + 6
+      : Math.max(margin, rect.top - maxHeight - 6);
+    pricePopoverPos = {
+      top: Math.round(top),
+      left: Math.round(left),
+      width,
+    };
+  }
+
+  let hasPrice = $derived(
+    card.priceMinMinor !== null &&
+      card.priceMinMinor !== undefined &&
+      card.priceMaxMinor !== null &&
+      card.priceMaxMinor !== undefined
+  );
+  let isFreePrice = $derived(
+    hasPrice && card.priceMinMinor === 0 && card.priceMaxMinor === 0
+  );
+  let formattedPrice = $derived(
+    hasPrice
+      ? formatPriceRange(card.priceMinMinor!, card.priceMaxMinor!, tripCurrency)
+      : null
+  );
+  let priceAriaLabel = $derived.by(() => {
+    if (!hasPrice) return "+ Price";
+    if (isFreePrice) return "Price: Free";
+    if (card.priceMinMinor === card.priceMaxMinor) {
+      return `Price: ${formatMinorAmount(card.priceMinMinor!, tripCurrency)}`;
+    }
+    return `Price: ${formatMinorAmount(card.priceMinMinor!, tripCurrency)} to ${formatMinorAmount(card.priceMaxMinor!, tripCurrency)}`;
+  });
+
+  type ParsedPriceDraft =
+    | { ok: true; priceMinMinor: number | null; priceMaxMinor: number | null }
+    | { ok: false; error: string };
+
+  function parsePriceDrafts(minRaw: string, maxRaw: string): ParsedPriceDraft {
+    const minTrim = minRaw.trim();
+    const maxTrim = maxRaw.trim();
+    if (!minTrim && !maxTrim) {
+      return { ok: true, priceMinMinor: null, priceMaxMinor: null };
+    }
+    if (!minTrim && maxTrim) {
+      return {
+        ok: false,
+        error: "Enter a minimum price or leave both fields blank.",
+      };
+    }
+    const parsedMin = parseMajorAmountToMinor(minTrim);
+    if (!parsedMin.ok) {
+      return { ok: false, error: parsedMin.error };
+    }
+    if (!maxTrim) {
+      return {
+        ok: true,
+        priceMinMinor: parsedMin.value,
+        priceMaxMinor: parsedMin.value,
+      };
+    }
+    const parsedMax = parseMajorAmountToMinor(maxTrim);
+    if (!parsedMax.ok) {
+      return { ok: false, error: parsedMax.error };
+    }
+    if (parsedMax.value < parsedMin.value) {
+      return {
+        ok: false,
+        error: "Max price must be greater than or equal to min price.",
+      };
+    }
+    return {
+      ok: true,
+      priceMinMinor: parsedMin.value,
+      priceMaxMinor: parsedMax.value,
+    };
+  }
+
   let cardCategory = $derived(
     card.categoryId ? vault.categoryMap.get(card.categoryId) ?? null : null
   );
@@ -88,10 +213,111 @@
   });
 
   let chromeRevealClass = $derived(
-    selected || schedulePopoverOpen || categoryPopoverOpen
+    selected ||
+      schedulePopoverOpen ||
+      categoryPopoverOpen ||
+      pricePopoverOpen ||
+      locationPopoverOpen
       ? "opacity-100"
       : "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
   );
+
+  let anchorCard = $derived(
+    canvas.selectedCardId
+      ? vault.cards.find((candidate) => candidate.id === canvas.selectedCardId) ?? null
+      : null,
+  );
+
+  let isAnchorCard = $derived(selected && Boolean(card.location));
+
+  let relativeDistance = $derived.by(() => {
+    if (selected || !card.location || !anchorCard?.location) return null;
+    const origin = anchorCard.location;
+    const dest = card.location;
+    const mode = vault.defaultTravelMode;
+    const unit = vault.distanceUnit;
+    const anchorName = anchorCard.title?.trim() || origin.name;
+    const straightMeters = haversineMeters(
+      origin.latitude,
+      origin.longitude,
+      dest.latitude,
+      dest.longitude,
+    );
+
+    if (straightMeters < SAME_SPOT_THRESHOLD_METERS) {
+      return {
+        kind: "same_spot" as const,
+        label: "Same spot",
+        ariaLabel: `Same spot as ${anchorName}`,
+        tooltip: `Same spot as ${anchorName}`,
+        resolving: false,
+      };
+    }
+
+    const cached = vault.getRouteEstimate(origin, dest, mode);
+    if (cached?.source === "same_spot") {
+      return {
+        kind: "same_spot" as const,
+        label: "Same spot",
+        ariaLabel: `Same spot as ${anchorName}`,
+        tooltip: `Same spot as ${anchorName}`,
+        resolving: false,
+      };
+    }
+
+    if (
+      cached &&
+      (cached.source === "cache" || cached.source === "mapkit") &&
+      cached.durationSeconds !== null
+    ) {
+      const label = formatRouteLabel(
+        cached.distanceMeters,
+        cached.durationSeconds,
+        unit,
+        false,
+        false,
+      );
+      return {
+        kind: "routed" as const,
+        label,
+        ariaLabel: `${TRAVEL_MODE_LABELS[mode]}: ${label} from ${anchorName}`,
+        tooltip: `${TRAVEL_MODE_LABELS[mode]} from ${anchorName}`,
+        resolving: false,
+      };
+    }
+
+    const label = formatRouteLabel(
+      Math.round(straightMeters),
+      null,
+      unit,
+      true,
+      false,
+    );
+    const resolving = vault.isRouteResolving(origin, dest, mode);
+    return {
+      kind: "estimate" as const,
+      label,
+      ariaLabel: `${TRAVEL_MODE_LABELS[mode]} straight-line estimate: ${label} from ${anchorName}`,
+      tooltip: "Straight-line estimate — route loading or unavailable",
+      resolving,
+    };
+  });
+
+  function locationsEqual(
+    a: Location | null | undefined,
+    b: Location | null | undefined,
+  ): boolean {
+    const normA = a ?? null;
+    const normB = b ?? null;
+    if (normA === null && normB === null) return true;
+    if (normA === null || normB === null) return false;
+    return (
+      normA.name === normB.name &&
+      (normA.address ?? null) === (normB.address ?? null) &&
+      normA.latitude === normB.latitude &&
+      normA.longitude === normB.longitude
+    );
+  }
 
   $effect(() => {
     void card.imagePath;
@@ -164,6 +390,70 @@
     };
   });
 
+  $effect(() => {
+    const competingOpen =
+      canvas.editingCardId !== null ||
+      canvas.editingGroupId !== null ||
+      canvas.schedulePopoverCardId !== null ||
+      canvas.categoryPopoverCardId !== null;
+    if (competingOpen && pricePopoverOpen) {
+      pricePopoverOpen = false;
+      pricePopoverError = null;
+      vault.setInlineEditing(`card-price-${card.id}`, false);
+    }
+    if (competingOpen && locationPopoverOpen) {
+      locationPopoverOpen = false;
+    }
+  });
+
+  $effect(() => {
+    const scope = `card-price-${card.id}`;
+    return () => {
+      vault.setInlineEditing(scope, false);
+    };
+  });
+
+  $effect(() => {
+    if (!pricePopoverOpen) return;
+    void canvas.panX;
+    void canvas.panY;
+    void canvas.zoom;
+    updatePricePopoverPosition();
+    queueMicrotask(() => {
+      if (priceMinInputEl?.isConnected) {
+        priceMinInputEl.focus();
+        priceMinInputEl.select();
+      }
+    });
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (e.button === 1 || canvas.spacePanActive) return;
+      if (
+        e.target instanceof Node &&
+        !pricePopoverEl?.contains(e.target) &&
+        !priceTriggerEl?.contains(e.target)
+      ) {
+        closePricePopover(false);
+      }
+    };
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closePricePopover(true);
+    };
+    const handleReposition = () => updatePricePopoverPosition();
+    window.addEventListener("pointerdown", handleOutsidePointerDown);
+    window.addEventListener("keydown", handleWindowKeyDown, true);
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, true);
+    return () => {
+      window.removeEventListener("pointerdown", handleOutsidePointerDown);
+      window.removeEventListener("keydown", handleWindowKeyDown, true);
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, true);
+    };
+  });
+
   let dragCleanup: (() => void) | null = null;
   $effect(() => {
     return () => {
@@ -221,6 +511,22 @@
     editNotes = target.notes ?? "";
     editSourceUrl = target.sourceUrl ?? "";
     editCategoryId = target.categoryId ?? "";
+    if (
+      target.priceMinMinor !== null &&
+      target.priceMinMinor !== undefined &&
+      target.priceMaxMinor !== null &&
+      target.priceMaxMinor !== undefined
+    ) {
+      editPriceMin = formatMinorToInputValue(target.priceMinMinor);
+      editPriceMax =
+        target.priceMaxMinor !== target.priceMinMinor
+          ? formatMinorToInputValue(target.priceMaxMinor)
+          : "";
+    } else {
+      editPriceMin = "";
+      editPriceMax = "";
+    }
+    editLocation = target.location ? { ...target.location } : null;
     editError = null;
     canvas.editCard(target);
   };
@@ -228,6 +534,11 @@
   const onSaveEdit = async (event: SubmitEvent) => {
     event.preventDefault();
     if (savingEdit) return;
+    const parsedPrice = parsePriceDrafts(editPriceMin, editPriceMax);
+    if (!parsedPrice.ok) {
+      editError = parsedPrice.error;
+      return;
+    }
     savingEdit = true;
     editError = null;
     try {
@@ -240,6 +551,25 @@
       };
       if (nextCategoryId !== card.categoryId) {
         payload.categoryId = nextCategoryId;
+      }
+      const prevMin = card.priceMinMinor ?? null;
+      const prevMax = card.priceMaxMinor ?? null;
+      if (
+        parsedPrice.priceMinMinor !== prevMin ||
+        parsedPrice.priceMaxMinor !== prevMax
+      ) {
+        payload.priceMinMinor = parsedPrice.priceMinMinor;
+        payload.priceMaxMinor = parsedPrice.priceMaxMinor;
+      }
+      if (!locationsEqual(editLocation, card.location)) {
+        payload.location = editLocation
+          ? {
+              name: editLocation.name,
+              address: editLocation.address ?? null,
+              latitude: editLocation.latitude,
+              longitude: editLocation.longitude,
+            }
+          : null;
       }
       await vault.updateCard(payload);
       canvas.closeCardEditor();
@@ -309,6 +639,150 @@
       categorySubmitting = false;
     }
   };
+
+  const onOpenPricePopover = () => {
+    if (pricePopoverOpen) {
+      closePricePopover(false);
+      return;
+    }
+    locationPopoverOpen = false;
+    canvas.closeCategoryPopover();
+    canvas.closeSchedulePopover();
+    canvas.closeCardEditor();
+    canvas.closeGroupEditor();
+    if (hasPrice) {
+      priceMinDraft = formatMinorToInputValue(card.priceMinMinor!);
+      priceMaxDraft =
+        card.priceMaxMinor !== card.priceMinMinor
+          ? formatMinorToInputValue(card.priceMaxMinor!)
+          : "";
+    } else {
+      priceMinDraft = "";
+      priceMaxDraft = "";
+    }
+    pricePopoverError = null;
+    updatePricePopoverPosition();
+    pricePopoverOpen = true;
+    vault.setInlineEditing(`card-price-${card.id}`, true);
+  };
+
+  const closePricePopover = (restoreFocus = false) => {
+    pricePopoverOpen = false;
+    pricePopoverError = null;
+    vault.setInlineEditing(`card-price-${card.id}`, false);
+    if (restoreFocus) {
+      void tick().then(() => {
+        if (priceTriggerEl?.isConnected) {
+          priceTriggerEl.focus();
+        }
+      });
+    }
+  };
+
+  const onOpenLocationPopover = () => {
+    if (locationPopoverOpen) {
+      closeLocationPopover(false);
+      return;
+    }
+    if (pricePopoverOpen) {
+      closePricePopover(false);
+    }
+    canvas.closeCategoryPopover();
+    canvas.closeSchedulePopover();
+    canvas.closeCardEditor();
+    canvas.closeGroupEditor();
+    locationPopoverOpen = true;
+  };
+
+  const closeLocationPopover = (restoreFocus = false) => {
+    locationPopoverOpen = false;
+    if (restoreFocus) {
+      void tick().then(() => {
+        if (locationTriggerEl?.isConnected) {
+          locationTriggerEl.focus();
+        }
+      });
+    }
+  };
+
+  const onSubmitPricePopover = async (event: SubmitEvent) => {
+    event.preventDefault();
+    if (priceSubmitting) return;
+    const parsed = parsePriceDrafts(priceMinDraft, priceMaxDraft);
+    if (!parsed.ok) {
+      pricePopoverError = parsed.error;
+      return;
+    }
+    priceSubmitting = true;
+    pricePopoverError = null;
+    try {
+      await vault.updateCardPrice({
+        cardId: card.id,
+        priceMinMinor: parsed.priceMinMinor,
+        priceMaxMinor: parsed.priceMaxMinor,
+      });
+      closePricePopover(true);
+    } catch (error) {
+      pricePopoverError = error instanceof Error ? error.message : String(error);
+    } finally {
+      priceSubmitting = false;
+    }
+  };
+
+  const onSetFreePrice = async () => {
+    if (priceSubmitting) return;
+    priceSubmitting = true;
+    pricePopoverError = null;
+    try {
+      await vault.updateCardPrice({
+        cardId: card.id,
+        priceMinMinor: 0,
+        priceMaxMinor: 0,
+      });
+      closePricePopover(true);
+    } catch (error) {
+      pricePopoverError = error instanceof Error ? error.message : String(error);
+    } finally {
+      priceSubmitting = false;
+    }
+  };
+
+  const onClearPrice = async () => {
+    if (priceSubmitting) return;
+    priceSubmitting = true;
+    pricePopoverError = null;
+    try {
+      await vault.updateCardPrice({
+        cardId: card.id,
+        priceMinMinor: null,
+        priceMaxMinor: null,
+      });
+      closePricePopover(true);
+    } catch (error) {
+      pricePopoverError = error instanceof Error ? error.message : String(error);
+    } finally {
+      priceSubmitting = false;
+    }
+  };
+
+  function handlePricePopoverKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      e.preventDefault();
+      closePricePopover(true);
+      return;
+    }
+    if (e.key === "Backspace" || e.key === "Delete") {
+      e.stopPropagation();
+    }
+    if (
+      (e.code === "Space" || e.key === " ") &&
+      e.target instanceof HTMLElement &&
+      e.target.closest("button")
+    ) {
+      e.stopPropagation();
+    }
+  }
 
   function handleCategoryPopoverKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") {
@@ -429,13 +903,13 @@
     : `left: ${card.posX}px; top: ${card.posY}px; width: ${card.width}px;`}
   class="group/card {nested ? 'relative shrink-0 max-w-full' : 'absolute'} rounded-xl bg-[var(--surface-card,#ffffff)] border {transitionClass} {editing
     ? 'cursor-default'
-    : 'cursor-grab active:cursor-grabbing'} {editing || schedulePopoverOpen || categoryPopoverOpen
+    : 'cursor-grab active:cursor-grabbing'} {editing || schedulePopoverOpen || categoryPopoverOpen || pricePopoverOpen || locationPopoverOpen
     ? 'z-30'
     : isDragging
       ? 'z-40'
       : selected
         ? 'z-20'
-        : 'z-0 hover:z-10'} {isSpotlightDimmed && !selected && !editing && !categoryPopoverOpen && !schedulePopoverOpen && !isDragging
+        : 'z-0 hover:z-10'} {isSpotlightDimmed && !selected && !editing && !categoryPopoverOpen && !schedulePopoverOpen && !pricePopoverOpen && !locationPopoverOpen && !isDragging
     ? 'opacity-25 hover:opacity-80'
     : ''} {isDragging
     ? nested
@@ -519,6 +993,86 @@
             <option value={cat.id}>{cat.name}</option>
           {/each}
         </select>
+      </div>
+      <div>
+        <div class="flex items-center justify-between mb-1">
+          <span class="block text-[11px] font-medium text-stone-600">
+            Price ({tripCurrency})
+          </span>
+          {#if editPriceMin.trim() !== "" || editPriceMax.trim() !== ""}
+            <button
+              type="button"
+              onclick={() => {
+                editPriceMin = "";
+                editPriceMax = "";
+                if (editError) editError = null;
+              }}
+              class="text-[11px] font-medium text-[var(--ink-muted,#6b655e)] hover:text-[var(--ink-primary,#1c1917)] rounded-sm {transitionClass} {focusBtnClass}"
+            >
+              Clear
+            </button>
+          {/if}
+        </div>
+        <div class="grid grid-cols-2 gap-1.5">
+          <div>
+            <label for="card-price-min-{card.id}" class="sr-only">Min price</label>
+            <div class="flex items-center rounded-lg border border-stone-300 bg-white focus-within:border-[var(--accent-primary,#0f766e)] focus-within:ring-2 focus-within:ring-[var(--accent-ring,rgba(15,118,110,0.25))]">
+              <span aria-hidden="true" class="pl-2 pr-1 text-[11px] font-medium text-stone-500 tabular-nums select-none shrink-0">
+                {currencyPrefix}
+              </span>
+              <input
+                id="card-price-min-{card.id}"
+                type="text"
+                inputmode="decimal"
+                value={editPriceMin}
+                oninput={(e) => {
+                  editPriceMin = (e.currentTarget as HTMLInputElement).value;
+                  if (editError) editError = null;
+                }}
+                placeholder="Min"
+                class="w-full min-w-0 pr-2 py-1.5 text-xs text-stone-900 bg-transparent tabular-nums focus:outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label for="card-price-max-{card.id}" class="sr-only">Max price</label>
+            <div class="flex items-center rounded-lg border border-stone-300 bg-white focus-within:border-[var(--accent-primary,#0f766e)] focus-within:ring-2 focus-within:ring-[var(--accent-ring,rgba(15,118,110,0.25))]">
+              <span aria-hidden="true" class="pl-2 pr-1 text-[11px] font-medium text-stone-500 tabular-nums select-none shrink-0">
+                {currencyPrefix}
+              </span>
+              <input
+                id="card-price-max-{card.id}"
+                type="text"
+                inputmode="decimal"
+                value={editPriceMax}
+                oninput={(e) => {
+                  editPriceMax = (e.currentTarget as HTMLInputElement).value;
+                  if (editError) editError = null;
+                }}
+                placeholder="Max"
+                class="w-full min-w-0 pr-2 py-1.5 text-xs text-stone-900 bg-transparent tabular-nums focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <label for="card-location-edit-{card.id}" class="block text-[11px] font-medium text-stone-600 mb-1">
+          Location
+        </label>
+        <LocationSearchInput
+          value={editLocation}
+          onChange={(next) => {
+            editLocation = next;
+            if (next && !editTitle.trim()) {
+              editTitle = next.name;
+            }
+            if (editError) editError = null;
+          }}
+          disabled={savingEdit}
+          compact={true}
+          inputId="card-location-edit-{card.id}"
+        />
       </div>
       <div class="space-y-2 pt-0.5">
         <button
@@ -616,6 +1170,45 @@
     {/if}
 
     <div class="px-3.5 py-3">
+      {#if isAnchorCard}
+        <div class="mb-1.5 flex items-center gap-1.5 {!card.title && !card.imagePath ? 'pr-12' : ''}">
+          <span
+            data-testid="card-origin-tag"
+            class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-semibold leading-none bg-[var(--accent-soft,#e6f4f1)] border-[var(--accent-border,#99d5cb)] text-[var(--accent-ink,#115e59)]"
+          >
+            <TravelModeIcon kind="pin" size={11} class="shrink-0" />
+            <span>Origin</span>
+          </span>
+        </div>
+      {:else if relativeDistance}
+        <div class="mb-1.5 flex items-center gap-1.5 {!card.title && !card.imagePath ? 'pr-12' : ''}">
+          <span
+            data-testid="card-distance-badge"
+            data-distance-kind={relativeDistance.kind}
+            aria-label={relativeDistance.ariaLabel}
+            title={relativeDistance.tooltip}
+            class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium leading-none tabular-nums {transitionClass} {relativeDistance.kind === 'routed'
+              ? 'bg-[var(--accent-soft,#e6f4f1)] border-[var(--accent-border,#99d5cb)] text-[var(--accent-ink,#115e59)]'
+              : relativeDistance.kind === 'same_spot'
+                ? 'bg-[var(--surface-hover,#efece4)] border-[var(--border-default,#d6d0c5)] text-[var(--ink-secondary,#524d47)]'
+                : 'bg-[var(--surface-elevated,#ffffff)]/95 border-dashed border-[var(--border-strong,#bdb5a7)] text-[var(--ink-secondary,#524d47)]'}"
+          >
+            {#if relativeDistance.kind === "same_spot"}
+              <TravelModeIcon kind="pin" size={11} class="shrink-0" />
+            {:else}
+              <span
+                class="inline-flex shrink-0 {relativeDistance.resolving
+                  ? 'motion-safe:animate-[tp-pulse-subtle_1.4s_ease-in-out_infinite]'
+                  : ''}"
+              >
+                <TravelModeIcon kind={vault.defaultTravelMode} size={12} />
+              </span>
+            {/if}
+            <span>{relativeDistance.label}</span>
+          </span>
+        </div>
+      {/if}
+
       {#if card.title}
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0 flex-1">
@@ -639,24 +1232,63 @@
         </div>
       {/if}
 
-      {#if cardCategory && cardCategoryStyle}
-        <div class="{card.title ? 'mt-1.5' : !card.imagePath ? 'pr-16 mb-1.5' : 'mb-1.5'}">
-          <button
-            bind:this={categoryTriggerEl}
-            type="button"
-            aria-label={`Category: ${cardCategory.name}`}
-            aria-expanded={categoryPopoverOpen}
-            aria-haspopup="dialog"
-            title="Change category"
-            onclick={(e) => {
-              e.stopPropagation();
-              onOpenCategoryPopover(card.id);
-            }}
-            class="inline-flex items-center gap-1.5 h-5 px-2 max-w-full rounded-full border text-[11px] font-medium leading-none {cardCategoryStyle.pillClass} {cardCategoryStyle.pillHoverClass} {transitionClass} {focusBtnClass}"
-          >
-            <span class="w-1.5 h-1.5 rounded-full shrink-0 {cardCategoryStyle.dotClass}" aria-hidden="true"></span>
-            <span class="truncate">{cardCategory.name}</span>
-          </button>
+      {#if (cardCategory && cardCategoryStyle) || (hasPrice && formattedPrice) || card.location}
+        <div class="flex items-center flex-wrap gap-1.5 {card.title ? 'mt-1.5' : !card.imagePath ? 'pr-16 mb-1.5' : 'mb-1.5'}">
+          {#if cardCategory && cardCategoryStyle}
+            <button
+              bind:this={categoryTriggerEl}
+              type="button"
+              aria-label={`Category: ${cardCategory.name}`}
+              aria-expanded={categoryPopoverOpen}
+              aria-haspopup="dialog"
+              title="Change category"
+              onclick={(e) => {
+                e.stopPropagation();
+                onOpenCategoryPopover(card.id);
+              }}
+              class="inline-flex items-center gap-1.5 h-5 px-2 max-w-full rounded-full border text-[11px] font-medium leading-none {cardCategoryStyle.pillClass} {cardCategoryStyle.pillHoverClass} {transitionClass} {focusBtnClass}"
+            >
+              <span class="w-1.5 h-1.5 rounded-full shrink-0 {cardCategoryStyle.dotClass}" aria-hidden="true"></span>
+              <span class="truncate">{cardCategory.name}</span>
+            </button>
+          {/if}
+          {#if hasPrice && formattedPrice}
+            <button
+              bind:this={priceTriggerEl}
+              type="button"
+              aria-label={priceAriaLabel}
+              aria-expanded={pricePopoverOpen}
+              aria-haspopup="dialog"
+              title="Edit price"
+              onclick={(e) => {
+                e.stopPropagation();
+                onOpenPricePopover();
+              }}
+              class="inline-flex items-center h-5 px-2 max-w-full rounded-full border text-[11px] font-medium leading-none tabular-nums {isFreePrice
+                ? 'bg-[var(--surface-sidebar,#f7f5f0)] border-[var(--border-subtle,#e7e3da)] text-[var(--ink-secondary,#524d47)] hover:bg-[var(--surface-hover,#efece4)] hover:border-[var(--border-default,#d6d0c5)]'
+                : 'bg-[var(--surface-hover,#efece4)] border-[var(--border-default,#d6d0c5)] text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-active,#e8e4da)] hover:border-[var(--border-strong,#bdb5a7)]'} {transitionClass} {focusBtnClass}"
+            >
+              <span class="truncate">{formattedPrice}</span>
+            </button>
+          {/if}
+          {#if card.location}
+            <button
+              bind:this={locationTriggerEl}
+              type="button"
+              aria-label={`Location: ${card.location.name}`}
+              aria-expanded={locationPopoverOpen}
+              aria-haspopup="dialog"
+              title={card.location.address ? `${card.location.name} — ${card.location.address}` : card.location.name}
+              onclick={(e) => {
+                e.stopPropagation();
+                onOpenLocationPopover();
+              }}
+              class="inline-flex items-center gap-1 h-5 px-2 max-w-full rounded-full border text-[11px] font-medium leading-none bg-[var(--surface-hover,#efece4)] border-[var(--border-default,#d6d0c5)] text-[var(--ink-secondary,#524d47)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-active,#e8e4da)] hover:border-[var(--border-strong,#bdb5a7)] {transitionClass} {focusBtnClass}"
+            >
+              <TravelModeIcon kind="pin" size={12} class="shrink-0" />
+              <span class="truncate">{card.location.name}</span>
+            </button>
+          {/if}
         </div>
       {/if}
 
@@ -687,7 +1319,7 @@
         </button>
       {/if}
 
-      {#if !card.imagePath && !card.title && !card.notes && !card.sourceUrl}
+      {#if !card.imagePath && !card.title && !card.notes && !card.sourceUrl && !card.location}
         <div class="rounded-lg border border-dashed border-stone-300/90 px-3 py-4 text-center text-xs text-stone-600">
           Empty Card — double-click to edit
         </div>
@@ -734,6 +1366,46 @@
                 <path d="M6 2.5v7M2.5 6h7" />
               </svg>
               <span>Category</span>
+            </button>
+          {/if}
+
+          {#if !hasPrice}
+            <button
+              bind:this={priceTriggerEl}
+              type="button"
+              aria-label="+ Price"
+              aria-expanded={pricePopoverOpen}
+              aria-haspopup="dialog"
+              onclick={(e) => {
+                e.stopPropagation();
+                onOpenPricePopover();
+              }}
+              class="inline-flex items-center gap-1 h-5 px-1.5 rounded-full text-[11px] font-medium text-[var(--ink-muted,#6b655e)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)] {transitionClass} {chromeRevealClass} {focusBtnClass}"
+            >
+              <svg viewBox="0 0 12 12" class="w-2.5 h-2.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 2.5v7M2.5 6h7" />
+              </svg>
+              <span>Price</span>
+            </button>
+          {/if}
+
+          {#if !card.location}
+            <button
+              bind:this={locationTriggerEl}
+              type="button"
+              aria-label="+ Location"
+              aria-expanded={locationPopoverOpen}
+              aria-haspopup="dialog"
+              onclick={(e) => {
+                e.stopPropagation();
+                onOpenLocationPopover();
+              }}
+              class="inline-flex items-center gap-1 h-5 px-1.5 rounded-full text-[11px] font-medium text-[var(--ink-muted,#6b655e)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)] {transitionClass} {chromeRevealClass} {focusBtnClass}"
+            >
+              <svg viewBox="0 0 12 12" class="w-2.5 h-2.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 2.5v7M2.5 6h7" />
+              </svg>
+              <span>Location</span>
             </button>
           {/if}
         </div>
@@ -836,6 +1508,139 @@
       </div>
     {/if}
 
+    {#if pricePopoverOpen}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        use:portal
+        bind:this={pricePopoverEl}
+        role="dialog"
+        aria-label="Edit price"
+        tabindex="-1"
+        onkeydown={handlePricePopoverKeyDown}
+        onpointerdown={(e) => {
+          if (e.button === 1 || (canvas.spacePanActive && e.button === 0)) return;
+          e.stopPropagation();
+        }}
+        style="top: {pricePopoverPos.top}px; left: {pricePopoverPos.left}px; width: {pricePopoverPos.width}px;"
+        class="fixed z-50 p-3 rounded-xl bg-[var(--surface-card,#ffffff)] border border-[var(--border-hairline,rgba(28,25,23,0.12))] shadow-[var(--shadow-popover,0_12px_32px_rgba(28,25,23,0.14),0_2px_6px_rgba(28,25,23,0.06))] cursor-default focus:outline-none"
+      >
+        <form onsubmit={onSubmitPricePopover} class="space-y-2.5">
+        {#if pricePopoverError}
+          <p role="alert" class="text-xs text-[var(--danger-ink,#991b1b)] bg-[var(--danger-soft,#fef2f2)] border border-[var(--danger-border,#fecaca)] rounded-md px-2 py-1.5">
+            {pricePopoverError}
+          </p>
+        {/if}
+
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label for="quick-price-min-{card.id}" class="block text-[11px] font-medium text-[var(--ink-secondary,#524d47)] mb-1">
+              Min
+            </label>
+            <div class="flex items-center rounded-lg border border-[var(--border-default,#d6d0c5)] bg-white focus-within:border-[var(--accent-primary,#0f766e)] focus-within:ring-2 focus-within:ring-[var(--accent-ring,rgba(15,118,110,0.25))]">
+              <span aria-hidden="true" class="pl-2 pr-1 text-[11px] font-medium text-[var(--ink-muted,#6b655e)] tabular-nums select-none shrink-0">
+                {currencyPrefix}
+              </span>
+              <input
+                bind:this={priceMinInputEl}
+                id="quick-price-min-{card.id}"
+                type="text"
+                inputmode="decimal"
+                value={priceMinDraft}
+                oninput={(e) => {
+                  priceMinDraft = (e.currentTarget as HTMLInputElement).value;
+                  if (pricePopoverError) pricePopoverError = null;
+                }}
+                placeholder="0"
+                class="w-full min-w-0 pr-2 py-1.5 text-xs text-[var(--ink-primary,#1c1917)] bg-transparent tabular-nums focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label for="quick-price-max-{card.id}" class="block text-[11px] font-medium text-[var(--ink-secondary,#524d47)] mb-1">
+              Max <span class="font-normal text-[var(--ink-muted,#6b655e)]">(optional)</span>
+            </label>
+            <div class="flex items-center rounded-lg border border-[var(--border-default,#d6d0c5)] bg-white focus-within:border-[var(--accent-primary,#0f766e)] focus-within:ring-2 focus-within:ring-[var(--accent-ring,rgba(15,118,110,0.25))]">
+              <span aria-hidden="true" class="pl-2 pr-1 text-[11px] font-medium text-[var(--ink-muted,#6b655e)] tabular-nums select-none shrink-0">
+                {currencyPrefix}
+              </span>
+              <input
+                id="quick-price-max-{card.id}"
+                type="text"
+                inputmode="decimal"
+                value={priceMaxDraft}
+                oninput={(e) => {
+                  priceMaxDraft = (e.currentTarget as HTMLInputElement).value;
+                  if (pricePopoverError) pricePopoverError = null;
+                }}
+                placeholder="Same"
+                class="w-full min-w-0 pr-2 py-1.5 text-xs text-[var(--ink-primary,#1c1917)] bg-transparent tabular-nums focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-1.5 pt-0.5">
+          <div class="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={priceSubmitting}
+              onclick={(e) => {
+                e.stopPropagation();
+                void onSetFreePrice();
+              }}
+              class="px-2 py-1 text-[11px] font-medium rounded-lg border border-[var(--border-default,#d6d0c5)] text-[var(--ink-secondary,#524d47)] bg-[var(--surface-sidebar,#f7f5f0)] hover:bg-[var(--surface-hover,#efece4)] hover:text-[var(--ink-primary,#1c1917)] disabled:opacity-50 {transitionClass} {focusBtnClass}"
+            >
+              Free
+            </button>
+            {#if hasPrice}
+              <button
+                type="button"
+                disabled={priceSubmitting}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  void onClearPrice();
+                }}
+                class="px-2 py-1 text-[11px] font-medium rounded-lg text-[var(--ink-muted,#6b655e)] hover:text-[var(--danger-ink,#991b1b)] hover:bg-[var(--danger-soft,#fef2f2)] disabled:opacity-50 {transitionClass} {focusBtnClass}"
+              >
+                Clear
+              </button>
+            {/if}
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={priceSubmitting}
+              onclick={(e) => {
+                e.stopPropagation();
+                closePricePopover(true);
+              }}
+              class="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-stone-300 text-stone-700 bg-white hover:bg-stone-50 disabled:opacity-50 {transitionClass} {focusBtnClass}"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={priceSubmitting}
+              class="px-3 py-1 text-[11px] font-semibold rounded-lg bg-[var(--accent-primary,#0f766e)] text-white hover:bg-[var(--accent-primary-hover,#115e59)] disabled:opacity-60 {transitionClass} {focusBtnClass}"
+            >
+              {priceSubmitting ? "Saving…" : "Save"}
+            </button>
+          </div>
+        </div>
+        </form>
+      </div>
+    {/if}
+
+    <LocationPopover
+      open={locationPopoverOpen}
+      cardId={card.id}
+      location={card.location ?? null}
+      anchorEl={locationTriggerEl}
+      onClose={closeLocationPopover}
+    />
+
     {#if schedulePopoverOpen}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <form
@@ -922,7 +1727,7 @@
     {/if}
   {/if}
 
-  {#if !editing && !schedulePopoverOpen && !categoryPopoverOpen}
+  {#if !editing && !schedulePopoverOpen && !categoryPopoverOpen && !pricePopoverOpen && !locationPopoverOpen}
     <div
       data-testid="card-resize-handle"
       role="separator"

@@ -130,6 +130,10 @@ fn create_group_and_create_cards_support_atomic_batches_pastel_colors_and_reject
             title: "Kyoto".into(),
             start_date: Some("2026-10-01".into()),
             day_count: Some(4),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let server = McpServer::new(vault);
@@ -288,6 +292,10 @@ fn update_move_and_delete_group_and_card_tools_enforce_validation_cycles_and_saf
             title: "Trip A".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
     let trip_b = vault
@@ -295,6 +303,10 @@ fn update_move_and_delete_group_and_card_tools_enforce_validation_cycles_and_saf
             title: "Trip B".into(),
             start_date: None,
             day_count: Some(1),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -319,6 +331,9 @@ fn update_move_and_delete_group_and_card_tools_enforce_validation_cycles_and_saf
             pos_x: 680.0,
             pos_y: 110.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -546,6 +561,9 @@ fn update_move_and_delete_group_and_card_tools_enforce_validation_cycles_and_saf
             section_id: day1_all_day_id.clone(),
             card_id: ramen_id.clone(),
             notes: Some("Lunch spot".into()),
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
     server
@@ -554,6 +572,9 @@ fn update_move_and_delete_group_and_card_tools_enforce_validation_cycles_and_saf
             section_id: day1_all_day_id.clone(),
             card_id: tempura_id.clone(),
             notes: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            travel_mode_override: None,
         })
         .unwrap();
 
@@ -632,6 +653,10 @@ fn sequential_empty_groups_heavy_population_extraction_and_deletion_preserve_zer
             title: "Japan 2 Weeks".into(),
             start_date: Some("2026-11-01".into()),
             day_count: Some(7),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
@@ -664,6 +689,9 @@ fn sequential_empty_groups_heavy_population_extraction_and_deletion_preserve_zer
             pos_x: 90.0,
             pos_y: 520.0,
             category_id: None,
+            price_min_minor: None,
+            price_max_minor: None,
+            location: None,
         })
         .unwrap();
 
@@ -838,6 +866,10 @@ fn delete_group_handles_nested_promotion_and_surrounded_top_level_mixed_children
             title: "Surrounded Canvas".into(),
             start_date: None,
             day_count: Some(2),
+            currency: None,
+            budget_minor: None,
+            default_travel_mode: None,
+            distance_unit: None,
         })
         .unwrap();
 
