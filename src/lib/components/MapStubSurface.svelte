@@ -94,7 +94,7 @@
             e.stopPropagation();
             onSelectMarker(marker.id);
           }}
-          class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs border transition-[transform,box-shadow,border-color,background-color] duration-150 ease-[var(--ease-out-expo)] motion-safe:hover:-translate-y-0.5 {isSelected
+          class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs border transition-[transform,box-shadow,border-color,background-color] duration-150 ease-[var(--ease-out-expo)] motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none {isSelected
             ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-[var(--shadow-sm)] ring-2 ring-[var(--accent-ring)]'
             : marker.scheduled
               ? 'bg-[var(--surface-elevated)] border-[var(--border-default)] text-[var(--ink-primary)] font-medium shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)]'
@@ -138,7 +138,7 @@
               e.stopPropagation();
               onSelectLeg?.(routeLeg.id);
             }}
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border transition-[opacity,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] {routeLeg.highlighted
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border transition-[opacity,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {routeLeg.highlighted
               ? 'bg-[#0d9488]/15 border-[#0d9488] text-[#0f766e] font-semibold ring-2 ring-[#0d9488]/25'
               : routeLeg.dashed
                 ? 'bg-[var(--surface-elevated)]/90 border-dashed border-[#0f766e]/70 text-[#0f766e] hover:bg-[var(--accent-soft)]'

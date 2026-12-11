@@ -25,9 +25,10 @@
 
   interface Props {
     modalOpen?: boolean;
+    sidebarCollapsed?: boolean;
   }
 
-  let { modalOpen = false }: Props = $props();
+  let { modalOpen = false, sidebarCollapsed = false }: Props = $props();
 
   const vault = useVault();
 
@@ -245,9 +246,18 @@
     };
   });
 
+  // Re-measure native map rect whenever shell chrome (Trips sidebar or error banner) changes
+  $effect(() => {
+    void sidebarCollapsed;
+    void vault.errorMessage;
+    if (!mapHostEl) return;
+    queueMicrotask(() => measureMapRect());
+  });
+
   // Subscribe to native map events (marker click, background click)
   onMount(() => {
     const unsubscribe = vault.services.maps?.onNativeMapEvent?.((event) => {
+      if (modalOpen) return;
       if (event.kind === "marker_selected") {
         handleStubSelectMarker(event.markerId);
       } else if (event.kind === "background_clicked") {
@@ -392,9 +402,9 @@
     vault.clearPendingMapFocus();
   });
 
-  // Dismiss Inspector on Escape key (when no full-window modal is open)
+  // Dismiss Inspector or focused Travel Leg on Escape key (when no full-window modal is open)
   $effect(() => {
-    if (selectedMarkerId === null || modalOpen) return;
+    if ((selectedMarkerId === null && focusedLegId === null) || modalOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target;
@@ -600,10 +610,19 @@
       event.preventDefault();
       const prev = items[(index - 1 + items.length) % items.length];
       listRowEls[prev.id]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      listRowEls[items[0].id]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      listRowEls[items[items.length - 1].id]?.focus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const current = items[index];
+      if (current) selectAndFocusMarker(current);
     } else if (event.key === "Escape") {
       event.preventDefault();
-      selectedMarkerId = null;
-      persistSession({ selectedMarkerId: null });
+      clearSelection();
     }
   }
 
@@ -754,7 +773,7 @@
                       aria-selected={isSelected}
                       onclick={() => selectAndFocusMarker(item)}
                       onkeydown={(e) => handleListKeyDown(e, index)}
-                      class="w-full text-left px-2.5 py-2 rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] {isSelected
+                      class="w-full text-left px-2.5 py-2 rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {isSelected
                         ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] shadow-[var(--shadow-xs)]'
                         : 'bg-[var(--surface-elevated)]/70 border-transparent hover:bg-[var(--surface-hover)]'}"
                     >

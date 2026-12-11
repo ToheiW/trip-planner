@@ -431,13 +431,14 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
         CLLocationCoordinate2DMake(clampedLat, clampedLng),
         MKCoordinateSpanMake(clampedSpanLat, clampedSpanLng)
     );
+    BOOL shouldAnimate = animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     MKCoordinateRegion fitted = [self.mapView regionThatFits:region];
     if (isfinite(fitted.center.latitude) && isfinite(fitted.center.longitude) &&
         isfinite(fitted.span.latitudeDelta) && isfinite(fitted.span.longitudeDelta) &&
         fitted.span.latitudeDelta > 0.0 && fitted.span.longitudeDelta > 0.0) {
-        [self.mapView setRegion:fitted animated:animated];
+        [self.mapView setRegion:fitted animated:shouldAnimate];
     } else {
-        [self.mapView setRegion:region animated:animated];
+        [self.mapView setRegion:region animated:shouldAnimate];
     }
 }
 
@@ -455,17 +456,18 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
         double cosLat = fmax(0.15, cos(lat * M_PI / 180.0));
         targetSpanLng = 0.0135 / cosLat;
     }
+    BOOL shouldAnimate = animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     MKCoordinateRegion region = MKCoordinateRegionMake(
         coord,
         MKCoordinateSpanMake(targetSpanLat, targetSpanLng)
     );
-    [self.mapView setRegion:region animated:animated];
+    [self.mapView setRegion:region animated:shouldAnimate];
 
     if (markerId.length > 0) {
         TPMapAnnotation *target = self.annotationsById[markerId];
         if (target != nil) {
             self.suppressingSelectionEvents = YES;
-            [self.mapView selectAnnotation:target animated:animated];
+            [self.mapView selectAnnotation:target animated:shouldAnimate];
             self.suppressingSelectionEvents = NO;
         }
     }

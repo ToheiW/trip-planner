@@ -54,6 +54,16 @@
       event.preventDefault();
       const prev = stops[(index - 1 + stops.length) % stops.length];
       rowEls[prev.entryId]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      rowEls[stops[0].entryId]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      rowEls[stops[stops.length - 1].entryId]?.focus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const current = stops[index];
+      if (current) onSelectStop(current.marker);
     } else if (event.key === "Escape") {
       event.preventDefault();
       onClearSelection();
@@ -130,7 +140,7 @@
       aria-selected={isSelected}
       onclick={() => onSelectStop(stop.marker)}
       onkeydown={(e) => handleStopKeyDown(e, index)}
-      class="w-full text-left px-2.5 py-2 rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] {isSelected
+      class="w-full text-left px-2.5 py-2 rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {isSelected
         ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] shadow-[var(--shadow-xs)]'
         : 'bg-[var(--surface-elevated)]/70 border-transparent hover:bg-[var(--surface-hover)]'}"
     >

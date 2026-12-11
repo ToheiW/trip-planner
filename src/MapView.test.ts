@@ -1089,4 +1089,310 @@ describe("Map Workspace Tab & View", () => {
       "dashed",
     );
   });
+
+  it("handles external vault-changed live sync without resetting camera, preserving Inspector on update and exiting on delete or cleared Location", async () => {
+    const trip = makeTrip();
+    const categories = makeDefaultCategories(trip.id);
+    let hotel = makeCard({
+      id: "c-hotel",
+      title: "Park Hyatt Kyoto",
+      categoryId: categories[2].id,
+      notes: "Original note",
+      location: { name: "Park Hyatt Kyoto", address: "Higashiyama Ward", latitude: 34.998, longitude: 135.781 },
+    });
+    let ramen = makeCard({
+      id: "c-ramen",
+      title: "Gion Ramen",
+      categoryId: categories[1].id,
+      location: { name: "Gion Ramen", address: "Gion, Kyoto", latitude: 35.0037, longitude: 135.7756 },
+    });
+    let cards: Card[] = [hotel, ramen];
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      { id: "e-hotel", sectionId: days[0].sections[0].id, cardId: hotel.id, title: null, notes: null, sortOrder: 0, linkedCard: hotel },
+      { id: "e-ramen", sectionId: days[0].sections[0].id, cardId: ramen.id, title: null, notes: null, sortOrder: 1, linkedCard: ramen },
+    ];
+
+    let emitVaultChanged: (() => void) | null = null;
+    const adapter = createStubServices({
+      trips: [trip],
+      vault: {
+        listTrips: async () => [structuredClone(trip)],
+        getTripSnapshot: async () => ({
+          cards: structuredClone(cards),
+          groups: [],
+          categories: structuredClone(categories),
+          scheduleDays: days.map((d) => ({
+            ...d,
+            sections: d.sections.map((s) => ({
+              ...s,
+              entries: s.entries.map((e) => ({
+                ...e,
+                linkedCard: e.cardId ? structuredClone(cards.find((c) => c.id === e.cardId) ?? null) : null,
+              })),
+            })),
+          })),
+        }),
+      },
+      desktop: {
+        onVaultChanged: (listener) => {
+          emitVaultChanged = listener;
+          return () => {
+            emitVaultChanged = null;
+          };
+        },
+      },
+    });
+
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Kyoto Spring" });
+
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    const panel = await screen.findByRole("complementary", { name: /Map locations panel/i });
+
+    await waitFor(() => {
+      expect(adapter.maps?.fitNativeMap).toHaveBeenCalledTimes(1);
+    });
+
+    // Open Inspector on Park Hyatt Kyoto
+    await fireEvent.click(within(panel).getByRole("option", { name: /Park Hyatt Kyoto/i }));
+    expect(await within(panel).findByTestId("map-inspector")).toBeInTheDocument();
+
+    // 1. External update modifies inspected Card's title & notes and adds a 3rd located Card ->
+    //    Inspector stays open with updated data, marker count updates, and fitNativeMap is NOT re-called.
+    vi.mocked(adapter.maps!.fitNativeMap!).mockClear();
+    hotel = {
+      ...hotel,
+      title: "Park Hyatt Kyoto (Updated)",
+      notes: "Confirmed via MCP",
+    };
+    const shrine = makeCard({
+      id: "c-shrine",
+      title: "Yasaka Shrine",
+      categoryId: categories[0].id,
+      location: { name: "Yasaka Shrine", address: "Gion", latitude: 35.0036, longitude: 135.7785 },
+    });
+    cards = [hotel, ramen, shrine];
+    emitVaultChanged!();
+
+    await waitFor(() => {
+      const inspector = within(panel).getByTestId("map-inspector");
+      expect(within(inspector).getByRole("heading", { name: "Park Hyatt Kyoto (Updated)" })).toBeInTheDocument();
+      expect(within(inspector).getByTestId("map-inspector-notes")).toHaveTextContent("Confirmed via MCP");
+      expect(within(inspector).getByRole("button", { name: /Back to All \(3\)/i })).toBeInTheDocument();
+    });
+    expect(adapter.maps?.fitNativeMap).not.toHaveBeenCalled();
+
+    // 2. External update clears the inspected Card's Location -> cleanly exits Inspector back to List mode without auto-fit
+    hotel = { ...hotel, location: null };
+    cards = [hotel, ramen, shrine];
+    emitVaultChanged!();
+
+    await waitFor(() => {
+      expect(within(panel).queryByTestId("map-inspector")).not.toBeInTheDocument();
+      expect(within(panel).getByTestId("map-panel-summary")).toHaveTextContent("2 locations");
+    });
+    expect(adapter.maps?.fitNativeMap).not.toHaveBeenCalled();
+
+    // 3. Inspect Gion Ramen, then delete it externally -> cleanly exits Inspector back to List mode
+    await fireEvent.click(within(panel).getByRole("option", { name: /Gion Ramen/i }));
+    expect(await within(panel).findByTestId("map-inspector")).toBeInTheDocument();
+
+    cards = [hotel, shrine];
+    days[0].sections[0].entries = days[0].sections[0].entries.filter((e) => e.cardId !== ramen.id);
+    emitVaultChanged!();
+
+    await waitFor(() => {
+      expect(within(panel).queryByTestId("map-inspector")).not.toBeInTheDocument();
+      expect(within(panel).getByTestId("map-panel-summary")).toHaveTextContent("1 location");
+    });
+    expect(adapter.maps?.fitNativeMap).not.toHaveBeenCalled();
+  });
+
+  it("cleans up native listeners on rapid tab switches and ignores native events while a modal is open", async () => {
+    const activeNativeListeners = new Set<(event: NativeMapEvent) => void>();
+    const adapter = makeRichMapScenario();
+    adapter.maps!.onNativeMapEvent = vi.fn((listener: (event: NativeMapEvent) => void) => {
+      activeNativeListeners.add(listener);
+      return () => {
+        activeNativeListeners.delete(listener);
+      };
+    });
+
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Kyoto Spring" });
+
+    // Rapid tab switching: Map -> Schedule -> Map -> Canvas -> Map
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    expect(activeNativeListeners.size).toBe(1);
+    await fireEvent.click(screen.getByRole("tab", { name: /Schedule/i }));
+    expect(activeNativeListeners.size).toBe(0);
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    expect(activeNativeListeners.size).toBe(1);
+    await fireEvent.click(screen.getByRole("tab", { name: /^Canvas$/i }));
+    expect(activeNativeListeners.size).toBe(0);
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    expect(activeNativeListeners.size).toBe(1);
+
+    // Open Edit Trip modal -> native map hides and stale native marker_selected events are ignored
+    vi.mocked(adapter.maps!.hideNativeMap!).mockClear();
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    await waitFor(() => {
+      expect(adapter.maps?.hideNativeMap).toHaveBeenCalled();
+    });
+
+    for (const listener of activeNativeListeners) {
+      listener({ kind: "marker_selected", markerId: "card:c-hotel" });
+    }
+    expect(screen.queryByTestId("map-inspector")).not.toBeInTheDocument();
+
+    // Close modal -> native map restores cleanly with zero stale Inspector selection
+    await fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    expect(await screen.findByTestId("map-stub-surface")).toBeInTheDocument();
+    expect(screen.queryByTestId("map-inspector")).not.toBeInTheDocument();
+  });
+
+  it("re-measures and syncs MKMapView rect on Trips sidebar collapse, Map panel collapse, and window resize", async () => {
+    const adapter = makeRichMapScenario();
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Kyoto Spring" });
+
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    const host = await screen.findByTestId("map-surface-host");
+
+    let currentRect = { left: 556, top: 100, width: 404, height: 540 };
+    vi.spyOn(host, "getBoundingClientRect").mockImplementation(
+      () =>
+        ({
+          x: currentRect.left,
+          y: currentRect.top,
+          left: currentRect.left,
+          top: currentRect.top,
+          width: currentRect.width,
+          height: currentRect.height,
+          right: currentRect.left + currentRect.width,
+          bottom: currentRect.top + currentRect.height,
+          toJSON: () => ({}),
+        }) as DOMRect,
+    );
+
+    // Trigger window resize at 960px min-width layout (both sidebars open -> 404px map width)
+    await fireEvent(window, new Event("resize"));
+    await waitFor(() => {
+      expect(adapter.maps?.syncNativeMap).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          visible: true,
+          rect: { x: 556, y: 100, width: 404, height: 540 },
+        }),
+      );
+    });
+
+    // Collapse Trips sidebar via Cmd+\ -> map rect expands to x=300, width=660
+    currentRect = { left: 300, top: 100, width: 660, height: 540 };
+    await fireEvent.keyDown(window, { key: "\\", metaKey: true });
+    await waitFor(() => {
+      expect(adapter.maps?.syncNativeMap).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          visible: true,
+          rect: { x: 300, y: 100, width: 660, height: 540 },
+        }),
+      );
+    });
+
+    // Collapse Map left panel -> map rect expands to x=0, width=960
+    currentRect = { left: 0, top: 100, width: 960, height: 540 };
+    await fireEvent.click(screen.getByRole("button", { name: /Collapse locations panel/i }));
+    await waitFor(() => {
+      expect(adapter.maps?.syncNativeMap).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          visible: true,
+          rect: { x: 0, y: 100, width: 960, height: 540 },
+        }),
+      );
+    });
+  });
+
+  it("supports ArrowUp/ArrowDown/Enter keyboard navigation in All and Day lists and respects prefers-reduced-motion", async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const adapter = makeRichMapScenario();
+      render(App, { props: { adapter } });
+      await screen.findByRole("heading", { name: "Kyoto Spring" });
+
+      await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+      const panel = await screen.findByRole("complementary", { name: /Map locations panel/i });
+
+      // Reduced motion -> initial fitNativeMap uses animated: false
+      await waitFor(() => {
+        expect(adapter.maps?.fitNativeMap).toHaveBeenCalledWith(expect.any(Object), false);
+      });
+
+      // All list: ArrowDown moves focus from row 0 -> row 1, Enter opens Inspector with animated: false
+      const allOptions = within(panel).getAllByRole("option");
+      expect(allOptions).toHaveLength(3);
+      allOptions[0].focus();
+      expect(document.activeElement).toBe(allOptions[0]);
+
+      await fireEvent.keyDown(allOptions[0], { key: "ArrowDown" });
+      expect(document.activeElement).toBe(allOptions[1]);
+
+      await fireEvent.keyDown(allOptions[1], { key: "Enter" });
+      const inspector = await within(panel).findByTestId("map-inspector");
+      expect(within(inspector).getByRole("heading", { name: "Gion Ramen" })).toBeInTheDocument();
+      expect(adapter.maps?.focusNativeMapMarker).toHaveBeenLastCalledWith(
+        "card:c-ramen",
+        35.0037,
+        135.7756,
+        false,
+      );
+
+      // Escape exits Inspector cleanly
+      await fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(within(panel).queryByTestId("map-inspector")).not.toBeInTheDocument();
+      });
+
+      // Switch to Day 1 -> Day stop list ArrowDown/ArrowUp + Enter navigation
+      const scopeGroup = screen.getByRole("group", { name: /Filter by scope or day/i });
+      await fireEvent.click(within(scopeGroup).getByRole("button", { name: /^Day 1$/i }));
+
+      const stopRows = within(panel).getAllByTestId("map-day-stop-row");
+      expect(stopRows).toHaveLength(2);
+      stopRows[0].focus();
+      await fireEvent.keyDown(stopRows[0], { key: "ArrowDown" });
+      expect(document.activeElement).toBe(stopRows[1]);
+      await fireEvent.keyDown(stopRows[1], { key: "Enter" });
+
+      const dayInspector = await within(panel).findByTestId("map-inspector");
+      expect(within(dayInspector).getByRole("heading", { name: "Kyoto Station" })).toBeInTheDocument();
+
+      // Escape exits Day Inspector; focusing a Travel Leg and pressing Escape clears leg focus too
+      await fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(within(panel).queryByTestId("map-inspector")).not.toBeInTheDocument();
+      });
+
+      const legBtn = within(panel).getByTestId("map-travel-leg");
+      await fireEvent.click(legBtn);
+      expect(legBtn).toHaveAttribute("aria-pressed", "true");
+
+      await fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(within(panel).getByTestId("map-travel-leg")).toHaveAttribute("aria-pressed", "false");
+      });
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

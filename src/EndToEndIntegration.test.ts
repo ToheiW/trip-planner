@@ -1569,3 +1569,247 @@ describe("End-to-end Locations, Canvas relative distances, and Schedule Travel L
     });
   });
 });
+
+describe("End-to-end Native Map Tab workflow across Canvas, Schedule, Modal Hide/Restore, and Live Vault Sync", () => {
+  it("completes Canvas -> Show on Map -> inline Add to Day -> Day N numbered stops & solid/dashed routes -> focus Travel Leg -> Jump to Schedule -> Jump to Canvas -> modal hide/restore -> external vault-changed sync", async () => {
+    const tripId = "trip-e2e";
+    const categories = makeDefaultCategories(tripId);
+    const hotel = makeCard({
+      id: "c-hotel",
+      title: "Park Hyatt Kyoto",
+      categoryId: categories[2].id,
+      notes: "Check-in at 3pm",
+      posX: 80,
+      posY: 100,
+      location: {
+        name: "Park Hyatt Kyoto",
+        address: "360 Kodaiji Masuyacho, Higashiyama",
+        latitude: 34.998,
+        longitude: 135.781,
+      },
+    });
+    const ramen = makeCard({
+      id: "c-ramen",
+      title: "Gion Ramen",
+      categoryId: categories[1].id,
+      notes: "Best yuzu shio broth",
+      posX: 380,
+      posY: 100,
+      location: {
+        name: "Gion Ramen",
+        address: "Gion, Kyoto",
+        latitude: 35.0037,
+        longitude: 135.7756,
+      },
+    });
+    const baseTrip = makeTrip({
+      id: tripId,
+      dayCount: 2,
+      defaultTravelMode: "driving",
+      distanceUnit: "km",
+    });
+    const initialDays = makeScheduleDays(baseTrip);
+    initialDays[0].sections[0].entries = [
+      {
+        id: "e-hotel-1",
+        sectionId: initialDays[0].sections[0].id,
+        cardId: hotel.id,
+        title: null,
+        notes: "Drop bags",
+        sortOrder: 0,
+        linkedCard: hotel,
+      },
+      {
+        id: "e-station-1",
+        sectionId: initialDays[0].sections[0].id,
+        cardId: null,
+        title: "Kyoto Station",
+        notes: "Shinkansen arrival",
+        categoryId: null,
+        travelModeOverride: "transit",
+        location: {
+          name: "Kyoto Station",
+          address: "Shimogyo Ward",
+          latitude: 34.9858,
+          longitude: 135.7588,
+        },
+        sortOrder: 1,
+        linkedCard: null,
+      },
+    ];
+
+    const cachedEstimates: RouteEstimate[] = [
+      {
+        originLatE5: quantizeCoordE5(34.998),
+        originLngE5: quantizeCoordE5(135.781),
+        destLatE5: quantizeCoordE5(34.9858),
+        destLngE5: quantizeCoordE5(135.7588),
+        travelMode: "transit",
+        distanceMeters: 2800,
+        durationSeconds: 900,
+        source: "cache",
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: null,
+      },
+      {
+        originLatE5: quantizeCoordE5(34.9858),
+        originLngE5: quantizeCoordE5(135.7588),
+        destLatE5: quantizeCoordE5(35.0037),
+        destLngE5: quantizeCoordE5(135.7756),
+        travelMode: "driving",
+        distanceMeters: 3100,
+        durationSeconds: 600,
+        source: "cache",
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: [
+          [34.9858, 135.7588],
+          [34.995, 135.768],
+          [35.0037, 135.7756],
+        ],
+      },
+    ];
+
+    const harness = createStatefulVaultHarness({
+      trip: baseTrip,
+      categories,
+      cards: [hotel, ramen],
+      scheduleDays: initialDays,
+      maps: {
+        getCachedRoutes: async () => cachedEstimates,
+      },
+    });
+
+    render(App, { props: { adapter: harness.services } });
+    await screen.findByRole("heading", { name: "Kyoto Journey" });
+
+    // 1. Canvas -> Show on Map for unscheduled Card (Gion Ramen)
+    const ramenLocBtn = await screen.findByRole("button", { name: /Location: Gion Ramen/i });
+    await fireEvent.click(ramenLocBtn);
+    const locPopover = await screen.findByRole("dialog", { name: /Edit location/i });
+    await fireEvent.click(within(locPopover).getByRole("button", { name: /Show on Map/i }));
+
+    expect(screen.getByRole("tab", { name: /^Map$/i })).toHaveAttribute("aria-selected", "true");
+    const panel = await screen.findByRole("complementary", { name: /Map locations panel/i });
+    const inspector = await within(panel).findByTestId("map-inspector");
+    expect(within(inspector).getByRole("heading", { name: "Gion Ramen" })).toBeInTheDocument();
+    expect(within(inspector).getByTestId("map-inspector-schedule")).toHaveTextContent("Unscheduled");
+
+    // 2. Inline Add to Day… -> schedule Gion Ramen onto Day 1 · All-Day
+    await fireEvent.click(within(inspector).getByRole("button", { name: /Add to Day/i }));
+    const picker = within(inspector).getByTestId("map-inspector-add-to-day-picker");
+    expect(panel.contains(picker)).toBe(true);
+    await fireEvent.click(within(picker).getByRole("button", { name: /Add to Day 1 · All-Day/i }));
+
+    await waitFor(() => {
+      expect(within(panel).getByTestId("map-inspector-schedule")).toHaveTextContent("Day 1 · All-Day");
+      expect(within(panel).getByRole("button", { name: /^Jump to Schedule$/i })).toBeInTheDocument();
+    });
+
+    // Exit Inspector back to list, then switch to Day 1
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(within(panel).queryByTestId("map-inspector")).not.toBeInTheDocument();
+    });
+
+    const scopeGroup = screen.getByRole("group", { name: /Filter by scope or day/i });
+    await fireEvent.click(within(scopeGroup).getByRole("button", { name: /^Day 1$/i }));
+
+    // 3. Verify Day 1 numbered stops (1, 2, 3), travel summary, and dashed Transit vs solid cached Driving routes
+    const stopRows = within(panel).getAllByTestId("map-day-stop-row");
+    expect(stopRows.map((el) => el.getAttribute("data-stop-number"))).toEqual(["1", "2", "3"]);
+    await waitFor(() => {
+      expect(screen.getByTestId("map-panel-summary")).toHaveTextContent("3 stops · 25 min · 5.9 km");
+    });
+
+    const polylines = screen.getAllByTestId("stub-map-polyline");
+    expect(polylines).toHaveLength(2);
+    expect(polylines[0]).toHaveAttribute("data-polyline-style", "dashed");
+    expect(polylines[1]).toHaveAttribute("data-polyline-style", "solid");
+
+    // 4. Focus the Driving Travel Leg (stop 2 -> 3) and verify highlight/dim + camera fit
+    vi.mocked(harness.services.maps!.fitNativeMap!).mockClear();
+    const legButtons = within(panel).getAllByTestId("map-travel-leg");
+    await fireEvent.click(legButtons[1]);
+    expect(screen.getAllByTestId("stub-map-polyline")[0]).toHaveAttribute("data-polyline-dimmed", "true");
+    expect(screen.getAllByTestId("stub-map-polyline")[1]).toHaveAttribute("data-polyline-highlighted", "true");
+    expect(harness.services.maps?.fitNativeMap).toHaveBeenCalledTimes(1);
+
+    // 5. Inspect Gion Ramen -> Jump to Schedule -> highlights scheduled entry on Schedule tab
+    await fireEvent.click(within(panel).getAllByTestId("map-day-stop-row")[2]);
+    const ramenDayInspector = await within(panel).findByTestId("map-inspector");
+    await fireEvent.click(within(ramenDayInspector).getByRole("button", { name: /^Jump to Schedule$/i }));
+
+    expect(screen.getByRole("tab", { name: /Schedule/i })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => {
+      const highlighted = document.querySelector<HTMLElement>('[data-highlighted="true"]');
+      expect(highlighted).not.toBeNull();
+      expect(highlighted).toHaveTextContent("Gion Ramen");
+    });
+
+    // 6. Schedule -> Show Park Hyatt Kyoto on Map -> Jump to Canvas -> selects Card on Canvas
+    const showHotelOnMapBtn = await screen.findByRole("button", { name: /Show Park Hyatt Kyoto on Map/i });
+    await fireEvent.click(showHotelOnMapBtn);
+    expect(screen.getByRole("tab", { name: /^Map$/i })).toHaveAttribute("aria-selected", "true");
+    const hotelInspector = await screen.findByTestId("map-inspector");
+    expect(within(hotelInspector).getByRole("heading", { name: "Park Hyatt Kyoto" })).toBeInTheDocument();
+
+    await fireEvent.click(within(hotelInspector).getByRole("button", { name: /^Jump to Canvas$/i }));
+    expect(screen.getByRole("tab", { name: /^Canvas$/i })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => {
+      const cardEl = document.querySelector<HTMLElement>('[data-card-id="c-hotel"]');
+      expect(cardEl).not.toBeNull();
+      expect(cardEl?.className).toContain("ring-2");
+    });
+
+    // 7. Return to Map via Cmd+3 -> open/close Edit Trip modal verifying native map hide/restore
+    await fireEvent.keyDown(window, { key: "3", metaKey: true });
+    expect(screen.getByRole("tab", { name: /^Map$/i })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("map-inspector")).toBeInTheDocument();
+
+    vi.mocked(harness.services.maps!.hideNativeMap!).mockClear();
+    await fireEvent.click(screen.getByRole("button", { name: /Edit Trip/i }));
+    await waitFor(() => {
+      expect(harness.services.maps?.hideNativeMap).toHaveBeenCalled();
+    });
+    expect(screen.queryByTestId("map-stub-surface")).not.toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    expect(await screen.findByTestId("map-stub-surface")).toBeInTheDocument();
+    expect(harness.services.maps?.syncNativeMap).toHaveBeenLastCalledWith(
+      expect.objectContaining({ visible: true }),
+    );
+
+    // 8. External vault-changed update while inspecting Park Hyatt Kyoto ->
+    //    preserves Inspector with updated details without triggering unwanted auto-fit
+    vi.mocked(harness.services.maps!.fitNativeMap!).mockClear();
+    harness.mutateExternal((state) => {
+      state.cards = state.cards.map((c) =>
+        c.id === "c-hotel"
+          ? { ...c, title: "Park Hyatt Kyoto (Suite Confirmed)", notes: "Late checkout granted" }
+          : c,
+      );
+    });
+
+    await waitFor(() => {
+      const refreshedInspector = screen.getByTestId("map-inspector");
+      expect(within(refreshedInspector).getByRole("heading", { name: "Park Hyatt Kyoto (Suite Confirmed)" })).toBeInTheDocument();
+      expect(within(refreshedInspector).getByTestId("map-inspector-notes")).toHaveTextContent("Late checkout granted");
+    });
+    expect(harness.services.maps?.fitNativeMap).not.toHaveBeenCalled();
+
+    // 9. External vault-changed clears Location of the inspected Card ->
+    //    cleanly returns to List mode without triggering unwanted auto-fit
+    harness.mutateExternal((state) => {
+      state.cards = state.cards.map((c) =>
+        c.id === "c-hotel" ? { ...c, location: null } : c,
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("map-inspector")).not.toBeInTheDocument();
+      const remainingStops = screen.getAllByTestId("map-day-stop-row");
+      expect(remainingStops.map((el) => el.getAttribute("data-stop-number"))).toEqual(["1", "2"]);
+    });
+    expect(harness.services.maps?.fitNativeMap).not.toHaveBeenCalled();
+  });
+});

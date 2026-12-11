@@ -1005,7 +1005,7 @@
           aria-labelledby="workspace-tab-map"
           class="flex-1 flex min-h-0 overflow-hidden"
         >
-          <MapView modalOpen={anyModalOpen} />
+          <MapView modalOpen={anyModalOpen} {sidebarCollapsed} />
         </div>
       {/if}
     {:else}

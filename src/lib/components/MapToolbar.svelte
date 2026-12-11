@@ -60,7 +60,7 @@
   ];
 
   const chipBaseClass =
-    "h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-expo)] motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1";
+    "h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-expo)] motion-safe:active:scale-[0.98] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1";
 
   function toggleCategory(target: string | "uncategorized") {
     onCategoryChange(categoryFilter === target ? null : target);
@@ -68,7 +68,7 @@
 </script>
 
 <div
-  class="min-h-11 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--surface-toolbar)] flex items-center justify-between gap-2.5 shrink-0 select-none"
+  class="min-h-11 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--surface-toolbar)] flex items-center justify-between gap-2 shrink-0 select-none min-w-0 overflow-hidden"
   role="toolbar"
   aria-label="Map Toolbar"
 >
@@ -105,7 +105,7 @@
     <div
       role="group"
       aria-label="Filter by scope or day"
-      class="inline-flex items-center gap-0.5 p-0.5 h-8 rounded-lg bg-[var(--surface-hover)] border border-[var(--border-subtle)] overflow-x-auto max-w-[340px]"
+      class="inline-flex items-center gap-0.5 p-0.5 h-8 rounded-lg bg-[var(--surface-hover)] border border-[var(--border-subtle)] overflow-x-auto min-w-0 max-w-[200px] lg:max-w-[260px] xl:max-w-[340px]"
     >
       <button
         type="button"
@@ -211,7 +211,7 @@
       aria-pressed={routesEnabled && !routesDisabled}
       title={routesTooltip}
       onclick={onToggleRoutes}
-      class="h-8 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-expo)] motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1 {routesDisabled
+      class="h-8 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-expo)] motion-safe:active:scale-[0.98] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1 {routesDisabled
         ? 'bg-[var(--surface-toolbar)] border-[var(--border-subtle)] text-[var(--ink-muted)] opacity-55 cursor-not-allowed'
         : routesEnabled
           ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)]'
