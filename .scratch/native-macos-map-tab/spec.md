@@ -1,6 +1,6 @@
 # Native macOS Map Tab & Cached Day Route Polylines
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
