@@ -1680,16 +1680,41 @@
               </span>
               <span class="text-[var(--ink-muted)] shrink-0">· from Card</span>
             </div>
-            <button
-              type="button"
-              aria-label={`Open ${linkedCard.location.name} in Maps`}
-              title="Open in Apple Maps"
-              onclick={() =>
-                void handleOpenExternalUrl(buildAppleMapsUrl(linkedCard.location!))}
-              class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] shrink-0"
-            >
-              <TravelModeIcon kind="external-link" size={11} />
-            </button>
+            <div class="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                aria-label={`Show ${linkedCard.location.name} on Map`}
+                title="Show on Map"
+                onclick={() =>
+                  vault.jumpToMapMarker(`card:${linkedCard.id}`, { scopeFilter: section.dayId })}
+                class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] shrink-0"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  class="w-3 h-3"
+                >
+                  <path d="M2 3.5l4-1.5 4 1.5 4-1.5v10.5l-4 1.5-4-1.5-4 1.5V3.5z" />
+                  <line x1="6" y1="2" x2="6" y2="12.5" />
+                  <line x1="10" y1="3.5" x2="10" y2="14" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                aria-label={`Open ${linkedCard.location.name} in Maps`}
+                title="Open in Apple Maps"
+                onclick={() =>
+                  void handleOpenExternalUrl(buildAppleMapsUrl(linkedCard.location!))}
+                class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] shrink-0"
+              >
+                <TravelModeIcon kind="external-link" size={11} />
+              </button>
+            </div>
           </div>
         {/if}
 
@@ -1931,16 +1956,41 @@
                 />
                 <span class="truncate">{effectiveLocation.name}</span>
               </div>
-              <button
-                type="button"
-                aria-label={`Open ${effectiveLocation.name} in Maps`}
-                title="Open in Apple Maps"
-                onclick={() =>
-                  void handleOpenExternalUrl(buildAppleMapsUrl(effectiveLocation))}
-                class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none"
-              >
-                <TravelModeIcon kind="external-link" size={11} />
-              </button>
+              <div class="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none">
+                <button
+                  type="button"
+                  aria-label={`Show ${effectiveLocation.name} on Map`}
+                  title="Show on Map"
+                  onclick={() =>
+                    vault.jumpToMapMarker(`card:${entry.cardId}`, { scopeFilter: section.dayId })}
+                  class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    class="w-3 h-3"
+                  >
+                    <path d="M2 3.5l4-1.5 4 1.5 4-1.5v10.5l-4 1.5-4-1.5-4 1.5V3.5z" />
+                    <line x1="6" y1="2" x2="6" y2="12.5" />
+                    <line x1="10" y1="3.5" x2="10" y2="14" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Open ${effectiveLocation.name} in Maps`}
+                  title="Open in Apple Maps"
+                  onclick={() =>
+                    void handleOpenExternalUrl(buildAppleMapsUrl(effectiveLocation))}
+                  class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0"
+                >
+                  <TravelModeIcon kind="external-link" size={11} />
+                </button>
+              </div>
             </div>
           {/if}
 
@@ -2132,16 +2182,41 @@
               />
               <span class="truncate">{effectiveLocation.name}</span>
             </div>
-            <button
-              type="button"
-              aria-label={`Open ${effectiveLocation.name} in Maps`}
-              title="Open in Apple Maps"
-              onclick={() =>
-                void handleOpenExternalUrl(buildAppleMapsUrl(effectiveLocation))}
-              class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none"
-            >
-              <TravelModeIcon kind="external-link" size={11} />
-            </button>
+            <div class="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none">
+              <button
+                type="button"
+                aria-label={`Show ${effectiveLocation.name} on Map`}
+                title="Show on Map"
+                onclick={() =>
+                  vault.jumpToMapMarker(`entry:${entry.id}`, { scopeFilter: section.dayId })}
+                class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  class="w-3 h-3"
+                >
+                  <path d="M2 3.5l4-1.5 4 1.5 4-1.5v10.5l-4 1.5-4-1.5-4 1.5V3.5z" />
+                  <line x1="6" y1="2" x2="6" y2="12.5" />
+                  <line x1="10" y1="3.5" x2="10" y2="14" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                aria-label={`Open ${effectiveLocation.name} in Maps`}
+                title="Open in Apple Maps"
+                onclick={() =>
+                  void handleOpenExternalUrl(buildAppleMapsUrl(effectiveLocation))}
+                class="tp-btn tp-btn-ghost h-5 px-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--accent-ink)] shrink-0"
+              >
+                <TravelModeIcon kind="external-link" size={11} />
+              </button>
+            </div>
           </div>
         {/if}
 

@@ -23,6 +23,7 @@
       region?: LocationSearchRegion | null,
     ) => Promise<LocationSearchResult[]>;
     onOpenExternalUrl?: (url: string) => Promise<void> | void;
+    onShowOnMap?: () => void;
     region?: LocationSearchRegion | null;
     placeholder?: string;
     disabled?: boolean;
@@ -36,6 +37,7 @@
     onChange,
     onSearch,
     onOpenExternalUrl,
+    onShowOnMap,
     region = undefined,
     placeholder = "Search place or paste lat, lng…",
     disabled = false,
@@ -455,13 +457,40 @@
         </p>
       {/if}
 
-      <div class="flex flex-col gap-0.5 text-[11px] text-[var(--ink-muted)]">
-        {#if value.address}
-          <span class="truncate">{value.address}</span>
+      <div class="flex items-center justify-between gap-1.5 pt-0.5">
+        <div class="flex flex-col gap-0.5 text-[11px] text-[var(--ink-muted)] min-w-0">
+          {#if value.address}
+            <span class="truncate">{value.address}</span>
+          {/if}
+          <span class="tabular-nums">
+            {value.latitude.toFixed(5)}, {value.longitude.toFixed(5)}
+          </span>
+        </div>
+        {#if onShowOnMap}
+          <button
+            type="button"
+            onclick={onShowOnMap}
+            {disabled}
+            title="Show on Map"
+            class="tp-btn tp-btn-secondary inline-flex shrink-0 items-center gap-1 rounded-[var(--tp-radius-sm)] h-6 px-2 text-[11px]"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-3 h-3 shrink-0"
+            >
+              <path d="M2 3.5l4-1.5 4 1.5 4-1.5v10.5l-4 1.5-4-1.5-4 1.5V3.5z" />
+              <line x1="6" y1="2" x2="6" y2="12.5" />
+              <line x1="10" y1="3.5" x2="10" y2="14" />
+            </svg>
+            <span>Show on Map</span>
+          </button>
         {/if}
-        <span class="tabular-nums">
-          {value.latitude.toFixed(5)}, {value.longitude.toFixed(5)}
-        </span>
       </div>
     </div>
   {/if}

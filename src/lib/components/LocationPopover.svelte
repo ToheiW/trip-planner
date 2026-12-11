@@ -208,6 +208,12 @@
     <LocationSearchInput
       value={location}
       onChange={(next) => void handleLocationChange(next)}
+      onShowOnMap={location
+        ? () => {
+            onClose(false);
+            vault.jumpToMapMarker(`card:${cardId}`);
+          }
+        : undefined}
       disabled={submitting}
       autofocus={true}
       compact={true}

@@ -13,6 +13,7 @@
     NativeMapRect,
   } from "../domain/types";
   import { useVault } from "../state/vaultContext";
+  import MapInspector from "./MapInspector.svelte";
   import MapStubSurface from "./MapStubSurface.svelte";
   import MapToolbar from "./MapToolbar.svelte";
 
@@ -85,6 +86,19 @@
       categoryFilter,
     }),
   );
+
+  let selectedItem = $derived(
+    selectedMarkerId
+      ? (projection.markers.find((item) => item.id === selectedMarkerId) ?? null)
+      : null,
+  );
+
+  let scopeLabel = $derived.by((): string => {
+    if (scopeFilter === "all") return "All";
+    if (scopeFilter === "unscheduled") return "Unscheduled";
+    const dayIndex = vault.scheduleDays.findIndex((day) => day.id === scopeFilter);
+    return dayIndex >= 0 ? `Day ${dayIndex + 1}` : "All";
+  });
 
   // Clean up stale filters or deleted selection on live vault updates without resetting camera
   $effect(() => {
@@ -167,11 +181,9 @@
   onMount(() => {
     const unsubscribe = vault.services.maps?.onNativeMapEvent?.((event) => {
       if (event.kind === "marker_selected") {
-        selectedMarkerId = event.markerId;
-        persistSession({ selectedMarkerId: event.markerId });
+        handleStubSelectMarker(event.markerId);
       } else if (event.kind === "background_clicked") {
-        selectedMarkerId = null;
-        persistSession({ selectedMarkerId: null });
+        clearSelection();
       }
     });
     return () => {
@@ -208,10 +220,116 @@
     });
   });
 
+  // Consume cross-tab "Show on Map" focus intent from Canvas or Schedule
+  $effect(() => {
+    const pending = vault.pendingMapFocus;
+    const tripId = vault.activeTripId;
+    if (!pending || !tripId || vault.loadedTripId !== tripId) return;
+
+    let nextScope: MapScopeFilter = scopeFilter;
+    if (pending.scopeFilter !== undefined) {
+      const validRequested =
+        pending.scopeFilter === "all" ||
+        pending.scopeFilter === "unscheduled" ||
+        vault.scheduleDays.some((day) => day.id === pending.scopeFilter);
+      nextScope = validRequested ? pending.scopeFilter : "all";
+    }
+
+    let nextCategory: MapCategoryFilter = categoryFilter;
+
+    // Ensure the requested marker is actually visible under the chosen scope & category filter
+    let candidateProjection = projectTripMap({
+      cards: vault.cards,
+      scheduleDays: vault.scheduleDays,
+      categories: vault.categories,
+      scopeFilter: nextScope,
+      categoryFilter: nextCategory,
+    });
+    let target = candidateProjection.markers.find(
+      (item) => item.id === pending.markerId,
+    );
+
+    if (!target && nextCategory !== null) {
+      nextCategory = null;
+      candidateProjection = projectTripMap({
+        cards: vault.cards,
+        scheduleDays: vault.scheduleDays,
+        categories: vault.categories,
+        scopeFilter: nextScope,
+        categoryFilter: null,
+      });
+      target = candidateProjection.markers.find(
+        (item) => item.id === pending.markerId,
+      );
+    }
+
+    if (!target && nextScope !== "all") {
+      nextScope = "all";
+      candidateProjection = projectTripMap({
+        cards: vault.cards,
+        scheduleDays: vault.scheduleDays,
+        categories: vault.categories,
+        scopeFilter: "all",
+        categoryFilter: null,
+      });
+      target = candidateProjection.markers.find(
+        (item) => item.id === pending.markerId,
+      );
+    }
+
+    const fitKey = `${tripId}|${nextScope}|${nextCategory ?? ""}`;
+    scopeFilter = nextScope;
+    categoryFilter = nextCategory;
+    panelCollapsed = false;
+    selectedMarkerId = target ? target.id : null;
+    persistSession({
+      scopeFilter: nextScope,
+      categoryFilter: nextCategory,
+      panelCollapsed: false,
+      selectedMarkerId: target ? target.id : null,
+      fittedKey: fitKey,
+    });
+
+    if (target) {
+      void vault.services.maps?.focusNativeMapMarker?.(
+        target.id,
+        target.location.latitude,
+        target.location.longitude,
+        !prefersReducedMotion(),
+      );
+    }
+
+    vault.clearPendingMapFocus();
+  });
+
+  // Dismiss Inspector on Escape key (when no full-window modal is open)
+  $effect(() => {
+    if (selectedMarkerId === null || modalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      clearSelection();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  });
+
   // Auto-fit camera on fresh Trip open or filter change, preserving manual pan/zoom across tab flips
   $effect(() => {
     const tripId = vault.activeTripId;
-    if (!tripId || !shouldShowNativeMap) return;
+    if (!tripId || !shouldShowNativeMap || vault.pendingMapFocus !== null) return;
     const fitKey = `${tripId}|${scopeFilter}|${categoryFilter ?? ""}`;
     const session = vault.getMapSession(tripId);
     if (session.fittedKey === fitKey) return;
@@ -277,9 +395,21 @@
     }
   }
 
-  function handleBackgroundClick() {
+  function clearSelection() {
     selectedMarkerId = null;
     persistSession({ selectedMarkerId: null });
+  }
+
+  function handleBackgroundClick() {
+    clearSelection();
+  }
+
+  function handleInspectorScheduled(_dayId: string, markerId: string) {
+    if (scopeFilter === "unscheduled") {
+      scopeFilter = "all";
+      selectedMarkerId = markerId;
+      persistSession({ scopeFilter: "all", selectedMarkerId: markerId });
+    }
   }
 
   function handleListKeyDown(event: KeyboardEvent, index: number) {
@@ -367,116 +497,127 @@
           aria-label="Map locations panel"
           class="w-[300px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)] flex flex-col min-h-0 select-none"
         >
-          <div class="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
-            <span class="text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
-              {projection.markers.length}
-              {projection.markers.length === 1 ? "location" : "locations"}
-            </span>
-            {#if scopeFilter !== "all" || categoryFilter !== null}
-              <button
-                type="button"
-                onclick={handleResetFilters}
-                class="text-[11px] font-medium text-[var(--accent-ink)] hover:underline"
-              >
-                Reset
-              </button>
-            {/if}
-          </div>
-
-          <div class="flex-1 overflow-y-auto p-2 space-y-1">
-            {#if projection.markers.length === 0}
-              <div data-testid="map-empty-filter" class="px-3 py-8 text-center">
-                <p class="text-xs font-medium text-[var(--ink-secondary)]">
-                  No locations match this filter
-                </p>
-                <p class="mt-1 text-[11px] text-[var(--ink-muted)] leading-relaxed">
-                  Try another Day or Category, or clear filters to see every location on this Trip.
-                </p>
+          {#if selectedItem}
+            <MapInspector
+              item={selectedItem}
+              {scopeLabel}
+              listCount={projection.markers.length}
+              {scopeFilter}
+              onBack={clearSelection}
+              onScheduled={handleInspectorScheduled}
+            />
+          {:else}
+            <div class="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+              <span class="text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
+                {projection.markers.length}
+                {projection.markers.length === 1 ? "location" : "locations"}
+              </span>
+              {#if scopeFilter !== "all" || categoryFilter !== null}
                 <button
                   type="button"
                   onclick={handleResetFilters}
-                  class="tp-btn tp-btn-secondary mt-3 px-3 py-1.5 text-xs"
+                  class="text-[11px] font-medium text-[var(--accent-ink)] hover:underline"
                 >
-                  Show All
+                  Reset
                 </button>
-              </div>
-            {:else}
-              <div role="listbox" aria-label="Located items" class="space-y-1">
-                {#each projection.markers as item, index (item.id)}
-                  {@const isSelected = selectedMarkerId === item.id}
-                  {@const dotClass = item.categoryColor
-                    ? getCategoryColorStyle(item.categoryColor).dotClass
-                    : "bg-stone-500"}
+              {/if}
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-2 space-y-1">
+              {#if projection.markers.length === 0}
+                <div data-testid="map-empty-filter" class="px-3 py-8 text-center">
+                  <p class="text-xs font-medium text-[var(--ink-secondary)]">
+                    No locations match this filter
+                  </p>
+                  <p class="mt-1 text-[11px] text-[var(--ink-muted)] leading-relaxed">
+                    Try another Day or Category, or clear filters to see every location on this Trip.
+                  </p>
                   <button
-                    bind:this={listRowEls[item.id]}
                     type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    onclick={() => selectAndFocusMarker(item)}
-                    onkeydown={(e) => handleListKeyDown(e, index)}
-                    class="w-full text-left px-2.5 py-2 rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] {isSelected
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] shadow-[var(--shadow-xs)]'
-                      : 'bg-[var(--surface-elevated)]/70 border-transparent hover:bg-[var(--surface-hover)]'}"
+                    onclick={handleResetFilters}
+                    class="tp-btn tp-btn-secondary mt-3 px-3 py-1.5 text-xs"
                   >
-                    <div class="flex items-start justify-between gap-2">
-                      <div class="flex items-center gap-2 min-w-0">
-                        {#if item.glyphText}
+                    Show All
+                  </button>
+                </div>
+              {:else}
+                <div role="listbox" aria-label="Located items" class="space-y-1">
+                  {#each projection.markers as item, index (item.id)}
+                    {@const isSelected = selectedMarkerId === item.id}
+                    {@const dotClass = item.categoryColor
+                      ? getCategoryColorStyle(item.categoryColor).dotClass
+                      : "bg-stone-500"}
+                    <button
+                      bind:this={listRowEls[item.id]}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onclick={() => selectAndFocusMarker(item)}
+                      onkeydown={(e) => handleListKeyDown(e, index)}
+                      class="w-full text-left px-2.5 py-2 rounded-lg border transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] {isSelected
+                        ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] shadow-[var(--shadow-xs)]'
+                        : 'bg-[var(--surface-elevated)]/70 border-transparent hover:bg-[var(--surface-hover)]'}"
+                    >
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                          {#if item.glyphText}
+                            <span
+                              class="min-w-4 h-4 px-1 rounded-full text-[10px] font-semibold text-white inline-flex items-center justify-center shrink-0 tabular-nums {dotClass}"
+                            >
+                              {item.glyphText}
+                            </span>
+                          {:else}
+                            <span
+                              class="w-2 h-2 rounded-full shrink-0 {dotClass}"
+                              aria-hidden="true"
+                            ></span>
+                          {/if}
                           <span
-                            class="min-w-4 h-4 px-1 rounded-full text-[10px] font-semibold text-white inline-flex items-center justify-center shrink-0 tabular-nums {dotClass}"
+                            class="text-xs font-medium truncate {isSelected
+                              ? 'text-[var(--accent-ink)]'
+                              : 'text-[var(--ink-primary)]'}"
                           >
-                            {item.glyphText}
+                            {item.title}
+                          </span>
+                        </div>
+
+                        {#if item.dayBadge}
+                          <span
+                            class="text-[10px] font-medium tabular-nums px-1.5 py-0.5 rounded-full shrink-0 {isSelected
+                              ? 'bg-[var(--surface-elevated)] text-[var(--accent-ink)] border border-[var(--accent-border)]'
+                              : 'bg-[var(--surface-hover)] text-[var(--ink-secondary)]'}"
+                          >
+                            {item.dayBadge}
                           </span>
                         {:else}
                           <span
-                            class="w-2 h-2 rounded-full shrink-0 {dotClass}"
-                            aria-hidden="true"
-                          ></span>
+                            class="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 bg-[var(--surface-toolbar)] border border-[var(--border-subtle)] text-[var(--ink-muted)]"
+                          >
+                            Unscheduled
+                          </span>
                         {/if}
-                        <span
-                          class="text-xs font-medium truncate {isSelected
-                            ? 'text-[var(--accent-ink)]'
-                            : 'text-[var(--ink-primary)]'}"
-                        >
-                          {item.title}
-                        </span>
                       </div>
 
-                      {#if item.dayBadge}
-                        <span
-                          class="text-[10px] font-medium tabular-nums px-1.5 py-0.5 rounded-full shrink-0 {isSelected
-                            ? 'bg-[var(--surface-elevated)] text-[var(--accent-ink)] border border-[var(--accent-border)]'
-                            : 'bg-[var(--surface-hover)] text-[var(--ink-secondary)]'}"
-                        >
-                          {item.dayBadge}
-                        </span>
-                      {:else}
-                        <span
-                          class="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 bg-[var(--surface-toolbar)] border border-[var(--border-subtle)] text-[var(--ink-muted)]"
-                        >
-                          Unscheduled
-                        </span>
+                      {#if item.location.address || item.location.name !== item.title}
+                        <p class="mt-0.5 pl-4 text-[11px] text-[var(--ink-muted)] truncate">
+                          {item.location.address ?? item.location.name}
+                        </p>
                       {/if}
-                    </div>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
 
-                    {#if item.location.address || item.location.name !== item.title}
-                      <p class="mt-0.5 pl-4 text-[11px] text-[var(--ink-muted)] truncate">
-                        {item.location.address ?? item.location.name}
-                      </p>
-                    {/if}
-                  </button>
-                {/each}
+            {#if projection.unlocatedCount > 0}
+              <div
+                data-testid="map-unlocated-footer"
+                class="px-3.5 py-2.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0"
+              >
+                {projection.unlocatedCount}
+                {projection.unlocatedCount === 1 ? "item has" : "items have"} no Location
               </div>
             {/if}
-          </div>
-
-          {#if projection.unlocatedCount > 0}
-            <div
-              data-testid="map-unlocated-footer"
-              class="px-3.5 py-2.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0"
-            >
-              {projection.unlocatedCount}
-              {projection.unlocatedCount === 1 ? "item has" : "items have"} no Location
-            </div>
           {/if}
         </aside>
       {/if}

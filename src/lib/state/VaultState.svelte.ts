@@ -79,6 +79,11 @@ export interface MapSessionState {
   fittedKey: string | null;
 }
 
+export interface PendingMapFocus {
+  markerId: string;
+  scopeFilter?: MapScopeFilter;
+}
+
 export interface CardScheduleSummary {
   badge: string | null;
   dayIndices: number[];
@@ -153,6 +158,7 @@ export class VaultState {
   activeTab = $state<WorkspaceTab>("canvas");
   activeCanvasCategoryFilter = $state<CanvasCategoryFilter>(null);
   pendingCanvasFocusCardId = $state<string | null>(null);
+  pendingMapFocus = $state<PendingMapFocus | null>(null);
   highlightedEntryId = $state<string | null>(null);
   routeCache = $state<Map<string, RouteEstimate>>(new Map());
   inFlightRouteKeys = $state<Set<string>>(new Set());
@@ -986,6 +992,7 @@ export class VaultState {
     this.loadedTripId = null;
     this.activeCanvasCategoryFilter = null;
     this.pendingCanvasFocusCardId = null;
+    this.pendingMapFocus = null;
   }
 
   async reloadSchedule(tripId = this.activeTripId): Promise<void> {
@@ -1634,6 +1641,21 @@ export class VaultState {
 
   clearPendingCanvasFocusCard(): void {
     this.pendingCanvasFocusCardId = null;
+  }
+
+  jumpToMapMarker(
+    markerId: string,
+    options?: { scopeFilter?: MapScopeFilter },
+  ): void {
+    this.activeTab = "map";
+    this.pendingMapFocus = {
+      markerId,
+      scopeFilter: options?.scopeFilter,
+    };
+  }
+
+  clearPendingMapFocus(): void {
+    this.pendingMapFocus = null;
   }
 
   private clearHighlight(): void {
