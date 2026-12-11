@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::vault::{
     absolutize_path, card_display_title, decode_image_with_limits, expand_tilde_path,
-    resolve_vault_asset_path, schedule_entry_display_title, Card, FullTripSnapshot, Group,
-    ScheduleDay, ScheduleEntry, VaultError, VaultService,
+    resolve_vault_asset_path, schedule_entry_display_title, Card, Category, FullTripSnapshot,
+    Group, ScheduleDay, ScheduleEntry, VaultError, VaultService,
 };
 
 const MAX_EXPORT_IMAGE_WIDTH: u32 = 800;
@@ -256,6 +256,11 @@ fn render_itinerary_html(
     let days = &snapshot.schedule_days;
     let cards = &snapshot.cards;
     let groups = &snapshot.groups;
+    let categories_by_id: HashMap<&str, &Category> = snapshot
+        .categories
+        .iter()
+        .map(|cat| (cat.id.as_str(), cat))
+        .collect();
     let mut out = String::with_capacity(8192);
     let title_esc = escape_html(&trip.title);
 
@@ -298,7 +303,13 @@ fn render_itinerary_html(
                 ));
                 out.push_str("<div class=\"entries-list\">\n");
                 for entry in &section.entries {
-                    render_entry(&mut out, vault_root, entry, &mut image_cache);
+                    render_entry(
+                        &mut out,
+                        vault_root,
+                        entry,
+                        &categories_by_id,
+                        &mut image_cache,
+                    );
                 }
                 out.push_str("</div>\n</div>\n");
             }
@@ -313,6 +324,7 @@ fn render_itinerary_html(
             days,
             cards,
             groups,
+            &categories_by_id,
             &mut image_cache,
         );
     }
@@ -327,6 +339,7 @@ fn render_backup_ideas_appendix(
     days: &[ScheduleDay],
     cards: &[Card],
     groups: &[Group],
+    categories_by_id: &HashMap<&str, &Category>,
     image_cache: &mut HashMap<String, Option<String>>,
 ) {
     let scheduled_ids: HashSet<&str> = days
@@ -379,6 +392,7 @@ fn render_backup_ideas_appendix(
                 3,
                 &children_by_parent,
                 &cards_by_group,
+                categories_by_id,
                 image_cache,
             );
         }
@@ -389,7 +403,7 @@ fn render_backup_ideas_appendix(
         out.push_str("<h3 class=\"group-heading\">Ungrouped</h3>\n");
         out.push_str("<div class=\"entries-list\">\n");
         for card in ungrouped {
-            render_backup_card(out, vault_root, card, image_cache);
+            render_backup_card(out, vault_root, card, categories_by_id, image_cache);
         }
         out.push_str("</div>\n</div>\n");
     }
@@ -417,6 +431,7 @@ fn has_unscheduled_in_subtree(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_group_subtree(
     out: &mut String,
     vault_root: &Path,
@@ -424,6 +439,7 @@ fn render_group_subtree(
     heading_level: u8,
     children_by_parent: &HashMap<Option<&str>, Vec<&Group>>,
     cards_by_group: &HashMap<Option<&str>, Vec<&Card>>,
+    categories_by_id: &HashMap<&str, &Category>,
     image_cache: &mut HashMap<String, Option<String>>,
 ) {
     if !has_unscheduled_in_subtree(&group.id, children_by_parent, cards_by_group) {
@@ -440,7 +456,7 @@ fn render_group_subtree(
     if let Some(group_cards) = cards_by_group.get(&Some(group.id.as_str())) {
         out.push_str("<div class=\"entries-list\">\n");
         for card in group_cards {
-            render_backup_card(out, vault_root, card, image_cache);
+            render_backup_card(out, vault_root, card, categories_by_id, image_cache);
         }
         out.push_str("</div>\n");
     }
@@ -454,6 +470,7 @@ fn render_group_subtree(
                 heading_level + 1,
                 children_by_parent,
                 cards_by_group,
+                categories_by_id,
                 image_cache,
             );
         }
@@ -466,14 +483,20 @@ fn render_backup_card(
     out: &mut String,
     vault_root: &Path,
     card: &Card,
+    categories_by_id: &HashMap<&str, &Category>,
     image_cache: &mut HashMap<String, Option<String>>,
 ) {
     let title = card_display_title(card);
     let card_notes = card.notes.as_deref().filter(|s| !s.trim().is_empty());
+    let category = card
+        .category_id
+        .as_deref()
+        .and_then(|cid| categories_by_id.get(cid).copied());
     render_item_card(
         out,
         vault_root,
         title,
+        category,
         card_notes,
         None,
         card.source_url.as_deref(),
@@ -486,10 +509,14 @@ fn render_entry(
     out: &mut String,
     vault_root: &Path,
     entry: &ScheduleEntry,
+    categories_by_id: &HashMap<&str, &Category>,
     image_cache: &mut HashMap<String, Option<String>>,
 ) {
     let card = entry.linked_card.as_ref();
     let title = schedule_entry_display_title(entry);
+    let category = card
+        .and_then(|c| c.category_id.as_deref())
+        .and_then(|cid| categories_by_id.get(cid).copied());
     let card_notes = card.and_then(|c| c.notes.as_deref()).filter(|s| !s.trim().is_empty());
     let entry_notes = entry.notes.as_deref().filter(|s| !s.trim().is_empty());
     let source_url = card.and_then(|c| c.source_url.as_deref());
@@ -499,6 +526,7 @@ fn render_entry(
         out,
         vault_root,
         title,
+        category,
         card_notes,
         entry_notes,
         source_url,
@@ -507,10 +535,25 @@ fn render_entry(
     );
 }
 
+fn category_color_class(color: &str) -> &'static str {
+    match color.trim().to_ascii_lowercase().as_str() {
+        "sky" => "cat-sky",
+        "mint" => "cat-mint",
+        "lavender" => "cat-lavender",
+        "peach" => "cat-peach",
+        "rose" => "cat-rose",
+        "lemon" => "cat-lemon",
+        "sand" => "cat-sand",
+        _ => "cat-sky",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_item_card(
     out: &mut String,
     vault_root: &Path,
     title: &str,
+    category: Option<&Category>,
     card_notes: Option<&str>,
     entry_notes: Option<&str>,
     source_url: Option<&str>,
@@ -529,7 +572,16 @@ fn render_item_card(
     }
 
     out.push_str("<div class=\"entry-body\">\n");
+    out.push_str("<div class=\"entry-header\">\n");
     out.push_str(&format!("<h4 class=\"entry-title\">{}</h4>\n", escape_html(title)));
+    if let Some(cat) = category {
+        let color_class = category_color_class(&cat.color);
+        out.push_str(&format!(
+            "<span class=\"category-pill {color_class}\"><span class=\"category-dot\" aria-hidden=\"true\"></span>{}</span>\n",
+            escape_html(&cat.name)
+        ));
+    }
+    out.push_str("</div>\n");
 
     if let Some(notes) = card_notes {
         out.push_str(&format!(
@@ -726,11 +778,54 @@ body {
 .entry-body {
   padding: 12px 14px;
 }
+.entry-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 4px;
+}
 .entry-title {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 1rem;
   font-weight: 600;
 }
+.category-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.category-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.category-pill.cat-sky { background: #f0f9ff; border-color: #bae6fd; color: #0c4a6e; }
+.category-pill.cat-sky .category-dot { background: #0284c7; }
+.category-pill.cat-mint { background: #ecfdf5; border-color: #a7f3d0; color: #064e3b; }
+.category-pill.cat-mint .category-dot { background: #059669; }
+.category-pill.cat-lavender { background: #f5f3ff; border-color: #ddd6fe; color: #4c1d95; }
+.category-pill.cat-lavender .category-dot { background: #7c3aed; }
+.category-pill.cat-peach { background: #fff7ed; border-color: #fed7aa; color: #7c2d12; }
+.category-pill.cat-peach .category-dot { background: #ea580c; }
+.category-pill.cat-rose { background: #fff1f2; border-color: #fecdd3; color: #881337; }
+.category-pill.cat-rose .category-dot { background: #e11d48; }
+.category-pill.cat-lemon { background: #fefce8; border-color: #fde68a; color: #713f12; }
+.category-pill.cat-lemon .category-dot { background: #ca8a04; }
+.category-pill.cat-sand { background: #fafaf9; border-color: #e7e5e4; color: #44403c; }
+.category-pill.cat-sand .category-dot { background: #78716c; }
 .entry-notes, .card-notes {
   margin: 4px 0 0;
   font-size: 0.9rem;
@@ -785,6 +880,10 @@ body {
     box-shadow: none;
     border-color: #cbd5e1;
   }
+  .category-pill {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   .appendix-block { break-before: page; }
   a.entry-link::after {
     content: " (" attr(href) ")";
@@ -804,9 +903,9 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::vault::{
-        CreateCardFromImageBytesInput, CreateCardInput, CreateGroupInput, CreateLinkedEntryInput,
-        CreateStandaloneEntryInput, CreateTripInput, MoveCardInput, UpdateCardInput,
-        UpdateGroupInput, UpdateTripInput, VaultError, VaultService,
+        CreateCardFromImageBytesInput, CreateCardInput, CreateCategoryInput, CreateGroupInput,
+        CreateLinkedEntryInput, CreateStandaloneEntryInput, CreateTripInput, MoveCardInput,
+        UpdateCardInput, UpdateGroupInput, UpdateTripInput, VaultError, VaultService,
     };
 
     #[test]
@@ -1732,5 +1831,207 @@ mod tests {
             leftover_tmps.is_empty(),
             "atomic export must not leave temporary files behind"
         );
+    }
+
+    #[test]
+    fn export_itinerary_html_renders_category_pills_for_categorized_entries_and_backup_cards_and_omits_when_uncategorized() {
+        let tmp = TempDir::new().unwrap();
+        let service = VaultService::open(tmp.path().to_path_buf()).unwrap();
+        let trip = service
+            .create_trip(CreateTripInput {
+                title: "Kyoto Categorized".to_string(),
+                start_date: None,
+                day_count: Some(1),
+            })
+            .unwrap();
+
+        let categories = service.list_categories(&trip.id).unwrap();
+        let go_cat = categories.iter().find(|c| c.name == "Places to Go").unwrap();
+        let eat_cat = categories.iter().find(|c| c.name == "Places to Eat").unwrap();
+        let stay_cat = categories.iter().find(|c| c.name == "Places to Stay").unwrap();
+        let tea_cat = service
+            .create_category(CreateCategoryInput {
+                trip_id: trip.id.clone(),
+                name: "Tea & Cafes <Special>".to_string(),
+                color: Some("mint".to_string()),
+            })
+            .unwrap();
+
+        let days = service.get_trip_schedule_days(&trip.id).unwrap();
+        let section_id = days[0].sections[0].id.clone();
+
+        // Scheduled linked cards: categorized (sky), categorized with HTML chars (mint), uncategorized
+        let shrine = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Kiyomizu-dera".to_string()),
+                notes: None,
+                source_url: None,
+                category_id: Some(go_cat.id.clone()),
+                pos_x: 0.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        let teahouse = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Ippodo Tea".to_string()),
+                notes: None,
+                source_url: None,
+                category_id: Some(tea_cat.id.clone()),
+                pos_x: 0.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        let uncategorized_sched = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Uncategorized Stop".to_string()),
+                notes: None,
+                source_url: None,
+                category_id: None,
+                pos_x: 0.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: section_id.clone(),
+                card_id: shrine.id,
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: section_id.clone(),
+                card_id: teahouse.id,
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_linked_entry(CreateLinkedEntryInput {
+                section_id: section_id.clone(),
+                card_id: uncategorized_sched.id,
+                notes: None,
+            })
+            .unwrap();
+        service
+            .create_standalone_entry(CreateStandaloneEntryInput {
+                section_id,
+                title: "Shinkansen Arrival".to_string(),
+                notes: None,
+            })
+            .unwrap();
+
+        // Backup cards: grouped categorized (peach), ungrouped categorized (lavender), ungrouped uncategorized
+        let food_group = service
+            .create_group(CreateGroupInput {
+                trip_id: trip.id.clone(),
+                parent_group_id: None,
+                title: "Evening Options".to_string(),
+                color: Some("peach".to_string()),
+                pos_x: 0.0,
+                pos_y: 0.0,
+                wrap_width: None,
+            })
+            .unwrap();
+        let ramen = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Gion Ramen".to_string()),
+                notes: None,
+                source_url: None,
+                category_id: Some(eat_cat.id.clone()),
+                pos_x: 0.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        service
+            .move_card(MoveCardInput {
+                card_id: ramen.id,
+                target_group_id: Some(food_group.id),
+                target_index: Some(0),
+                pos_x: None,
+                pos_y: None,
+            })
+            .unwrap();
+
+        let _ryokan = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Backup Ryokan".to_string()),
+                notes: None,
+                source_url: None,
+                category_id: Some(stay_cat.id.clone()),
+                pos_x: 200.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+        let _plain_backup = service
+            .create_card(CreateCardInput {
+                trip_id: trip.id.clone(),
+                title: Some("Plain Backup Note".to_string()),
+                notes: None,
+                source_url: None,
+                category_id: None,
+                pos_x: 400.0,
+                pos_y: 0.0,
+            })
+            .unwrap();
+
+        let html = service.export_itinerary_html(&trip.id, true).unwrap();
+
+        // Helper to extract the `<article class="entry-card">...</article>` containing a title
+        let article_for = |title: &str| -> String {
+            let articles: Vec<&str> = html.split("<article class=\"entry-card\">").skip(1).collect();
+            articles
+                .into_iter()
+                .find_map(|chunk| {
+                    let end = chunk.find("</article>")?;
+                    let body = &chunk[..end];
+                    body.contains(title).then(|| body.to_string())
+                })
+                .unwrap_or_else(|| panic!("missing article for '{title}'"))
+        };
+
+        let shrine_article = article_for("Kiyomizu-dera");
+        assert!(shrine_article.contains("category-pill"));
+        assert!(shrine_article.contains("cat-sky"));
+        assert!(shrine_article.contains("Places to Go"));
+
+        let tea_article = article_for("Ippodo Tea");
+        assert!(tea_article.contains("category-pill"));
+        assert!(tea_article.contains("cat-mint"));
+        assert!(tea_article.contains("Tea &amp; Cafes &lt;Special&gt;"));
+
+        let uncat_sched_article = article_for("Uncategorized Stop");
+        assert!(!uncat_sched_article.contains("category-pill"));
+
+        let standalone_article = article_for("Shinkansen Arrival");
+        assert!(!standalone_article.contains("category-pill"));
+
+        let ramen_article = article_for("Gion Ramen");
+        assert!(ramen_article.contains("category-pill"));
+        assert!(ramen_article.contains("cat-peach"));
+        assert!(ramen_article.contains("Places to Eat"));
+
+        let ryokan_article = article_for("Backup Ryokan");
+        assert!(ryokan_article.contains("category-pill"));
+        assert!(ryokan_article.contains("cat-lavender"));
+        assert!(ryokan_article.contains("Places to Stay"));
+
+        let plain_backup_article = article_for("Plain Backup Note");
+        assert!(!plain_backup_article.contains("category-pill"));
+
+        // Print-safe CSS & all 7 pastel classes present
+        assert!(html.contains("print-color-adjust: exact"));
+        assert!(html.contains("-webkit-print-color-adjust: exact"));
+        for color in ["sky", "mint", "lavender", "peach", "rose", "lemon", "sand"] {
+            assert!(
+                html.contains(&format!(".category-pill.cat-{color}")),
+                "ITINERARY_CSS missing class for color '{color}'"
+            );
+        }
     }
 }

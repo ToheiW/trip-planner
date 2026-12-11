@@ -17,14 +17,17 @@ pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
 pub const SERVER_INSTRUCTIONS: &str = "\
-Trip Planner manages local-first Trips stored in a single Vault. Each Trip owns a free-form Canvas \
-(color-coded Groups containing Cards and nested sub-Groups, plus ungrouped Cards) and a chronological \
-day-by-day Schedule (1-based days, Sections starting with All-Day, and Schedule Entries linked to Cards \
-or standalone). Prefer organizing Cards inside pastel Groups, leave Canvas coordinates and pixel sizes \
-to the server (root items are auto-placed without overlapping or moving existing user items), inspect \
-pasted screenshots on demand with get_card_image when a Card has hasImage=true, link winning Cards into \
-the Schedule, and export shareable Itinerary HTML files to disk. delete_trip is intentionally omitted \
-for safety.";
+Trip Planner manages local-first Trips stored in a single Vault. Each Trip owns Trip-scoped Categories \
+(pre-seeded with Places to Go, Places to Eat, and Places to Stay; customizable with list_categories, \
+create_category, update_category, and non-destructive delete_category which resets affected Cards to \
+uncategorized), a free-form Canvas (color-coded Groups containing Cards and nested sub-Groups, plus \
+ungrouped Cards, each optionally assigned at most one Category via category_id independent of Groups), \
+and a chronological day-by-day Schedule (1-based days, Sections starting with All-Day, and Schedule \
+Entries linked to Cards or standalone). Prefer organizing Cards inside pastel Groups and classifying \
+them with Trip Categories, leave Canvas coordinates and pixel sizes to the server (root items are \
+auto-placed without overlapping or moving existing user items), inspect pasted screenshots on demand \
+with get_card_image when a Card has hasImage=true, link winning Cards into the Schedule, and export \
+shareable Itinerary HTML files to disk. delete_trip is intentionally omitted for safety.";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

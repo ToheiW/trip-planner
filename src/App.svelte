@@ -3,7 +3,7 @@
   import type { FrontendServices } from "./lib/platform/adapter";
   import type { TrimDaysMode } from "./lib/domain/types";
   import Canvas from "./lib/components/Canvas.svelte";
-  import SchedulePanel from "./lib/components/SchedulePanel.svelte";
+  import ScheduleBoard from "./lib/components/ScheduleBoard.svelte";
   import { VaultState } from "./lib/state/VaultState.svelte";
   import { setVaultContext } from "./lib/state/vaultContext";
 
@@ -40,6 +40,41 @@
       pendingTrimConfirm !== null
   );
   let activeModalBusy = $derived(submitting || deleting || trimming);
+
+  let totalScheduledEntries = $derived(
+    vault.scheduleDays.reduce(
+      (sum, day) =>
+        sum + day.sections.reduce((secSum, sec) => secSum + sec.entries.length, 0),
+      0
+    )
+  );
+
+  let canvasTabEl = $state<HTMLButtonElement | null>(null);
+  let scheduleTabEl = $state<HTMLButtonElement | null>(null);
+
+  function handleWorkspaceTabKeyDown(event: KeyboardEvent) {
+    if (
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "Home" ||
+      event.key === "End"
+    ) {
+      event.preventDefault();
+      let nextTab: "canvas" | "schedule";
+      if (event.key === "Home") {
+        nextTab = "canvas";
+      } else if (event.key === "End") {
+        nextTab = "schedule";
+      } else {
+        nextTab = vault.activeTab === "canvas" ? "schedule" : "canvas";
+      }
+      vault.setActiveTab(nextTab);
+      queueMicrotask(() => {
+        if (nextTab === "canvas") canvasTabEl?.focus();
+        else scheduleTabEl?.focus();
+      });
+    }
+  }
 
   let activeDialogEl = $state<HTMLElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
@@ -220,7 +255,7 @@
     };
   });
 
-  // Shell keyboard accelerators: Cmd/Ctrl+\ (sidebar), Cmd/Ctrl+. (Schedule)
+  // Shell keyboard accelerators: Cmd/Ctrl+\ (sidebar), Cmd/Ctrl+. (Canvas / Schedule toggle)
   $effect(() => {
     const handleShellShortcut = (event: KeyboardEvent) => {
       if (anyModalOpen) return;
@@ -234,77 +269,13 @@
         sidebarCollapsed = !sidebarCollapsed;
       } else if (event.key === "." && vault.activeTrip) {
         event.preventDefault();
-        vault.scheduleOpen = !vault.scheduleOpen;
+        vault.toggleActiveTab();
       }
     };
 
     window.addEventListener("keydown", handleShellShortcut);
     return () => {
       window.removeEventListener("keydown", handleShellShortcut);
-    };
-  });
-
-  // Cross-pane schedule drag tracking & abort handling
-  $effect(() => {
-    if (!vault.scheduleDrag) return;
-
-    const handlePointerMove = (event: PointerEvent) => {
-      if (!vault.scheduleDrag) return;
-      let nextHoveredSectionId = vault.scheduleDrag.hoveredSectionId;
-      if (typeof document.elementsFromPoint === "function") {
-        const els = document.elementsFromPoint(event.clientX, event.clientY);
-        const dayEl = els.find((el) => el.hasAttribute("data-schedule-day-id"));
-        const dayId = dayEl?.getAttribute("data-schedule-day-id");
-        if (dayId && dayId !== vault.activeDayId) vault.activeDayId = dayId;
-        const secEl = els.find((el) => el.hasAttribute("data-schedule-section-id"));
-        const secId = secEl?.getAttribute("data-schedule-section-id") ?? null;
-        if (secId) nextHoveredSectionId = secId;
-      }
-      vault.updateScheduleDrag({
-        clientX: event.clientX,
-        clientY: event.clientY,
-        active: true,
-        hoveredSectionId: nextHoveredSectionId,
-      });
-    };
-
-    const handlePointerUp = (event: PointerEvent) => {
-      const current = vault.scheduleDrag;
-      if (!current || !current.active) return;
-      let targetSectionId = current.hoveredSectionId;
-      if (!targetSectionId && typeof document.elementsFromPoint === "function") {
-        const els = document.elementsFromPoint(event.clientX, event.clientY);
-        const secEl = els.find((el) => el.hasAttribute("data-schedule-section-id"));
-        targetSectionId = secEl?.getAttribute("data-schedule-section-id") ?? null;
-      }
-      if (targetSectionId) {
-        void vault.commitScheduleDrag(targetSectionId).catch(vault.reportError.bind(vault));
-      } else vault.cancelScheduleDrag();
-    };
-
-    const handleCancelDrag = () => {
-      vault.cancelScheduleDrag();
-    };
-
-    const handleDragKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        vault.cancelScheduleDrag();
-      }
-    };
-
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointercancel", handleCancelDrag);
-    window.addEventListener("blur", handleCancelDrag);
-    window.addEventListener("keydown", handleDragKeyDown, true);
-    return () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointercancel", handleCancelDrag);
-      window.removeEventListener("blur", handleCancelDrag);
-      window.removeEventListener("keydown", handleDragKeyDown, true);
     };
   });
 
@@ -654,7 +625,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <header
         onkeydown={handleChromeKeyDown}
-        class="h-14 px-5 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] flex items-center justify-between shrink-0 gap-4 select-none"
+        class="h-14 px-5 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center shrink-0 gap-4 select-none"
       >
         <div class="flex items-center gap-3 min-w-0">
           {#if sidebarCollapsed}
@@ -697,15 +668,25 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-2 shrink-0">
+        <div
+          role="tablist"
+          aria-label="Trip workspace views"
+          class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--surface-hover)] border border-[var(--border-subtle)] shrink-0"
+        >
           <button
+            bind:this={canvasTabEl}
+            id="workspace-tab-canvas"
             type="button"
-            onclick={() => (vault.scheduleOpen = !vault.scheduleOpen)}
-            aria-expanded={vault.scheduleOpen}
-            title="Toggle Schedule (⌘.)"
-            class="tp-btn h-8 px-3 text-xs {vault.scheduleOpen
-              ? 'bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-ink)]'
-              : 'tp-btn-secondary'}"
+            role="tab"
+            aria-selected={vault.activeTab === "canvas"}
+            aria-controls="workspace-panel-canvas"
+            tabindex={vault.activeTab === "canvas" ? 0 : -1}
+            title="Canvas (⌘.)"
+            onclick={() => vault.setActiveTab("canvas")}
+            onkeydown={handleWorkspaceTabKeyDown}
+            class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 motion-reduce:transition-none cursor-pointer {vault.activeTab === 'canvas'
+              ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] font-semibold shadow-[var(--shadow-xs)]'
+              : 'text-[var(--ink-secondary)] font-medium hover:text-[var(--ink-primary)]'}"
           >
             <svg
               viewBox="0 0 16 16"
@@ -715,18 +696,60 @@
               stroke-linecap="round"
               stroke-linejoin="round"
               aria-hidden="true"
-              class="w-3.5 h-3.5 shrink-0"
+              class="w-3.5 h-3.5 shrink-0 {vault.activeTab === 'canvas' ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}"
+            >
+              <rect x="2" y="2.5" width="5" height="5" rx="1" />
+              <rect x="9" y="2.5" width="5" height="4" rx="1" />
+              <rect x="2" y="9.5" width="5" height="4" rx="1" />
+              <rect x="9" y="8.5" width="5" height="5" rx="1" />
+            </svg>
+            <span>Canvas</span>
+          </button>
+
+          <button
+            bind:this={scheduleTabEl}
+            id="workspace-tab-schedule"
+            type="button"
+            role="tab"
+            aria-selected={vault.activeTab === "schedule"}
+            aria-controls="workspace-panel-schedule"
+            tabindex={vault.activeTab === "schedule" ? 0 : -1}
+            title="Schedule (⌘.)"
+            onclick={() => vault.setActiveTab("schedule")}
+            onkeydown={handleWorkspaceTabKeyDown}
+            class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 motion-reduce:transition-none cursor-pointer {vault.activeTab === 'schedule'
+              ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] font-semibold shadow-[var(--shadow-xs)]'
+              : 'text-[var(--ink-secondary)] font-medium hover:text-[var(--ink-primary)]'}"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              class="w-3.5 h-3.5 shrink-0 {vault.activeTab === 'schedule' ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}"
             >
               <rect x="2" y="3" width="12" height="10.5" rx="1.75" />
               <line x1="2" y1="6.5" x2="14" y2="6.5" />
               <line x1="5.25" y1="1.75" x2="5.25" y2="4" />
               <line x1="10.75" y1="1.75" x2="10.75" y2="4" />
             </svg>
-            Schedule
+            <span>Schedule</span>
+            {#if totalScheduledEntries > 0}
+              <span
+                class="text-[11px] font-medium tabular-nums px-1.5 py-0.25 rounded-full {vault.activeTab === 'schedule'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                  : 'bg-[var(--surface-active)] text-[var(--ink-secondary)]'}"
+              >
+                {totalScheduledEntries}
+              </span>
+            {/if}
           </button>
+        </div>
 
-          <div class="w-px h-5 bg-[var(--border-subtle)] mx-0.5" aria-hidden="true"></div>
-
+        <div class="flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onclick={openEditModal}
@@ -769,13 +792,25 @@
         </div>
       </header>
 
-      <div class="flex-1 flex min-h-0 overflow-hidden">
-        <Canvas />
-
-        {#if vault.scheduleOpen}
-          <SchedulePanel />
-        {/if}
-      </div>
+      {#if vault.activeTab === "canvas"}
+        <div
+          id="workspace-panel-canvas"
+          role="tabpanel"
+          aria-labelledby="workspace-tab-canvas"
+          class="flex-1 flex min-h-0 overflow-hidden"
+        >
+          <Canvas />
+        </div>
+      {:else}
+        <div
+          id="workspace-panel-schedule"
+          role="tabpanel"
+          aria-labelledby="workspace-tab-schedule"
+          class="flex-1 flex min-h-0 overflow-hidden"
+        >
+          <ScheduleBoard />
+        </div>
+      {/if}
     {:else}
       <div
         class="relative flex-1 flex flex-col items-center justify-center p-8 text-center"
@@ -1186,51 +1221,6 @@
         </button>
       </div>
     </div>
-  </div>
-{/if}
-
-{#if vault.scheduleDrag?.active}
-  {@const hasTarget = vault.scheduleDrag.hoveredSectionId !== null}
-  <div
-    data-testid="schedule-drag-ghost"
-    class="fixed z-50 pointer-events-none inline-flex items-center gap-1.5 max-w-[240px] px-3 py-1.5 rounded-full text-xs font-medium text-white shadow-[var(--shadow-drag)] transition-colors {hasTarget
-      ? 'bg-[var(--accent-hover)] ring-2 ring-[var(--accent-border)]'
-      : 'bg-[var(--accent)]'}"
-    style="left: {vault.scheduleDrag.clientX + 12}px; top: {vault.scheduleDrag.clientY + 12}px;"
-  >
-    {#if hasTarget}
-      <svg
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.6"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-        class="w-3 h-3 shrink-0"
-      >
-        <rect x="2" y="3" width="12" height="10.5" rx="1.75" />
-        <line x1="2" y1="6.5" x2="14" y2="6.5" />
-        <path d="M8 8.75v3M6.5 10.25h3" />
-      </svg>
-    {:else}
-      <svg
-        viewBox="0 0 16 16"
-        fill="currentColor"
-        aria-hidden="true"
-        class="w-3 h-3 shrink-0 opacity-85"
-      >
-        <circle cx="5.5" cy="4.5" r="1.15" />
-        <circle cx="10.5" cy="4.5" r="1.15" />
-        <circle cx="5.5" cy="8" r="1.15" />
-        <circle cx="10.5" cy="8" r="1.15" />
-        <circle cx="5.5" cy="11.5" r="1.15" />
-        <circle cx="10.5" cy="11.5" r="1.15" />
-      </svg>
-    {/if}
-    <span class="truncate">
-      {vault.scheduleDrag.card.title ?? vault.scheduleDrag.card.sourceUrl ?? "Card"}
-    </span>
   </div>
 {/if}
 
