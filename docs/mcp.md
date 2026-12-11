@@ -146,29 +146,40 @@ Add `trip-planner` to your Antigravity MCP configuration (for example `~/.gemini
 
 ## Available Tools
 
-`trip-planner-mcp` advertises 24 tools plus concise `server_instructions` during MCP `initialize`.
+`trip-planner-mcp` advertises 28 tools plus concise `server_instructions` during MCP `initialize`.
 
 ### Trips
 
 | Tool | Purpose |
 | --- | --- |
 | `list_trips` | List all **Trips** in the **Vault** (`id`, `title`, `startDate`, `dayCount`, timestamps; omits camera state). |
-| `get_trip` | Read a full coordinate-free semantic snapshot: nested **Groups**, ungrouped **Cards** (with `hasImage`, resolved `imagePath`, and `scheduledDays`), and ordered 1-based **Schedule** days with computed calendar dates, **Sections**, and **Schedule Entries**. |
-| `create_trip` | Create a new **Trip** with `title`, optional ISO `start_date` (`YYYY-MM-DD`), and optional `day_count` (defaults to `3`). |
+| `get_trip` | Read a full coordinate-free semantic snapshot: Trip-scoped **Categories**, nested **Groups**, ungrouped **Cards** (with `categoryId`, `categoryName`, `hasImage`, resolved `imagePath`, and `scheduledDays`), and ordered 1-based **Schedule** days with computed calendar dates, **Sections**, and **Schedule Entries**. |
+| `create_trip` | Create a new **Trip** with `title`, optional ISO `start_date` (`YYYY-MM-DD`), and optional `day_count` (defaults to `3`). Automatically seeds default **Categories** (`Places to Go`, `Places to Eat`, `Places to Stay`) while leaving the **Canvas** empty. |
 | `update_trip` | Update a **Trip**'s `title`, `start_date`, or `day_count` (requires explicit `trim_mode`: `move_to_last_day_all_day` or `delete_entries` when shortening days that have **Schedule Entries**). |
 
 > **Safety note:** `delete_trip` is intentionally omitted from the MCP server so an AI prompt can never permanently delete an entire **Trip** and its saved photo folder.
+
+### Categories
+
+Every **Trip** owns a customizable list of named, color-coded **Categories** (pre-seeded with `Places to Go`, `Places to Eat`, and `Places to Stay`), using the 7 pastel color keys (`sky`, `mint`, `lavender`, `peach`, `rose`, `lemon`, `sand`). Each **Card** can optionally carry at most one **Category**, completely independent of **Groups**.
+
+| Tool | Purpose |
+| --- | --- |
+| `list_categories` | List all **Categories** for a **Trip** in sort order (`id`, `name`, `color`, `sortOrder`). |
+| `create_category` | Create a custom **Category** on a **Trip** with a unique non-empty `name` and optional pastel `color` (defaults to `sky`). |
+| `update_category` | Update a **Category**'s `name` and/or pastel `color`. Omit fields to keep their current values. |
+| `delete_category` | Non-destructively delete a **Category**, clearing affected **Cards** back to uncategorized without deleting any **Cards**. Returns `{ deletedCategoryId, clearedCardCount }`. |
 
 ### Canvas Groups & Cards
 
 | Tool | Purpose |
 | --- | --- |
-| `create_group` | Create a top-level (auto-placed) or nested (`parent_group_id`) **Group** with a pastel `color` (`sky`, `mint`, `lavender`, `peach`, `rose`, `lemon`, `sand`) and optional atomic `cards` and recursive `subgroups`. |
+| `create_group` | Create a top-level (auto-placed) or nested (`parent_group_id`) **Group** with a pastel `color` (`sky`, `mint`, `lavender`, `peach`, `rose`, `lemon`, `sand`) and optional atomic `cards` (supporting `category_id`) and recursive `subgroups`. |
 | `update_group` | Update a **Group**'s `title` and/or pastel `color`. |
 | `move_group` | Move or reorder a **Group** into `target_parent_group_id` at `target_index`, or extract it to the **Canvas** root (`target_parent_group_id: null`) using overlap-safe auto-placement. |
 | `delete_group` | Non-destructively delete a **Group**, promoting its child **Cards** and sub-**Groups** into the parent **Group** or onto the **Canvas** root in open space. |
-| `create_cards` | Atomically create one or more **Cards** inside a target `group_id` or in a tidy non-overlapping grid on the **Canvas** root. Each **Card** supports `title`, `notes`, `source_url`, `image_fit` (`fill` or `fit`), and optional `image_path` or `image_url`. |
-| `update_card` | Update a **Card**'s `title`, `notes`, `source_url`, and/or `image_fit` (`fill` or `fit`). Pass `null` to clear `title`, `notes`, or `source_url`. |
+| `create_cards` | Atomically create one or more **Cards** inside a target `group_id` or in a tidy non-overlapping grid on the **Canvas** root. Each **Card** supports `title`, `notes`, `source_url`, optional `category_id`, `image_fit` (`fill` or `fit`), and optional `image_path` or `image_url`. |
+| `update_card` | Update a **Card**'s `title`, `notes`, `source_url`, `category_id`, and/or `image_fit` (`fill` or `fit`). Omit fields to keep current values; pass `null` to clear `title`, `notes`, `source_url`, or `category_id`. |
 | `move_card` | Move or reorder a **Card** into `target_group_id` at `target_index`, or extract it to the **Canvas** root (`target_group_id: null`) using overlap-safe auto-placement. |
 | `delete_card` | Delete a **Card** from the **Canvas**. Requires `mode` (`delete_entries` or `detach_entries`) whenever the **Card** is linked to **Schedule Entries**. |
 

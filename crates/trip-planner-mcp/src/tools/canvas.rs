@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub struct CardSpecInput {
     pub notes: Option<String>,
     #[serde(default)]
     pub source_url: Option<String>,
+    #[serde(default)]
+    pub category_id: Option<String>,
     #[serde(default)]
     pub image_fit: Option<String>,
     #[serde(default)]
@@ -75,7 +78,7 @@ impl CardSpecInput {
             title: self.title,
             notes: self.notes,
             source_url: self.source_url,
-            category_id: None,
+            category_id: self.category_id,
             image_fit: self.image_fit,
             image,
         })
@@ -98,6 +101,10 @@ pub fn card_spec_schema() -> Value {
             "source_url": {
                 "type": ["string", "null"],
                 "description": "Optional source link URL."
+            },
+            "category_id": {
+                "type": ["string", "null"],
+                "description": "Optional Category ID belonging to the same Trip."
             },
             "image_fit": {
                 "type": "string",
@@ -247,6 +254,8 @@ struct UpdateCardArgs {
     notes: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     source_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    category_id: Option<Option<String>>,
     #[serde(default)]
     image_fit: Option<String>,
 }
@@ -274,6 +283,7 @@ struct DeleteCardArgs {
 pub(super) struct CanvasCardView {
     id: String,
     group_id: Option<String>,
+    category_id: Option<String>,
     sort_order: i64,
     title: Option<String>,
     notes: Option<String>,
@@ -292,6 +302,7 @@ impl CanvasCardView {
         Self {
             id: card.id.clone(),
             group_id: card.group_id.clone(),
+            category_id: card.category_id.clone(),
             sort_order: card.sort_order,
             title: card.title.clone(),
             notes: card.notes.clone(),
@@ -553,7 +564,7 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(
         ToolDefinition {
             name: "update_card",
-            description: "Update a Card's title, notes, source_url, and/or image_fit ('fill' or 'fit'). Omit fields to keep current values; pass null to clear title, notes, or source_url.",
+            description: "Update a Card's title, notes, source_url, category_id, and/or image_fit ('fill' or 'fit'). Omit fields to keep current values; pass null to clear title, notes, source_url, or category_id.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -572,6 +583,10 @@ pub fn register(registry: &mut ToolRegistry) {
                     "source_url": {
                         "type": ["string", "null"],
                         "description": "Updated source URL, or null to clear."
+                    },
+                    "category_id": {
+                        "type": ["string", "null"],
+                        "description": "Updated Category ID belonging to the same Trip, or null to clear. Omit to keep current Category."
                     },
                     "image_fit": {
                         "type": "string",
@@ -671,6 +686,11 @@ fn handle_create_group(
         args.parent_group_id.as_deref(),
         "Parent group",
     )?;
+    if group_has_images(&args.cards, &args.subgroups) {
+        let mut category_ids = Vec::new();
+        collect_group_category_ids(&args.cards, &args.subgroups, &mut category_ids);
+        prevalidate_category_ids_for_image_batch(ctx, &args.trip_id, &category_ids)?;
+    }
 
     let mut total_image_bytes = 0usize;
     let cards = args
@@ -772,6 +792,18 @@ fn handle_create_cards(
         args.group_id.as_deref(),
         "Group",
     )?;
+    if args
+        .cards
+        .iter()
+        .any(|c| c.image_path.is_some() || c.image_url.is_some())
+    {
+        let category_ids: Vec<&str> = args
+            .cards
+            .iter()
+            .filter_map(|c| c.category_id.as_deref())
+            .collect();
+        prevalidate_category_ids_for_image_batch(ctx, &args.trip_id, &category_ids)?;
+    }
 
     let mut total_image_bytes = 0usize;
     let cards = args
@@ -808,11 +840,60 @@ fn handle_update_card(
         title: args.title,
         notes: args.notes,
         source_url: args.source_url,
-        category_id: None,
+        category_id: args.category_id,
         image_fit: args.image_fit,
     })?;
     let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated);
     ToolCallResult::json(&json!({ "card": view }))
+}
+
+fn group_has_images(cards: &[CardSpecInput], subgroups: &[SubgroupSpecInput]) -> bool {
+    cards
+        .iter()
+        .any(|c| c.image_path.is_some() || c.image_url.is_some())
+        || subgroups
+            .iter()
+            .any(|s| group_has_images(&s.cards, &s.subgroups))
+}
+
+fn collect_group_category_ids<'a>(
+    cards: &'a [CardSpecInput],
+    subgroups: &'a [SubgroupSpecInput],
+    out: &mut Vec<&'a str>,
+) {
+    for card in cards {
+        if let Some(cid) = card.category_id.as_deref() {
+            out.push(cid);
+        }
+    }
+    for sub in subgroups {
+        collect_group_category_ids(&sub.cards, &sub.subgroups, out);
+    }
+}
+
+fn prevalidate_category_ids_for_image_batch(
+    ctx: &ToolContext<'_>,
+    trip_id: &str,
+    category_ids: &[&str],
+) -> Result<(), ToolError> {
+    if category_ids.is_empty() {
+        return Ok(());
+    }
+    let valid_ids: HashSet<String> = ctx
+        .vault
+        .list_categories(trip_id)?
+        .into_iter()
+        .map(|cat| cat.id)
+        .collect();
+    for raw in category_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !valid_ids.contains(trimmed) {
+            return Err(ToolError::InvalidParams(format!(
+                "Category '{trimmed}' was not found in Trip {trip_id}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn handle_move_card(

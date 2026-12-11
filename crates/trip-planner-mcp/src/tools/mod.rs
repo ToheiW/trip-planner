@@ -1,4 +1,5 @@
 pub mod canvas;
+pub mod categories;
 pub mod images;
 pub mod schedule;
 pub mod trips;
@@ -33,6 +34,7 @@ impl ToolRegistry {
     pub fn with_default_tools() -> Self {
         let mut registry = Self::new();
         trips::register(&mut registry);
+        categories::register(&mut registry);
         canvas::register(&mut registry);
         schedule::register(&mut registry);
         images::register(&mut registry);

@@ -944,7 +944,7 @@ fn all_advertised_tool_array_schemas_define_items_including_nested_subgroups() {
         })],
     );
     let tools = responses[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 28);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert_arrays_have_items(&tool["inputSchema"], name);

@@ -13,6 +13,7 @@ use crate::protocol::{
     deserialize_optional_nullable, parse_tool_args, ToolCallResult, ToolDefinition, ToolError,
 };
 
+use super::categories::SemanticCategory;
 use super::{ToolContext, ToolRegistry};
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,6 +78,7 @@ struct UpdateTripArgs {
 #[serde(rename_all = "camelCase")]
 struct SemanticTripView {
     trip: SemanticTripSummary,
+    categories: Vec<SemanticCategory>,
     canvas: SemanticCanvasView,
     schedule: SemanticScheduleView,
 }
@@ -105,6 +107,8 @@ struct SemanticCard {
     title: Option<String>,
     notes: Option<String>,
     source_url: Option<String>,
+    category_id: Option<String>,
+    category_name: Option<String>,
     has_image: bool,
     image_path: Option<String>,
     image_fit: String,
@@ -161,7 +165,7 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(
         ToolDefinition {
             name: "get_trip",
-            description: "Read a complete coordinate-free semantic view of a Trip: metadata, nested Canvas Groups and Cards, ungrouped Cards, and day-by-day Schedule.",
+            description: "Read a complete coordinate-free semantic view of a Trip: metadata, Trip-scoped Categories, nested Canvas Groups and Cards (with categoryId/categoryName), ungrouped Cards, and day-by-day Schedule.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -309,6 +313,17 @@ fn build_semantic_trip_view(vault_root: &Path, snapshot: FullTripSnapshot) -> Se
         });
     }
 
+    let categories: Vec<SemanticCategory> = snapshot
+        .categories
+        .iter()
+        .map(SemanticCategory::from)
+        .collect();
+    let category_names_by_id: HashMap<&str, &str> = snapshot
+        .categories
+        .iter()
+        .map(|cat| (cat.id.as_str(), cat.name.as_str()))
+        .collect();
+
     let mut visited_groups = HashSet::new();
     let root_groups = groups_by_parent
         .get(&None)
@@ -321,6 +336,7 @@ fn build_semantic_trip_view(vault_root: &Path, snapshot: FullTripSnapshot) -> Se
                         group,
                         &groups_by_parent,
                         &cards_by_group,
+                        &category_names_by_id,
                         &scheduled_days_by_card,
                         &mut visited_groups,
                     )
@@ -334,7 +350,14 @@ fn build_semantic_trip_view(vault_root: &Path, snapshot: FullTripSnapshot) -> Se
         .map(|cards| {
             cards
                 .iter()
-                .map(|card| build_semantic_card(vault_root, card, &scheduled_days_by_card))
+                .map(|card| {
+                    build_semantic_card(
+                        vault_root,
+                        card,
+                        &category_names_by_id,
+                        &scheduled_days_by_card,
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -354,6 +377,7 @@ fn build_semantic_trip_view(vault_root: &Path, snapshot: FullTripSnapshot) -> Se
 
     SemanticTripView {
         trip: SemanticTripSummary::from(snapshot.trip),
+        categories,
         canvas: SemanticCanvasView {
             groups: root_groups,
             ungrouped_cards,
@@ -369,6 +393,7 @@ fn build_semantic_group<'a>(
     group: &'a Group,
     groups_by_parent: &HashMap<Option<&'a str>, Vec<&'a Group>>,
     cards_by_group: &HashMap<Option<&'a str>, Vec<&'a Card>>,
+    category_names_by_id: &HashMap<&'a str, &'a str>,
     scheduled_days_by_card: &HashMap<&'a str, Vec<usize>>,
     visited: &mut HashSet<&'a str>,
 ) -> Option<SemanticGroup> {
@@ -380,7 +405,14 @@ fn build_semantic_group<'a>(
         .get(&Some(group.id.as_str()))
         .map(|list| {
             list.iter()
-                .map(|card| build_semantic_card(vault_root, card, scheduled_days_by_card))
+                .map(|card| {
+                    build_semantic_card(
+                        vault_root,
+                        card,
+                        category_names_by_id,
+                        scheduled_days_by_card,
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -396,6 +428,7 @@ fn build_semantic_group<'a>(
                         child,
                         groups_by_parent,
                         cards_by_group,
+                        category_names_by_id,
                         scheduled_days_by_card,
                         visited,
                     )
@@ -416,18 +449,26 @@ fn build_semantic_group<'a>(
 fn build_semantic_card(
     vault_root: &Path,
     card: &Card,
+    category_names_by_id: &HashMap<&str, &str>,
     scheduled_days_by_card: &HashMap<&str, Vec<usize>>,
 ) -> SemanticCard {
     let image_path = card
         .image_path
         .as_deref()
         .map(|rel| vault_root.join(rel).to_string_lossy().into_owned());
+    let category_name = card
+        .category_id
+        .as_deref()
+        .and_then(|cid| category_names_by_id.get(cid).copied())
+        .map(str::to_string);
 
     SemanticCard {
         id: card.id.clone(),
         title: card.title.clone(),
         notes: card.notes.clone(),
         source_url: card.source_url.clone(),
+        category_id: card.category_id.clone(),
+        category_name,
         has_image: image_path.is_some(),
         image_path,
         image_fit: card.image_fit.clone(),
