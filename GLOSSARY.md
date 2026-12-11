@@ -21,8 +21,12 @@ A labeled, color-coded container on a **Canvas** that automatically organizes **
 _Avoid_: Frame, cluster, folder
 
 **Card**:
-A visual inspiration or logistics item placed on a **Canvas**.
+A visual inspiration or logistics item placed on a **Canvas**, optionally assigned a **Category**.
 _Avoid_: Node, pin, clip
+
+**Category**:
+A user-defined classification belonging to a **Trip** (at most one per **Card**) used to organize and filter **Cards** independently of **Groups**.
+_Avoid_: Tag, label, type
 
 **Schedule**:
 The day-by-day chronological plan for a **Trip**, organized into days and **Sections**.
