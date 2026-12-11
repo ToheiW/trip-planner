@@ -9,7 +9,7 @@ The local directory on the user's machine storing all **Trips** and their saved 
 _Avoid_: Workspace, repository, data folder
 
 **Trip**:
-A self-contained travel plan owning one **Canvas**, one **Schedule**, a currency, and an optional **Budget**.
+A self-contained travel plan owning one **Canvas**, one **Schedule**, one **Map**, a currency, and an optional **Budget**.
 _Avoid_: Project, board
 
 **Canvas**:
@@ -55,6 +55,10 @@ _Avoid_: Place, pin, address, coordinates
 **Travel Leg**:
 The computed travel segment (distance, travel time, and mode) between two consecutive located **Schedule Entries** within the same day of a **Schedule**.
 _Avoid_: Hop, transit segment, route step
+
+**Map**:
+The geographic workspace belonging to a **Trip** that plots every located **Card** and standalone located **Schedule Entry**, along with per-day **Travel Leg** routes.
+_Avoid_: Map view, map lightbox, atlas
 
 **Itinerary**:
 The exported, shareable document generated from a **Trip**'s **Schedule** (and optionally its unscheduled **Cards**).

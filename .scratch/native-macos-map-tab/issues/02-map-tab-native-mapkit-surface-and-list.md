@@ -1,0 +1,14 @@
+# 02: Map Workspace Tab, Native MKMapView Surface & All-Locations View
+
+**What to build:** Add **Map** as a 3rd peer workspace tab (`Canvas | Schedule | Map`) hosting a native macOS `MKMapView` aligned to a non-overlapping rectangle beside warm-editorial Svelte chrome, plotting all located **Cards** and standalone located **Schedule Entries** with **Category** colors, scheduled vs. unscheduled styling, clustering, Scope/Day & **Category** filtering, map style switching, auto-fit + in-memory session camera, empty states, modal-open hiding, and a deterministic Vitest/non-macOS stub surface.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] Top workspace tab bar presents three peer tabs (`Canvas | Schedule | Map`) with an authored folded-map SVG icon, supporting `⌘1`, `⌘2`, `⌘3`, `⌘.` cycling across all three tabs, and ArrowLeft/ArrowRight/Home/End keyboard navigation.
+- [ ] Pure Map projection module derives visible markers from **Cards** and standalone **Schedule Entries**: plots every located **Card** and standalone located **Schedule Entry**, deduplicates multi-day linked **Cards** into one marker in `All` view (preserving all scheduled day/section references), applies Scope/Day (`All`, `Unscheduled`, `Day 1…N`) and **Category** filters independently, and computes padded bounding regions (using a ~1.5 km neighborhood span for a single marker).
+- [ ] Top Map toolbar (`44px`, inline controls only with zero downward popovers overlapping the map) includes the left-panel collapse toggle, Scope/Day selector, **Category** filter chips with counts, `Standard | Satellite | Hybrid` map style toggle, and `Fit All`; collapsible 300px left panel lists visible located items with **Category** dot, address subtitle, day/unscheduled pills, and a quiet footer count of unlocated items.
+- [ ] macOS native `MKMapView` AppKit subview controller renders inside the main window synced to the Svelte map container's rect (CSS top-left to AppKit bottom-left conversion, updating on resize and sidebar/panel collapse) with Aqua light appearance, **Category**-tinted solid markers for scheduled items, warm cream **Category**-glyph markers for unscheduled **Cards**, adaptive always-visible titles, Atlas Teal clusters, explicit fit/focus camera commands, and Tauri events on marker or empty-map click.
+- [ ] Native `MKMapView` hides immediately when leaving the **Map** tab, when the **Trip** has 0 located items (showing the Svelte empty-trip state with `Go to Canvas` CTA), or whenever `anyModalOpen` is true; when a **Trip** has locations but active filters match 0, the map stays visible at the **Trip**'s region with an empty-filter `Show All` reset in the left panel.
+- [ ] `MapOperations` platform seam and `stubServices` provide a deterministic interactive Svelte stub map surface for Vitest and non-macOS builds; pure Rust rect-conversion tests, pure Map projection tests, and Vitest component/tab tests pass cleanly.
