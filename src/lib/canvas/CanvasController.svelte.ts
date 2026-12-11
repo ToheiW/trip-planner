@@ -1244,10 +1244,6 @@ export class CanvasController implements CanvasInteraction {
       .catch((err) => this.vault.reportError(err));
   }
 
-  startScheduleDrag(card: Card, clientX: number, clientY: number): void {
-    this.vault.startScheduleDrag(card, clientX, clientY);
-  }
-
   badgeClick(dayId: string, entryId: string | null): void {
     this.vault.jumpToScheduleEntry(dayId, entryId);
   }

@@ -73,6 +73,11 @@
     }
 
     updatePosition();
+    queueMicrotask(() => {
+      if (popoverEl?.isConnected) {
+        popoverEl.focus();
+      }
+    });
 
     const handleOutsidePointerDown = (event: PointerEvent) => {
       if (
@@ -93,6 +98,7 @@
         errorMessage = null;
       } else {
         onClose();
+        queueMicrotask(() => anchorEl?.focus());
       }
     };
 
@@ -233,7 +239,10 @@
       <button
         type="button"
         aria-label="Close categories manager"
-        onclick={onClose}
+        onclick={() => {
+          onClose();
+          queueMicrotask(() => anchorEl?.focus());
+        }}
         class="w-6 h-6 rounded-md inline-flex items-center justify-center text-[var(--ink-muted,#6b655e)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)] transition-colors duration-150 {focusBtnClass}"
       >
         <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">

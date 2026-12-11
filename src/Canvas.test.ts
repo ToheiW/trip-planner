@@ -546,20 +546,22 @@ describe("Canvas and Text/Link Cards", () => {
 
     const surface = screen.getByTestId("canvas-surface");
     const world = screen.getByTestId("canvas-world");
-    const scheduleGrip = screen.getByTestId("schedule-grip");
+    const editCardBtn = screen.getByRole("button", { name: /Edit card/i });
+
+    // Legacy cross-pane schedule-grip button is removed now that Schedule is a full-width tab
+    expect(screen.queryByTestId("schedule-grip")).not.toBeInTheDocument();
 
     // 1. Holding Space sets grab cursor and descendant override on Canvas surface
     await fireEvent.keyDown(window, { key: " ", code: "Space" });
     expect(surface.className).toContain("cursor-grab");
     expect(surface.className).toContain("**:cursor-grab!");
 
-    // 2. Space+left-drag over schedule-grip pans Canvas without starting Schedule drag
-    await fireEvent.pointerDown(scheduleGrip, { button: 0, clientX: 100, clientY: 100 });
+    // 2. Space+left-drag over Card header controls pans Canvas without triggering card edit or drag
+    await fireEvent.pointerDown(editCardBtn, { button: 0, clientX: 100, clientY: 100 });
     expect(surface.className).toContain("cursor-grabbing");
     expect(surface.className).toContain("**:cursor-grabbing!");
 
     await fireEvent.pointerMove(window, { clientX: 160, clientY: 140 });
-    expect(screen.queryByTestId("schedule-drag-ghost")).not.toBeInTheDocument();
     expect(world.style.transform).toContain("translate3d(60px, 40px, 0)");
 
     await fireEvent.pointerUp(window, { clientX: 160, clientY: 140 });
@@ -577,12 +579,11 @@ describe("Canvas and Text/Link Cards", () => {
     expect(surface.className).not.toContain("cursor-grab");
     expect(surface.className).not.toContain("**:cursor-grab!");
 
-    // 3. Middle-mouse drag over schedule-grip pans Canvas without starting Schedule drag
-    await fireEvent.pointerDown(scheduleGrip, { button: 1, clientX: 200, clientY: 200 });
+    // 3. Middle-mouse drag over Card controls pans Canvas cleanly
+    await fireEvent.pointerDown(editCardBtn, { button: 1, clientX: 200, clientY: 200 });
     expect(surface.className).toContain("cursor-grabbing");
     expect(surface.className).toContain("**:cursor-grabbing!");
     await fireEvent.pointerMove(window, { clientX: 170, clientY: 180 });
-    expect(screen.queryByTestId("schedule-drag-ghost")).not.toBeInTheDocument();
     expect(world.style.transform).toContain("translate3d(30px, 20px, 0)");
     await fireEvent.pointerUp(window, { clientX: 170, clientY: 180 });
 

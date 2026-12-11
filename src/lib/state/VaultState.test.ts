@@ -190,9 +190,9 @@ describe("VaultState", () => {
   it("resets the two-second Schedule highlight timer and cancels it on disposal", async () => {
     vi.useFakeTimers();
     const vault = new VaultState(stateScenario());
-    vault.showScheduleEntry("day-1", "entry-1");
+    vault.jumpToScheduleEntry("day-1", "entry-1");
     await vi.advanceTimersByTimeAsync(1500);
-    vault.showScheduleEntry("day-2", "entry-2");
+    vault.jumpToScheduleEntry("day-2", "entry-2");
     await vi.advanceTimersByTimeAsync(1000);
     expect(vault.highlightedEntryId).toBe("entry-2");
     vault.dispose();
@@ -340,9 +340,10 @@ describe("VaultState", () => {
     expect(result.status).toBe("updated");
     expect(vault.scheduleDays).toHaveLength(1);
 
-    vault.startScheduleDrag(vault.cards[0], 10, 20);
-    await vault.commitScheduleDrag(vault.scheduleDays[0].sections[0].id);
-    await vault.commitScheduleDrag(vault.scheduleDays[0].sections[0].id);
+    await vault.createLinkedEntry({
+      sectionId: vault.scheduleDays[0].sections[0].id,
+      cardId: vault.cards[0].id,
+    });
     expect(vault.scheduleDays[0].sections[0].entries).toHaveLength(2);
   });
 
@@ -651,9 +652,9 @@ describe("VaultState", () => {
     });
     expect(vault.groups[0].wrapWidth).toBe(520);
 
-    // 3. Active Schedule drag defers external reload until cancelScheduleDrag()
+    // 3. Active Schedule board inline-edit/drag scope defers external reload until cleared
     vi.mocked(adapter.vault.listTrips).mockClear();
-    vault.startScheduleDrag(card1, 10, 20);
+    vault.setInlineEditing("schedule", true);
     const externalCard3 = makeCard({ id: "card-mcp-3", tripId: "trip-1", title: "External 3" });
     currentCards = [card1, externalCard, externalCard2, externalCard3];
     channel.emit();
@@ -661,7 +662,7 @@ describe("VaultState", () => {
     await Promise.resolve();
     expect(adapter.vault.listTrips).not.toHaveBeenCalled();
 
-    vault.cancelScheduleDrag();
+    vault.setInlineEditing("schedule", false);
     await vi.waitFor(() => {
       expect(vault.cards.map((c) => c.id)).toEqual([
         "card-1",

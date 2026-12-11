@@ -2,50 +2,11 @@
   import { onMount, untrack } from "svelte";
   import type { Card, ScheduleDay, ScheduleEntry, Section } from "../domain/types";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
+  import { getCategoryColorStyle } from "../domain/categories";
   import { useVault } from "../state/vaultContext";
   import ScheduleCardsTray from "./ScheduleCardsTray.svelte";
 
   const QUICK_PICK_SECTIONS = ["Morning", "Afternoon", "Evening"] as const;
-
-  interface CategoryPillStyle {
-    pillClass: string;
-    dotClass: string;
-  }
-
-  const CATEGORY_PILL_STYLES: Record<string, CategoryPillStyle> = {
-    sky: {
-      pillClass: "bg-sky-50 border-sky-200 text-sky-900",
-      dotClass: "bg-sky-600",
-    },
-    mint: {
-      pillClass: "bg-emerald-50 border-emerald-200 text-emerald-900",
-      dotClass: "bg-emerald-600",
-    },
-    lavender: {
-      pillClass: "bg-violet-50 border-violet-200 text-violet-900",
-      dotClass: "bg-violet-600",
-    },
-    peach: {
-      pillClass: "bg-orange-50 border-orange-200 text-orange-900",
-      dotClass: "bg-orange-600",
-    },
-    rose: {
-      pillClass: "bg-rose-50 border-rose-200 text-rose-900",
-      dotClass: "bg-rose-600",
-    },
-    lemon: {
-      pillClass: "bg-amber-50 border-amber-200 text-amber-900",
-      dotClass: "bg-amber-600",
-    },
-    sand: {
-      pillClass: "bg-stone-100 border-stone-300 text-stone-900",
-      dotClass: "bg-stone-600",
-    },
-  };
-
-  function getCategoryPillStyle(color: string): CategoryPillStyle {
-    return CATEGORY_PILL_STYLES[color] ?? CATEGORY_PILL_STYLES.sky;
-  }
 
   const vault = useVault();
 
@@ -116,7 +77,8 @@
   let exportDialogEl = $state<HTMLDivElement | null>(null);
   let exportSuccessTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function autofocus(node: HTMLElement) {
+  function autofocus(node: HTMLElement, enabled = true) {
+    if (!enabled) return;
     queueMicrotask(() => {
       if (node.isConnected) {
         node.focus();
@@ -231,12 +193,42 @@
     untrack(() => vault.setInlineEditing("schedule", isBusy));
   });
 
+  // Dismiss active inline Schedule editors on Escape even if focus moved outside the inner container
+  $effect(() => {
+    const hasInlineOpen =
+      addingSectionDayId !== null ||
+      editingSectionId !== null ||
+      confirmDeleteSectionId !== null ||
+      addingEntrySectionId !== null ||
+      editingEntryId !== null;
+    if (!hasInlineOpen || showExportDialog) return;
+
+    const handleInlineEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      closeInlineEditors();
+    };
+
+    window.addEventListener("keydown", handleInlineEscape);
+    return () => {
+      window.removeEventListener("keydown", handleInlineEscape);
+    };
+  });
+
   // Scroll highlighted entry into view when jumped from Canvas Card badge
   $effect(() => {
     if (!highlightedEntryId || !boardScrollEl) return;
     const target = boardScrollEl.querySelector<HTMLElement>('[data-highlighted="true"]');
     if (target && typeof target.scrollIntoView === "function") {
-      target.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+      const prefersReducedMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+        inline: "center",
+      });
     }
   });
 
@@ -800,7 +792,7 @@
         {/if}
 
         <textarea
-          use:autofocus
+          use:autofocus={editingEntryIsLinked}
           rows="2"
           aria-label="Edit entry notes"
           bind:value={editEntryNotes}
@@ -872,7 +864,7 @@
           </div>
 
           {#if category}
-            {@const style = getCategoryPillStyle(category.color)}
+            {@const style = getCategoryColorStyle(category.color)}
             <div>
               <span
                 class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium max-w-full {style.pillClass}"
@@ -1146,7 +1138,7 @@
 >
   <!-- Sub-header toolbar -->
   <div
-    class="min-h-11 px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--surface-toolbar)] flex items-center justify-between gap-3 shrink-0 select-none"
+    class="relative z-20 min-h-11 px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--surface-toolbar)] flex items-center justify-between gap-3 shrink-0 select-none"
   >
     <div class="flex items-center gap-2 min-w-0">
       <button
@@ -1563,7 +1555,7 @@
                 }}
                 ondrop={(e) => void handleDropOnSection(e, defaultSection)}
                 class="min-h-[84px] rounded-lg space-y-2.5 transition-colors duration-150 motion-reduce:transition-none {dropTargetSectionId === defaultSection.id
-                  ? 'bg-[var(--accent-soft)]/50 ring-2 ring-dashed ring-[var(--accent-border)] p-1.5 -m-1.5'
+                  ? 'bg-[var(--accent-soft)]/50 outline-2 outline-dashed outline-[var(--accent)] -outline-offset-2 p-1.5 -m-1.5'
                   : ''}"
               >
                 {#if defaultSection.entries.length > 0}
@@ -1602,7 +1594,7 @@
                   }}
                   ondrop={(e) => void handleDropOnSection(e, section)}
                   class="space-y-2 rounded-lg p-1.5 -mx-1.5 transition-colors duration-150 motion-reduce:transition-none {dropTargetSectionId === section.id
-                    ? 'bg-[var(--accent-soft)]/50 ring-2 ring-dashed ring-[var(--accent-border)]'
+                    ? 'bg-[var(--accent-soft)]/50 outline-2 outline-dashed outline-[var(--accent)] -outline-offset-2'
                     : ''}"
                 >
                   <div class="group/sec flex items-center justify-between gap-1.5 px-1 pt-0.5">

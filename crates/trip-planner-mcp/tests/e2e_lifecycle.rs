@@ -985,3 +985,118 @@ fn compiled_binary_supports_cli_flags_and_env_vault_precedence() {
     assert_eq!(env_trips["trips"][0]["title"], "From Env Vault");
     assert!(env_only_client.finish().status.success());
 }
+
+#[test]
+fn mcp_categories_live_sync_and_itinerary_pills_end_to_end() {
+    let tmp = TempDir::new().expect("temp dir should be created");
+    let vault_root = tmp.path().join("Vault");
+    let export_dir = tmp.path().join("exports");
+    fs::create_dir_all(&export_dir).unwrap();
+
+    let desktop_vault = VaultService::open(vault_root.clone()).expect("desktop vault should open");
+    let trip = desktop_vault
+        .create_trip(CreateTripInput {
+            title: "Osaka Food & Rail".into(),
+            start_date: Some("2026-10-05".into()),
+            day_count: Some(2),
+        })
+        .expect("trip should be created");
+
+    let initial_snapshot = desktop_vault.load_full_trip_snapshot(&trip.id).unwrap();
+    assert_eq!(initial_snapshot.categories.len(), 3);
+    let eat_cat_id = initial_snapshot
+        .categories
+        .iter()
+        .find(|c| c.name == "Places to Eat")
+        .expect("default Places to Eat category should be seeded")
+        .id
+        .clone();
+
+    let v0 = desktop_vault.data_version().unwrap();
+    let vault_str = vault_root.to_string_lossy().into_owned();
+    let mut client = StdioMcpClient::spawn(&["--vault", &vault_str], &[]);
+
+    // 1. Create custom Category "Transit" (mint) over stdio MCP
+    let created_cat = client.call_tool_json(
+        "create_category",
+        json!({ "trip_id": trip.id, "name": "Transit", "color": "mint" }),
+    );
+    let transit_cat_id = created_cat["category"]["id"].as_str().unwrap().to_string();
+
+    // 2. Create categorized scheduled Card, categorized backup Card, and uncategorized backup Card
+    let created_cards = client.call_tool_json(
+        "create_cards",
+        json!({
+            "trip_id": trip.id,
+            "cards": [
+                { "title": "Haruka Airport Express", "category_id": transit_cat_id },
+                { "title": "Dotonbori Takoyaki", "category_id": eat_cat_id },
+                { "title": "Umbrella Reminder" }
+            ]
+        }),
+    );
+    let express_id = created_cards["cards"][0]["id"].as_str().unwrap().to_string();
+
+    // 3. Schedule Haruka Airport Express onto Day 1 and export HTML Itinerary with backup ideas
+    client.call_tool_json(
+        "add_schedule_entries",
+        json!({
+            "trip_id": trip.id,
+            "entries": [{ "day_number": 1, "card_id": express_id }]
+        }),
+    );
+
+    let v1 = desktop_vault.data_version().unwrap();
+    assert_ne!(
+        v1, v0,
+        "external MCP category & schedule writes must advance PRAGMA data_version for desktop live refresh"
+    );
+
+    let export_path = export_dir.join("osaka-categories.html");
+    client.call_tool_json(
+        "export_itinerary_html",
+        json!({
+            "trip_id": trip.id,
+            "output_path": export_path.to_string_lossy(),
+            "include_backup_ideas": true
+        }),
+    );
+
+    let html = fs::read_to_string(&export_path).expect("exported HTML file should exist");
+    assert!(html.contains("Haruka Airport Express"));
+    assert!(html.contains("category-pill cat-mint"));
+    assert!(html.contains(">Transit<"));
+    assert!(html.contains("Dotonbori Takoyaki"));
+    assert!(html.contains("category-pill cat-peach"));
+    assert!(html.contains(">Places to Eat<"));
+    assert!(html.contains("Umbrella Reminder"));
+
+    // 4. Delete custom Category non-destructively -> desktop sees data_version advance and cleared category_id
+    client.call_tool_json("delete_category", json!({ "category_id": transit_cat_id }));
+
+    let v2 = desktop_vault.data_version().unwrap();
+    assert_ne!(
+        v2, v1,
+        "external MCP category deletion must advance PRAGMA data_version"
+    );
+
+    let final_snapshot = desktop_vault.load_full_trip_snapshot(&trip.id).unwrap();
+    assert!(
+        !final_snapshot.categories.iter().any(|c| c.id == transit_cat_id),
+        "deleted category should be removed from snapshot"
+    );
+    let express_card = final_snapshot
+        .cards
+        .iter()
+        .find(|c| c.id == express_id)
+        .expect("deleting category must keep card intact");
+    assert_eq!(express_card.category_id, None);
+    assert_eq!(
+        final_snapshot.schedule_days[0].sections[0].entries.len(),
+        1,
+        "deleting category must keep linked schedule entry intact"
+    );
+
+    let output = client.finish();
+    assert!(output.status.success());
+}

@@ -51,12 +51,8 @@
     return card.categoryId !== filter;
   });
 
-  let isScheduleDragging = $derived(
-    Boolean(vault.scheduleDrag?.active && vault.scheduleDrag.card.id === card.id)
-  );
-
   let chromeRevealClass = $derived(
-    selected || schedulePopoverOpen || categoryPopoverOpen || isScheduleDragging
+    selected || schedulePopoverOpen || categoryPopoverOpen
       ? "opacity-100"
       : "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
   );
@@ -203,7 +199,6 @@
   const onOpenLightbox = canvas.openLightbox.bind(canvas);
   const onToggleImageFit = canvas.toggleImageFit.bind(canvas);
   const onResizePointerDown = canvas.resizeCardPointerDown.bind(canvas);
-  const onStartScheduleDrag = canvas.startScheduleDrag.bind(canvas);
   const onBadgeClick = canvas.badgeClick.bind(canvas);
 
   const onOpenSchedulePopover = (cardId: string) => {
@@ -376,15 +371,13 @@
         ? 'z-20'
         : 'z-0 hover:z-10'} {isSpotlightDimmed && !selected && !editing && !categoryPopoverOpen && !schedulePopoverOpen && !isDragging
     ? 'opacity-25 hover:opacity-80'
-    : ''} {isScheduleDragging
-    ? 'ring-2 ring-[var(--accent-primary,#0f766e)]/60 border-[var(--accent-primary,#0f766e)] opacity-75'
-    : isDragging
-      ? nested
-        ? 'opacity-65 border-dashed border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-primary,#0f766e)]/35'
-        : 'border-[var(--accent-primary,#0f766e)]/60 ring-2 ring-[var(--accent-primary,#0f766e)]/35 shadow-[var(--shadow-card-lifted,0_10px_28px_rgba(28,25,23,0.14),0_4px_10px_rgba(28,25,23,0.08))]'
-      : selected
-        ? 'border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-ring,rgba(15,118,110,0.25))] shadow-[var(--shadow-card-hover,0_4px_12px_rgba(28,25,23,0.08),0_10px_24px_rgba(28,25,23,0.06))]'
-        : 'border-[var(--border-hairline,rgba(28,25,23,0.11))] shadow-[var(--shadow-card,0_1px_2px_rgba(28,25,23,0.06),0_4px_12px_rgba(28,25,23,0.04))] hover:border-stone-900/18 hover:shadow-[var(--shadow-card-hover,0_4px_12px_rgba(28,25,23,0.08),0_10px_24px_rgba(28,25,23,0.06))]'}"
+    : ''} {isDragging
+    ? nested
+      ? 'opacity-65 border-dashed border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-primary,#0f766e)]/35'
+      : 'border-[var(--accent-primary,#0f766e)]/60 ring-2 ring-[var(--accent-primary,#0f766e)]/35 shadow-[var(--shadow-card-lifted,0_10px_28px_rgba(28,25,23,0.14),0_4px_10px_rgba(28,25,23,0.08))]'
+    : selected
+      ? 'border-[var(--accent-primary,#0f766e)] ring-2 ring-[var(--accent-ring,rgba(15,118,110,0.25))] shadow-[var(--shadow-card-hover,0_4px_12px_rgba(28,25,23,0.08),0_10px_24px_rgba(28,25,23,0.06))]'
+      : 'border-[var(--border-hairline,rgba(28,25,23,0.11))] shadow-[var(--shadow-card,0_1px_2px_rgba(28,25,23,0.06),0_4px_12px_rgba(28,25,23,0.04))] hover:border-stone-900/18 hover:shadow-[var(--shadow-card-hover,0_4px_12px_rgba(28,25,23,0.08),0_10px_24px_rgba(28,25,23,0.06))]'}"
 >
   {#if editing}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -496,27 +489,6 @@
       >
         <button
           type="button"
-          data-testid="schedule-grip"
-          aria-label={`Drag ${card.title ?? card.sourceUrl ?? "card"} to schedule`}
-          title="Drag to Schedule"
-          onpointerdown={(e) => {
-            if (e.button !== 0 || canvas.spacePanActive) return;
-            e.stopPropagation();
-            onStartScheduleDrag(card, e.clientX, e.clientY);
-          }}
-          class="inline-flex items-center justify-center p-1 rounded-md text-stone-600 hover:text-[var(--accent-primary,#0f766e)] hover:bg-[var(--accent-soft,rgba(15,118,110,0.1))] cursor-grab active:cursor-grabbing {transitionClass} {focusBtnClass}"
-        >
-          <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="currentColor" aria-hidden="true">
-            <circle cx="5.5" cy="4" r="1.15" />
-            <circle cx="10.5" cy="4" r="1.15" />
-            <circle cx="5.5" cy="8" r="1.15" />
-            <circle cx="10.5" cy="8" r="1.15" />
-            <circle cx="5.5" cy="12" r="1.15" />
-            <circle cx="10.5" cy="12" r="1.15" />
-          </svg>
-        </button>
-        <button
-          type="button"
           aria-label="Edit card"
           onclick={(e) => {
             e.stopPropagation();
@@ -586,27 +558,6 @@
             </h3>
           </div>
           <div class="flex items-center gap-0.5 shrink-0 -mr-1 {transitionClass} {chromeRevealClass}">
-            <button
-              type="button"
-              data-testid="schedule-grip"
-              aria-label={`Drag ${card.title ?? card.sourceUrl ?? "card"} to schedule`}
-              title="Drag to Schedule"
-              onpointerdown={(e) => {
-                if (e.button !== 0 || canvas.spacePanActive) return;
-                e.stopPropagation();
-                onStartScheduleDrag(card, e.clientX, e.clientY);
-              }}
-              class="inline-flex items-center justify-center p-1 rounded-md text-stone-500 hover:text-[var(--accent-primary,#0f766e)] hover:bg-[var(--accent-soft,rgba(15,118,110,0.1))] cursor-grab active:cursor-grabbing {transitionClass} {focusBtnClass}"
-            >
-              <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="currentColor" aria-hidden="true">
-                <circle cx="5.5" cy="4" r="1.15" />
-                <circle cx="10.5" cy="4" r="1.15" />
-                <circle cx="5.5" cy="8" r="1.15" />
-                <circle cx="10.5" cy="8" r="1.15" />
-                <circle cx="5.5" cy="12" r="1.15" />
-                <circle cx="10.5" cy="12" r="1.15" />
-              </svg>
-            </button>
             <button
               type="button"
               aria-label="Edit card"
@@ -689,7 +640,7 @@
                   onBadgeClick(schedSummary.firstDayId, schedSummary.firstEntryId);
                 }
               }}
-              class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/90 hover:bg-emerald-100 tabular-nums {transitionClass} {focusBtnClass}"
+              class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent-soft,#e6f4f1)] text-[var(--accent-ink,#115e59)] border border-[var(--accent-border,#99d5cb)] hover:bg-[var(--accent-soft,#e6f4f1)]/80 tabular-nums {transitionClass} {focusBtnClass}"
             >
               <svg viewBox="0 0 16 16" class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="2.5" y="3.5" width="11" height="10" rx="1.5" />

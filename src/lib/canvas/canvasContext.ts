@@ -37,7 +37,6 @@ export interface CanvasInteraction {
   cancelPendingDelete(): void;
   confirmDeleteCard(cardId: string, mode?: DeleteCardMode): Promise<void>;
   toggleImageFit(card: Card): void;
-  startScheduleDrag(card: Card, clientX: number, clientY: number): void;
   badgeClick(dayId: string, entryId: string | null): void;
   openSchedulePopover(cardId: string): void;
   closeSchedulePopover(): void;

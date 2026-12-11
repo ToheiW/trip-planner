@@ -1,55 +1,8 @@
 <script lang="ts">
   import type { Card } from "../domain/types";
+  import { getCategoryColorStyle } from "../domain/categories";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
   import { useVault } from "../state/vaultContext";
-
-  interface CategoryPillStyle {
-    pillClass: string;
-    activeChipClass: string;
-    dotClass: string;
-  }
-
-  const CATEGORY_PILL_STYLES: Record<string, CategoryPillStyle> = {
-    sky: {
-      pillClass: "bg-sky-50 border-sky-200 text-sky-900",
-      activeChipClass: "bg-sky-100 border-sky-300 text-sky-950",
-      dotClass: "bg-sky-600",
-    },
-    mint: {
-      pillClass: "bg-emerald-50 border-emerald-200 text-emerald-900",
-      activeChipClass: "bg-emerald-100 border-emerald-300 text-emerald-950",
-      dotClass: "bg-emerald-600",
-    },
-    lavender: {
-      pillClass: "bg-violet-50 border-violet-200 text-violet-900",
-      activeChipClass: "bg-violet-100 border-violet-300 text-violet-950",
-      dotClass: "bg-violet-600",
-    },
-    peach: {
-      pillClass: "bg-orange-50 border-orange-200 text-orange-900",
-      activeChipClass: "bg-orange-100 border-orange-300 text-orange-950",
-      dotClass: "bg-orange-600",
-    },
-    rose: {
-      pillClass: "bg-rose-50 border-rose-200 text-rose-900",
-      activeChipClass: "bg-rose-100 border-rose-300 text-rose-950",
-      dotClass: "bg-rose-600",
-    },
-    lemon: {
-      pillClass: "bg-amber-50 border-amber-200 text-amber-900",
-      activeChipClass: "bg-amber-100 border-amber-300 text-amber-950",
-      dotClass: "bg-amber-600",
-    },
-    sand: {
-      pillClass: "bg-stone-100 border-stone-300 text-stone-900",
-      activeChipClass: "bg-stone-200 border-stone-400 text-stone-950",
-      dotClass: "bg-stone-600",
-    },
-  };
-
-  function getCategoryPillStyle(color: string): CategoryPillStyle {
-    return CATEGORY_PILL_STYLES[color] ?? CATEGORY_PILL_STYLES.sky;
-  }
 
   let {
     onDragCardStart,
@@ -96,8 +49,12 @@
       selectedCategoryFilter !== null
   );
 
-  // Clear stale category filter if a category was deleted externally
+  // Clear stale category filter if a category was deleted externally or no uncategorized cards remain
   $effect(() => {
+    if (selectedCategoryFilter === "uncategorized" && !hasUncategorizedCards) {
+      selectedCategoryFilter = null;
+      return;
+    }
     if (
       selectedCategoryFilter !== null &&
       selectedCategoryFilter !== "uncategorized" &&
@@ -112,9 +69,16 @@
     onQuickScheduleStateChange?.(pickerCardId !== null);
   });
 
-  // Escape & outside-click dismissal for quick-schedule popover
+  // Escape & outside-click dismissal + initial focus for quick-schedule popover
   $effect(() => {
     if (!pickerCardId) return;
+
+    queueMicrotask(() => {
+      const firstFocusable = pickerEl?.querySelector<HTMLElement>(
+        "button:not([disabled])"
+      );
+      firstFocusable?.focus();
+    });
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -333,7 +297,7 @@
         </button>
 
         {#each categories as category (category.id)}
-          {@const style = getCategoryPillStyle(category.color)}
+          {@const style = getCategoryColorStyle(category.color)}
           {@const active = selectedCategoryFilter === category.id}
           <button
             type="button"
@@ -487,7 +451,7 @@
                 {#if category || scheduleSummary?.badge}
                   <div class="flex flex-wrap items-center gap-1">
                     {#if category}
-                      {@const style = getCategoryPillStyle(category.color)}
+                      {@const style = getCategoryColorStyle(category.color)}
                       <span
                         class="inline-flex items-center gap-1 h-5 px-2 rounded-full border text-[11px] font-medium max-w-full {style.pillClass}"
                       >

@@ -63,14 +63,6 @@ export type DeleteCardResult =
   | { status: "deleted" }
   | { status: "needs_delete_mode"; linkedEntryCount: number };
 
-export interface ScheduleDragState {
-  card: Card;
-  clientX: number;
-  clientY: number;
-  active: boolean;
-  hoveredSectionId: string | null;
-}
-
 type PreviewTarget = {
   kind?: "position" | "resize" | "wrapWidth" | "move" | "reparent";
   targetGroupId?: string | null;
@@ -121,10 +113,8 @@ export class VaultState {
   activeTab = $state<WorkspaceTab>("canvas");
   activeCanvasCategoryFilter = $state<CanvasCategoryFilter>(null);
   pendingCanvasFocusCardId = $state<string | null>(null);
-  scheduleOpen = $state(false);
   activeDayId = $state<string | null>(null);
   highlightedEntryId = $state<string | null>(null);
-  scheduleDrag = $state<ScheduleDragState | null>(null);
 
   private canvasCameraByTrip = new Map<string, { panX: number; panY: number; zoom: number }>();
 
@@ -169,7 +159,6 @@ export class VaultState {
   get hasActiveInteraction(): boolean {
     return (
       this.previews.size > 0 ||
-      this.scheduleDrag !== null ||
       this.activeInlineEdits.size > 0
     );
   }
@@ -383,6 +372,11 @@ export class VaultState {
         this.scheduleDays = snapshot.scheduleDays;
         this.loadedTripId = currentActiveTripId;
         if (
+          this.activeCanvasCategoryFilter === "uncategorized" &&
+          !this.cards.some((card) => card.categoryId === null)
+        ) {
+          this.activeCanvasCategoryFilter = null;
+        } else if (
           this.activeCanvasCategoryFilter !== null &&
           this.activeCanvasCategoryFilter !== "uncategorized" &&
           !this.categories.some((category) => category.id === this.activeCanvasCategoryFilter)
@@ -414,7 +408,6 @@ export class VaultState {
     const sequence = ++this.requestSequence;
     this.cancelPreviews();
     this.clearHighlight();
-    this.scheduleDrag = null;
     this.activeTripId = tripId;
     this.clearActiveTripState();
     if (tripId) await this.loadActiveTrip(tripId, sequence);
@@ -964,7 +957,6 @@ export class VaultState {
 
   jumpToScheduleEntry(dayId: string, entryId: string | null): void {
     this.activeTab = "schedule";
-    this.scheduleOpen = true;
     this.activeDayId = dayId;
     this.clearHighlight();
     this.highlightedEntryId = entryId;
@@ -974,10 +966,6 @@ export class VaultState {
         this.highlightTimer = null;
       }, 2000);
     }
-  }
-
-  showScheduleEntry(dayId: string, entryId: string | null): void {
-    this.jumpToScheduleEntry(dayId, entryId);
   }
 
   jumpToCanvasCard(cardId: string): void {
@@ -993,37 +981,6 @@ export class VaultState {
     if (this.highlightTimer) clearTimeout(this.highlightTimer);
     this.highlightTimer = null;
     this.highlightedEntryId = null;
-  }
-
-  startScheduleDrag(card: Card, clientX: number, clientY: number): void {
-    this.scheduleDrag = { card, clientX, clientY, active: false, hoveredSectionId: null };
-  }
-
-  updateScheduleDrag(patch: Partial<Omit<ScheduleDragState, "card">>): void {
-    if (this.scheduleDrag) this.scheduleDrag = { ...this.scheduleDrag, ...patch };
-  }
-
-  cancelScheduleDrag(): void {
-    if (this.scheduleDrag === null) return;
-    this.scheduleDrag = null;
-    this.flushPendingExternalReload();
-  }
-
-  async commitScheduleDrag(sectionId?: string | null): Promise<void> {
-    const drag = this.scheduleDrag;
-    const target = sectionId ?? drag?.hoveredSectionId;
-    if (!drag || !target) {
-      this.scheduleDrag = null;
-      this.flushPendingExternalReload();
-      return;
-    }
-    const endMutation = this.beginLocalMutation();
-    try {
-      this.scheduleDrag = null;
-      await this.createLinkedEntry({ sectionId: target, cardId: drag.card.id });
-    } finally {
-      endMutation();
-    }
   }
 
   reportError(error: unknown): void { this.errorMessage = error instanceof Error ? error.message : String(error); }
@@ -1053,6 +1010,5 @@ export class VaultState {
     this.unsubscribeVaultChanged = null;
     this.clearHighlight();
     this.cancelPreviews();
-    this.scheduleDrag = null;
   }
 }
