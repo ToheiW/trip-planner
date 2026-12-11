@@ -375,8 +375,15 @@
   }
 
   function selectAndFocusMarker(item: MapMarkerItem) {
+    const wasCollapsed = panelCollapsed;
     selectedMarkerId = item.id;
-    persistSession({ selectedMarkerId: item.id });
+    if (wasCollapsed) {
+      panelCollapsed = false;
+      persistSession({ selectedMarkerId: item.id, panelCollapsed: false });
+      queueMicrotask(() => measureMapRect());
+    } else {
+      persistSession({ selectedMarkerId: item.id });
+    }
     void vault.services.maps?.focusNativeMapMarker?.(
       item.id,
       item.location.latitude,
@@ -390,8 +397,15 @@
     if (item) {
       selectAndFocusMarker(item);
     } else {
+      const wasCollapsed = panelCollapsed;
       selectedMarkerId = markerId;
-      persistSession({ selectedMarkerId: markerId });
+      if (wasCollapsed) {
+        panelCollapsed = false;
+        persistSession({ selectedMarkerId: markerId, panelCollapsed: false });
+        queueMicrotask(() => measureMapRect());
+      } else {
+        persistSession({ selectedMarkerId: markerId });
+      }
     }
   }
 

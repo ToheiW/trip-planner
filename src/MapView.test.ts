@@ -440,6 +440,13 @@ describe("Map Workspace Tab & View", () => {
     await waitFor(() => {
       expect(within(panel).queryByTestId("map-inspector")).not.toBeInTheDocument();
     });
+
+    // Clicking a marker while the left panel is collapsed re-expands the panel and shows the Inspector
+    await fireEvent.click(screen.getByRole("button", { name: /Collapse locations panel/i }));
+    expect(screen.queryByRole("complementary", { name: /Map locations panel/i })).not.toBeInTheDocument();
+    await fireEvent.click(within(stub).getByRole("button", { name: /Park Hyatt Kyoto/i }));
+    const reopenedInspector = await screen.findByTestId("map-inspector");
+    expect(within(reopenedInspector).getByRole("heading", { name: "Park Hyatt Kyoto" })).toBeInTheDocument();
   });
 
   it("schedules an unscheduled Card inline via Add to Day accordion and immediately upgrades its marker and badges", async () => {
