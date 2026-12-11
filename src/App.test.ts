@@ -111,17 +111,49 @@ describe("Trip Planner App Shell", () => {
     expect(adapter.vault.deleteTrip).toHaveBeenCalledWith("t1");
   });
 
-  it("toggles the Schedule and formats dated and flexible day tabs", async () => {
-    const adapter = appScenario({ initialTrips: [
-      makeTrip({ title: "Dated Trip" }),
-      makeTrip({ id: "t2", title: "Flexible Trip", startDate: null, dayCount: 2 }),
-    ] });
+  it("renders peer Canvas and Schedule tabs in the Trip header, removes the legacy drawer, and supports keyboard switching", async () => {
+    const trip = makeTrip({ title: "Dated Trip" });
+    const card = makeCard({ title: "Cambugahay Falls" });
+    const days = linkedDays(trip, card, 0);
+    const adapter = appScenario({
+      initialTrips: [
+        trip,
+        makeTrip({ id: "t2", title: "Flexible Trip", startDate: null, dayCount: 2 }),
+      ],
+      initialCards: [card],
+      scheduleDays: { t1: days },
+    });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: "Dated Trip" });
-    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
-    expect(await screen.findByRole("tab", { name: /Day 1 · Fri Jun 12/i })).toBeInTheDocument();
+
+    const tablist = screen.getByRole("tablist", { name: /Trip workspace views/i });
+    const canvasTab = within(tablist).getByRole("tab", { name: /^Canvas$/i });
+    const scheduleTab = within(tablist).getByRole("tab", { name: /Schedule/i });
+
+    expect(canvasTab).toHaveAttribute("aria-selected", "true");
+    expect(scheduleTab).toHaveAttribute("aria-selected", "false");
+    expect(scheduleTab).toHaveTextContent("1");
+    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
+
+    // Switch via ArrowRight on tablist
+    canvasTab.focus();
+    await fireEvent.keyDown(canvasTab, { key: "ArrowRight" });
+    expect(scheduleTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("region", { name: /Day 1 · Fri Jun 12/i })).toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-surface")).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
+
+    // Switching to flexible trip formats Day 1 without date suffix
     await fireEvent.click(screen.getByRole("button", { name: /Flexible Trip/i }));
-    expect(await screen.findByRole("tab", { name: /^Day 1$/i })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: /^Day 1$/i })).toBeInTheDocument();
+
+    // Cmd+. toggles back to Canvas and back to Schedule
+    await fireEvent.keyDown(window, { key: ".", metaKey: true });
+    expect(canvasTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("canvas-surface")).toBeInTheDocument();
+
+    await fireEvent.keyDown(window, { key: ".", ctrlKey: true });
+    expect(scheduleTab).toHaveAttribute("aria-selected", "true");
   });
 
   it("sends an Add Section command and displays the scripted refreshed Schedule", async () => {
@@ -138,8 +170,8 @@ describe("Trip Planner App Shell", () => {
     });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: trip.title });
-    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
-    await fireEvent.click(screen.getByRole("button", { name: /\+ Add Section/i }));
+    await fireEvent.click(screen.getByRole("tab", { name: /Schedule/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /Add section to Day 1/i }));
     await fireEvent.click(screen.getByRole("button", { name: /^Afternoon$/i }));
     expect(await screen.findByRole("region", { name: "Afternoon" })).toBeInTheDocument();
     expect(adapter.vault.createSection).toHaveBeenCalledWith(initial[0].id, "Afternoon");
@@ -159,15 +191,15 @@ describe("Trip Planner App Shell", () => {
     });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: trip.title });
-    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
-    await fireEvent.click(screen.getByRole("button", { name: /Add entry to All-Day/i }));
+    await fireEvent.click(screen.getByRole("tab", { name: /Schedule/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /Add note to Day 1/i }));
     await fireEvent.input(screen.getByLabelText(/Entry title/i), { target: { value: "Flight arrives 10:30am" } });
     await fireEvent.input(screen.getByLabelText(/Entry notes/i), { target: { value: "Terminal 3" } });
     await fireEvent.click(screen.getByRole("button", { name: /^Add Entry$/i }));
     expect(await screen.findByText("Flight arrives 10:30am")).toBeInTheDocument();
   });
 
-  it("schedules a Card using a scenario-specific linked-entry response", async () => {
+  it("schedules a Card from Canvas using its Add to Schedule popover", async () => {
     const trip = makeTrip();
     const card = makeCard();
     const initial = scheduleFixture(trip);
@@ -186,46 +218,7 @@ describe("Trip Planner App Shell", () => {
     expect(adapter.vault.createLinkedEntry).toHaveBeenCalledWith(expect.objectContaining({ cardId: card.id }));
   });
 
-  it("drags a Card across panes into a scripted Schedule Section without moving it on the Canvas", async () => {
-    const trip = makeTrip();
-    const card = makeCard({ title: "Paliton Beach", posX: 120, posY: 140 });
-    const initial = scheduleFixture(trip);
-    initial[1].sections.push({
-      id: "day-2-afternoon", dayId: initial[1].id, name: "Afternoon",
-      isDefaultAllDay: false, sortOrder: 1, entries: [],
-    });
-    const refreshed = structuredClone(initial);
-    refreshed[1].sections[1].entries.push({
-      id: "paliton-entry", sectionId: "day-2-afternoon", cardId: card.id,
-      title: null, notes: null, sortOrder: 0, linkedCard: card,
-    });
-    const adapter = appScenario({
-      initialTrips: [trip], initialCards: [card], scheduleDays: { t1: initial },
-    }, {
-      createLinkedEntry: async () => refreshed[1].sections[1].entries[0],
-      getTripScheduleDays: async () => refreshed,
-    });
-    render(App, { props: { adapter } });
-    await screen.findByText(card.title!);
-    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
-    await screen.findByRole("complementary", { name: "Schedule" });
-    const canvasCard = screen.getByTestId("canvas-card");
-    const grip = screen.getByRole("button", { name: /Drag Paliton Beach to schedule/i });
-    await fireEvent.pointerDown(grip, { button: 0, clientX: 200, clientY: 200 });
-    await fireEvent.pointerMove(window, { clientX: 500, clientY: 250 });
-    expect(screen.getByTestId("schedule-drag-ghost")).toHaveTextContent(card.title!);
-    expect(canvasCard).toHaveStyle({ left: "120px", top: "140px" });
-    await fireEvent.pointerEnter(screen.getByRole("tab", { name: /Day 2/i }));
-    const afternoon = await screen.findByRole("region", { name: "Afternoon" });
-    await fireEvent.pointerEnter(afternoon);
-    await fireEvent.pointerUp(afternoon);
-    await waitFor(() => expect(adapter.vault.createLinkedEntry).toHaveBeenCalledWith({
-      sectionId: "day-2-afternoon", cardId: card.id,
-    }));
-    expect(await screen.findByRole("button", { name: /Scheduled: Day 2/i })).toBeInTheDocument();
-  });
-
-  it("opens a linked Card's Schedule day from its badge", async () => {
+  it("switches to Schedule and highlights the entry when clicking a Canvas Card's day badge", async () => {
     const trip = makeTrip();
     const card = makeCard({ title: "Cambugahay Falls" });
     const days = linkedDays(trip, card, 1);
@@ -235,8 +228,10 @@ describe("Trip Planner App Shell", () => {
     render(App, { props: { adapter } });
     const badge = await screen.findByRole("button", { name: /Scheduled: Day 2/i });
     await fireEvent.click(badge);
-    expect(await screen.findByRole("tab", { name: /Day 2/i })).toHaveAttribute("aria-selected", "true");
-    expect(document.querySelector('[data-highlighted="true"]')).toHaveTextContent(card.title!);
+    expect(screen.getByRole("tab", { name: /Schedule/i })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => {
+      expect(document.querySelector('[data-highlighted="true"]')).toHaveTextContent(card.title!);
+    });
   });
 
   it("requires a deletion mode for a linked Card and sends the selected mode", async () => {
@@ -269,10 +264,11 @@ describe("Trip Planner App Shell", () => {
     });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: trip.title });
-    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
-    const day1 = await screen.findByRole("tab", { name: /Day 1/i });
-    const day3 = screen.getByRole("tab", { name: /Day 3/i });
-    await fireEvent.dragStart(day3);
+    await fireEvent.click(screen.getByRole("tab", { name: /Schedule/i }));
+    const day1 = await screen.findByRole("region", { name: /Day 1/i });
+    const day3 = screen.getByRole("region", { name: /Day 3/i });
+    const day3Header = within(day3).getByTestId("day-header");
+    await fireEvent.dragStart(day3Header);
     await fireEvent.dragOver(day1);
     await fireEvent.drop(day1);
     expect(adapter.vault.reorderDays).toHaveBeenCalledWith("t1", [initial[2].id, initial[0].id, initial[1].id]);
@@ -307,20 +303,20 @@ describe("Trip Planner App Shell", () => {
     const adapter = appScenario({ initialTrips: [makeTrip()] });
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: "Siquijor Island" });
-    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
-    const drawer = await screen.findByRole("complementary", { name: "Schedule" });
-    await fireEvent.click(within(drawer).getByRole("button", { name: /Export Shareable Itinerary/i }));
-    let dialog = await screen.findByRole("dialog", { name: /Export Shareable Itinerary/i });
+    await fireEvent.click(screen.getByRole("tab", { name: /Schedule/i }));
+    const board = await screen.findByRole("tabpanel", { name: /Schedule/i });
+    await fireEvent.click(within(board).getByRole("button", { name: /Export Itinerary/i }));
+    let dialog = await screen.findByRole("dialog", { name: /Export Itinerary/i });
     await fireEvent.click(within(dialog).getByRole("button", { name: /Offline HTML/i }));
     expect(adapter.test.log.exportedHtmlCalls[0]).toMatchObject({ tripId: "t1", includeBackupIdeas: false });
-    await fireEvent.click(within(drawer).getByRole("button", { name: /Export Shareable Itinerary/i }));
-    dialog = await screen.findByRole("dialog", { name: /Export Shareable Itinerary/i });
+    await fireEvent.click(within(board).getByRole("button", { name: /Export Itinerary/i }));
+    dialog = await screen.findByRole("dialog", { name: /Export Itinerary/i });
     await fireEvent.click(within(dialog).getByLabelText(/Include unscheduled backup ideas/i));
     await fireEvent.click(within(dialog).getByRole("button", { name: /Print-Ready PDF/i }));
     expect(adapter.test.log.printedPdfCalls[0]).toMatchObject({ tripId: "t1", includeBackupIdeas: true });
   });
 
-  it("keeps external Vault reloads deferred across SchedulePanel edit-state transitions until all edits finish", async () => {
+  it("keeps external Vault reloads deferred across ScheduleBoard edit-state transitions until all edits finish", async () => {
     const trip = makeTrip();
     const days = scheduleFixture(trip);
     const listeners: Array<() => void> = [];
@@ -350,14 +346,14 @@ describe("Trip Planner App Shell", () => {
 
     render(App, { props: { adapter } });
     await screen.findByRole("heading", { name: trip.title });
-    await fireEvent.click(screen.getByRole("button", { name: /^Schedule$/i }));
-    const drawer = await screen.findByRole("complementary", { name: "Schedule" });
+    await fireEvent.click(screen.getByRole("tab", { name: /Schedule/i }));
+    const board = await screen.findByRole("tabpanel", { name: /Schedule/i });
 
     vi.mocked(adapter.vault.listTrips).mockClear();
 
-    // Enter first edit state: open "+ Add Section"
-    await fireEvent.click(within(drawer).getByRole("button", { name: /\+ Add Section/i }));
-    expect(within(drawer).getByPlaceholderText(/Section name/i)).toBeInTheDocument();
+    // Enter first edit state: open "+ Section" on Day 1
+    await fireEvent.click(within(board).getByRole("button", { name: /Add section to Day 1/i }));
+    expect(within(board).getByPlaceholderText(/Section name/i)).toBeInTheDocument();
 
     // External Vault change arrives while editing -> must be deferred
     currentCards = [
@@ -369,16 +365,14 @@ describe("Trip Planner App Shell", () => {
     await Promise.resolve();
     expect(adapter.vault.listTrips).not.toHaveBeenCalled();
 
-    // Transition to a second concurrent edit state ("Add entry to All-Day") while "+ Add Section" is still open.
-    // Previously, Svelte 5's $effect cleanup synchronously cleared inline editing before re-running,
-    // flushing the deferred external reload mid-edit!
-    await fireEvent.click(within(drawer).getByRole("button", { name: /Add entry to All-Day/i }));
+    // Transition to a second edit state ("Add note to Day 1") -> still deferred without leaking a flush
+    await fireEvent.click(within(board).getByRole("button", { name: /Add note to Day 1/i }));
     await Promise.resolve();
     await Promise.resolve();
     expect(adapter.vault.listTrips).not.toHaveBeenCalled();
 
-    // Close both inline forms -> deferred external reload now flushes
-    const cancelButtons = within(drawer).getAllByRole("button", { name: /^Cancel$/i });
+    // Close inline form -> deferred external reload now flushes
+    const cancelButtons = within(board).getAllByRole("button", { name: /^Cancel$/i });
     for (const btn of cancelButtons) {
       await fireEvent.click(btn);
     }
