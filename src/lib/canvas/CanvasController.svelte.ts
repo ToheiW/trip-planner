@@ -127,6 +127,7 @@ export class CanvasController implements CanvasInteraction {
   dropTargetGroupId = $state<string | null>(null);
   dropRejectedGroupId = $state<string | null>(null);
   schedulePopoverCardId = $state<string | null>(null);
+  categoryPopoverCardId = $state<string | null>(null);
   lightboxCardId = $state<string | null>(null);
   pendingDeleteCard = $state<Card | null>(null);
   spacePanActive = $state(false);
@@ -156,7 +157,8 @@ export class CanvasController implements CanvasInteraction {
         const isEditing =
           this.editingCardId !== null ||
           this.editingGroupId !== null ||
-          this.schedulePopoverCardId !== null;
+          this.schedulePopoverCardId !== null ||
+          this.categoryPopoverCardId !== null;
         untrack(() => this.vault.setInlineEditing("canvas", isEditing));
       });
     });
@@ -206,7 +208,12 @@ export class CanvasController implements CanvasInteraction {
       }
 
       this.syncedTripId = activeTrip.id;
-      if (activeTrip.cameraInitialized) {
+      const cachedCamera = this.vault.getCachedCanvasCamera(activeTrip.id);
+      if (cachedCamera) {
+        this.panX = cachedCamera.panX;
+        this.panY = cachedCamera.panY;
+        this.zoom = clampZoom(cachedCamera.zoom);
+      } else if (activeTrip.cameraInitialized) {
         this.panX = activeTrip.cameraX;
         this.panY = activeTrip.cameraY;
         this.zoom = clampZoom(activeTrip.cameraZoom);
@@ -228,6 +235,7 @@ export class CanvasController implements CanvasInteraction {
     this.dropTargetGroupId = null;
     this.dropRejectedGroupId = null;
     this.schedulePopoverCardId = null;
+    this.categoryPopoverCardId = null;
     this.lightboxCardId = null;
     this.pendingDeleteCard = null;
     this.suppressNextImageClick = false;
@@ -239,7 +247,8 @@ export class CanvasController implements CanvasInteraction {
       "canvas",
       this.editingCardId !== null ||
         this.editingGroupId !== null ||
-        this.schedulePopoverCardId !== null
+        this.schedulePopoverCardId !== null ||
+        this.categoryPopoverCardId !== null
     );
   }
 
@@ -263,6 +272,9 @@ export class CanvasController implements CanvasInteraction {
       }
       if (this.schedulePopoverCardId !== null && !cardIds.has(this.schedulePopoverCardId)) {
         this.schedulePopoverCardId = null;
+      }
+      if (this.categoryPopoverCardId !== null && !cardIds.has(this.categoryPopoverCardId)) {
+        this.categoryPopoverCardId = null;
       }
       if (this.lightboxCardId !== null && !cardIds.has(this.lightboxCardId)) {
         this.lightboxCardId = null;
@@ -794,6 +806,11 @@ export class CanvasController implements CanvasInteraction {
         this.cancelPendingDelete();
         return true;
       }
+      if (this.categoryPopoverCardId !== null) {
+        event.preventDefault?.();
+        this.closeCategoryPopover();
+        return true;
+      }
       if (this.schedulePopoverCardId !== null) {
         event.preventDefault?.();
         this.closeSchedulePopover();
@@ -908,6 +925,57 @@ export class CanvasController implements CanvasInteraction {
     }
   }
 
+  focusCard(cardId: string): boolean {
+    if (!this.isCameraReadyForActiveTrip()) return false;
+    const card = this.vault.cards.find((candidate) => candidate.id === cardId);
+    if (!card) return false;
+
+    this.selectCard(card.id);
+
+    let worldX: number;
+    let worldY: number;
+    const measured = this.geometry.measureCardCenter?.(card.id) ?? null;
+    if (measured) {
+      const world = this.clientToWorld(measured.clientX, measured.clientY);
+      worldX = world.x;
+      worldY = world.y;
+    } else if (card.groupId === null) {
+      worldX = card.posX + card.width / 2;
+      worldY = card.posY + (card.imagePath ? card.imageHeight + 80 : 140) / 2;
+    } else {
+      let rootGroup = this.vault.groups.find((g) => g.id === card.groupId) ?? null;
+      const visited = new Set<string>();
+      while (rootGroup?.parentGroupId && !visited.has(rootGroup.id)) {
+        visited.add(rootGroup.id);
+        const parent = this.vault.groups.find((g) => g.id === rootGroup!.parentGroupId);
+        if (!parent) break;
+        rootGroup = parent;
+      }
+      if (rootGroup) {
+        worldX = rootGroup.posX + (rootGroup.wrapWidth ?? 420) / 2;
+        worldY = rootGroup.posY + 120;
+      } else {
+        worldX = card.posX + card.width / 2;
+        worldY = card.posY + 70;
+      }
+    }
+
+    const { width: surfaceWidth, height: surfaceHeight } = this.geometry.measureSurface();
+    this.panX = Math.round(surfaceWidth / 2 - worldX * this.zoom);
+    this.panY = Math.round(surfaceHeight / 2 - worldY * this.zoom);
+
+    const tripId = this.vault.activeTripId;
+    if (tripId) {
+      this.vault.setCachedCanvasCamera(tripId, {
+        panX: this.panX,
+        panY: this.panY,
+        zoom: this.zoom,
+      });
+    }
+    void this.persistCameraNow();
+    return true;
+  }
+
   persistCameraNow(): Promise<void> {
     const tripId = this.vault.activeTripId;
     this.flushPendingCameraSaveForOtherTrip(tripId);
@@ -952,6 +1020,7 @@ export class CanvasController implements CanvasInteraction {
     this.selectedGroupId = null;
     this.editingCardId = null;
     this.editingGroupId = null;
+    this.categoryPopoverCardId = null;
     this.syncInlineEditingState();
   }
 
@@ -960,6 +1029,7 @@ export class CanvasController implements CanvasInteraction {
     this.selectedGroupId = null;
     this.editingGroupId = null;
     this.schedulePopoverCardId = null;
+    this.categoryPopoverCardId = null;
     this.editingCardId = card.id;
     this.syncInlineEditingState();
   }
@@ -974,6 +1044,7 @@ export class CanvasController implements CanvasInteraction {
     this.selectedCardId = null;
     this.editingCardId = null;
     this.schedulePopoverCardId = null;
+    this.categoryPopoverCardId = null;
     this.editingGroupId = group.id;
     this.syncInlineEditingState();
   }
@@ -986,12 +1057,27 @@ export class CanvasController implements CanvasInteraction {
   openSchedulePopover(cardId: string): void {
     this.editingCardId = null;
     this.editingGroupId = null;
+    this.categoryPopoverCardId = null;
     this.schedulePopoverCardId = cardId;
     this.syncInlineEditingState();
   }
 
   closeSchedulePopover(): void {
     this.schedulePopoverCardId = null;
+    this.syncInlineEditingState();
+  }
+
+  openCategoryPopover(cardId: string): void {
+    this.editingCardId = null;
+    this.editingGroupId = null;
+    this.schedulePopoverCardId = null;
+    this.categoryPopoverCardId = cardId;
+    this.syncInlineEditingState();
+  }
+
+  closeCategoryPopover(): void {
+    this.categoryPopoverCardId = null;
+    this.syncInlineEditingState();
   }
 
   setDropFeedback(targetGroupId: string | null, rejectedGroupId: string | null): void {
@@ -1163,7 +1249,7 @@ export class CanvasController implements CanvasInteraction {
   }
 
   badgeClick(dayId: string, entryId: string | null): void {
-    this.vault.showScheduleEntry(dayId, entryId);
+    this.vault.jumpToScheduleEntry(dayId, entryId);
   }
 
   private clearCameraSaveTimer(): void {
@@ -1207,6 +1293,13 @@ export class CanvasController implements CanvasInteraction {
   }
 
   dispose(): void {
+    if (this.isCameraReadyForActiveTrip() && this.vault.activeTripId) {
+      this.vault.setCachedCanvasCamera(this.vault.activeTripId, {
+        panX: this.panX,
+        panY: this.panY,
+        zoom: this.zoom,
+      });
+    }
     this.disposed = true;
     this.flushPendingCameraSave();
     this.cancelActiveGesture({ abortCommitting: true, resetSpacePan: true });

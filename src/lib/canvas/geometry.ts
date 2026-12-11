@@ -11,6 +11,7 @@ export interface CanvasSurfaceRect {
 export interface CanvasGeometryAdapter {
   measureSurface(): CanvasSurfaceRect;
   measureGroupWidth(groupId: string): number | null;
+  measureCardCenter?(cardId: string): { clientX: number; clientY: number } | null;
   findDropTargetGroup(clientX: number, clientY: number): string | null;
   computeDropTargetIndex(
     groupId: string,
@@ -56,6 +57,20 @@ export function createDomCanvasGeometry(
         if (el.dataset.groupId !== groupId) continue;
         const width = el.getBoundingClientRect().width;
         return width > 0 ? width : null;
+      }
+      return null;
+    },
+
+    measureCardCenter(cardId: string): { clientX: number; clientY: number } | null {
+      const candidates = getQueryRoot().querySelectorAll<HTMLElement>("[data-card-id]");
+      for (const el of candidates) {
+        if (el.dataset.cardId !== cardId) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        return {
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+        };
       }
       return null;
     },

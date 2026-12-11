@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { CANVAS_BOUNDS } from "../canvas/bounds";
   import { CanvasController } from "../canvas/CanvasController.svelte";
   import { setCanvasContext } from "../canvas/canvasContext";
@@ -42,6 +42,27 @@
   function hasDraggedFiles(event: DragEvent): boolean {
     return Array.from(event.dataTransfer?.types ?? []).includes("Files");
   }
+
+  $effect(() => {
+    const focusCardId = vault.pendingCanvasFocusCardId;
+    const loadedTripId = vault.loadedTripId;
+    const activeTripId = vault.activeTripId;
+    if (!focusCardId || !activeTripId || loadedTripId !== activeTripId) return;
+
+    let cancelled = false;
+    void tick().then(() => {
+      if (cancelled) return;
+      untrack(() => {
+        if (vault.pendingCanvasFocusCardId !== focusCardId) return;
+        controller.focusCard(focusCardId);
+        vault.clearPendingCanvasFocusCard();
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  });
 
   onMount(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

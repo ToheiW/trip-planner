@@ -11,6 +11,7 @@ export interface CanvasInteraction {
   readonly dropTargetGroupId: string | null;
   readonly dropRejectedGroupId: string | null;
   readonly schedulePopoverCardId: string | null;
+  readonly categoryPopoverCardId: string | null;
   readonly lightboxCard: Card | null;
   readonly pendingDeleteCard: Card | null;
   readonly spacePanActive: boolean;
@@ -40,6 +41,8 @@ export interface CanvasInteraction {
   badgeClick(dayId: string, entryId: string | null): void;
   openSchedulePopover(cardId: string): void;
   closeSchedulePopover(): void;
+  openCategoryPopover(cardId: string): void;
+  closeCategoryPopover(): void;
 }
 
 const CANVAS_CONTEXT = Symbol("CanvasInteraction");

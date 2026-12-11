@@ -1,7 +1,14 @@
 <script lang="ts">
   import { useCanvas } from "../canvas/canvasContext";
+  import { getCategoryColorStyle } from "../domain/categories";
+  import { useVault } from "../state/vaultContext";
+  import CategoryManagerPopover from "./CategoryManagerPopover.svelte";
 
   const canvas = useCanvas();
+  const vault = useVault();
+
+  let managerOpen = $state(false);
+  let categoriesTriggerEl = $state<HTMLButtonElement | null>(null);
 
   let selectionLabel = $derived(
     canvas.selectedCardId
@@ -18,10 +25,47 @@
         ? "Delete selected card (⌫)"
         : "Select a card or group to delete",
   );
+
+  let categoryCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const card of vault.cards) {
+      if (card.categoryId) {
+        counts.set(card.categoryId, (counts.get(card.categoryId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  });
+
+  let uncategorizedCount = $derived(
+    vault.cards.filter((card) => card.categoryId === null).length,
+  );
+
+  $effect(() => {
+    void vault.activeTripId;
+    managerOpen = false;
+  });
+
+  $effect(() => {
+    if (
+      vault.activeCanvasCategoryFilter === "uncategorized" &&
+      uncategorizedCount === 0
+    ) {
+      vault.setCanvasCategoryFilter(null);
+    }
+  });
+
+  function toggleCategoryFilter(target: string | "uncategorized") {
+    vault.setCanvasCategoryFilter(
+      vault.activeCanvasCategoryFilter === target ? null : target,
+    );
+  }
+
+  const chipBaseClass =
+    "h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-expo)] motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1";
 </script>
 
 <div
-  class="min-h-11 px-4 py-1.5 border-b border-[var(--border-subtle,#e5e2dc)] bg-[var(--surface-toolbar,#f7f5f0)] flex items-center justify-between gap-2 shrink-0 z-10 overflow-x-auto"
+  class="min-h-11 px-4 py-1.5 border-b border-[var(--border-subtle,#e5e2dc)] bg-[var(--surface-toolbar,#f9f7f2)] flex items-center justify-between gap-2.5 shrink-0 relative z-20"
   role="toolbar"
   aria-label="Canvas Toolbar"
 >
@@ -92,7 +136,89 @@
     </button>
   </div>
 
+  <div class="w-px h-5 bg-[var(--border-subtle,#e5e2dc)] shrink-0" aria-hidden="true"></div>
+
+  <div
+    role="group"
+    aria-label="Filter by category"
+    class="min-w-0 flex-1 overflow-x-auto flex items-center gap-1.5 py-0.5"
+  >
+    <button
+      type="button"
+      aria-pressed={vault.activeCanvasCategoryFilter === null}
+      onclick={() => vault.setCanvasCategoryFilter(null)}
+      class="{chipBaseClass} {vault.activeCanvasCategoryFilter === null
+        ? 'bg-[var(--accent-soft,#e6f4f1)] border-[var(--accent-border,#99d5cb)] text-[var(--accent-ink,#115e59)]'
+        : 'bg-[var(--surface-elevated,#ffffff)] border-[var(--border-control,#d6d0c5)] text-[var(--ink-secondary,#524d47)] hover:bg-[var(--surface-hover,#efece4)] hover:text-[var(--ink-primary,#1c1917)]'}"
+    >
+      <span>All</span>
+      {#if vault.cards.length > 0}
+        <span class="tabular-nums opacity-75">{vault.cards.length}</span>
+      {/if}
+    </button>
+
+    {#each vault.categories as cat (cat.id)}
+      {@const style = getCategoryColorStyle(cat.color)}
+      {@const isActive = vault.activeCanvasCategoryFilter === cat.id}
+      {@const count = categoryCounts.get(cat.id) ?? 0}
+      <button
+        type="button"
+        aria-pressed={isActive}
+        onclick={() => toggleCategoryFilter(cat.id)}
+        class="{chipBaseClass} {isActive
+          ? style.activeChipClass
+          : 'bg-[var(--surface-elevated,#ffffff)] border-[var(--border-control,#d6d0c5)] text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)]'}"
+      >
+        <span class="w-1.5 h-1.5 rounded-full shrink-0 {style.dotClass}" aria-hidden="true"></span>
+        <span>{cat.name}</span>
+        <span class="tabular-nums opacity-70">{count}</span>
+      </button>
+    {/each}
+
+    {#if uncategorizedCount > 0}
+      {@const isUncatActive = vault.activeCanvasCategoryFilter === "uncategorized"}
+      <button
+        type="button"
+        aria-pressed={isUncatActive}
+        onclick={() => toggleCategoryFilter("uncategorized")}
+        class="{chipBaseClass} {isUncatActive
+          ? 'bg-stone-200/90 border-stone-400 text-stone-950'
+          : 'bg-[var(--surface-elevated,#ffffff)] border-[var(--border-control,#d6d0c5)] text-[var(--ink-secondary,#524d47)] hover:bg-[var(--surface-hover,#efece4)] hover:text-[var(--ink-primary,#1c1917)]'}"
+      >
+        <span class="w-1.5 h-1.5 rounded-full shrink-0 bg-stone-400" aria-hidden="true"></span>
+        <span>Uncategorized</span>
+        <span class="tabular-nums opacity-75">{uncategorizedCount}</span>
+      </button>
+    {/if}
+  </div>
+
   <div class="flex items-center gap-2 shrink-0">
+    <button
+      bind:this={categoriesTriggerEl}
+      type="button"
+      aria-expanded={managerOpen}
+      aria-haspopup="dialog"
+      onclick={() => { managerOpen = !managerOpen; }}
+      class="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border transition-[background-color,border-color,color,transform] duration-150 motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1 {managerOpen
+        ? 'bg-[var(--accent-soft,#e6f4f1)] border-[var(--accent-border,#99d5cb)] text-[var(--accent-ink,#115e59)]'
+        : 'border-[var(--border-control,#d6d2c9)] bg-[var(--surface-elevated,#ffffff)] text-[var(--text-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece5)]'}"
+    >
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        class="w-3.5 h-3.5 shrink-0 {managerOpen ? 'text-[var(--accent-ink,#115e59)]' : 'text-[var(--text-secondary,#57534e)]'}"
+      >
+        <path d="M2.5 8.2V3.5a1 1 0 0 1 1-1h4.7a1 1 0 0 1 .7.3l4.6 4.6a1 1 0 0 1 0 1.4l-4.2 4.2a1 1 0 0 1-1.4 0L2.8 8.9a1 1 0 0 1-.3-.7z" />
+        <circle cx="5.75" cy="5.75" r="0.85" fill="currentColor" stroke="none" />
+      </svg>
+      <span>Categories</span>
+    </button>
+
     {#if selectionLabel}
       <span
         class="px-2 py-0.5 text-[11px] font-medium rounded-md bg-[var(--surface-canvas,#f4f2ec)] text-[var(--text-secondary,#57534e)] border border-[var(--border-subtle,#e5e2dc)] whitespace-nowrap"
@@ -124,4 +250,11 @@
       <span>Delete</span>
     </button>
   </div>
+
+  <CategoryManagerPopover
+    open={managerOpen}
+    anchorEl={categoriesTriggerEl}
+    {categoryCounts}
+    onClose={() => { managerOpen = false; }}
+  />
 </div>

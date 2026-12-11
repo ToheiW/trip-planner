@@ -49,6 +49,7 @@
   let hasActiveOverlayDescendant = $derived(
     isCardInSubtree(canvas.editingCardId) ||
       isCardInSubtree(canvas.schedulePopoverCardId) ||
+      isCardInSubtree(canvas.categoryPopoverCardId) ||
       (canvas.editingGroupId !== null &&
         canvas.editingGroupId !== group.id &&
         isGroupInSubtree(canvas.editingGroupId))

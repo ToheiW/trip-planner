@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Card } from "../domain/types";
+  import type { Card, UpdateCardInput } from "../domain/types";
+  import { getCategoryColorStyle } from "../domain/categories";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
   import { useVault } from "../state/vaultContext";
   import { useCanvas } from "../canvas/canvasContext";
@@ -12,6 +13,7 @@
   let editTitle = $state("");
   let editNotes = $state("");
   let editSourceUrl = $state("");
+  let editCategoryId = $state("");
   let editError = $state<string | null>(null);
   let savingEdit = $state(false);
   let days = $derived(vault.scheduleDays);
@@ -19,6 +21,9 @@
   let tripStartDate = $derived(vault.activeTrip?.startDate ?? null);
   let schedulePopoverCardId = $derived(canvas.schedulePopoverCardId);
   let schedulePopoverOpen = $derived(schedulePopoverCardId === card.id);
+  let categoryPopoverOpen = $derived(canvas.categoryPopoverCardId === card.id);
+  let categorySubmitting = $state(false);
+  let categoryPopoverError = $state<string | null>(null);
   let schedulePopoverSectionId = $state("");
   let schedulePopoverNote = $state("");
   let schedulePopoverError = $state<string | null>(null);
@@ -29,13 +34,29 @@
   let titleInputEl = $state<HTMLInputElement | null>(null);
   let scheduleTriggerEl = $state<HTMLButtonElement | null>(null);
   let schedulePopoverEl = $state<HTMLFormElement | null>(null);
+  let categoryTriggerEl = $state<HTMLButtonElement | null>(null);
+  let categoryPopoverEl = $state<HTMLDivElement | null>(null);
+
+  let cardCategory = $derived(
+    card.categoryId ? vault.categoryMap.get(card.categoryId) ?? null : null
+  );
+  let cardCategoryStyle = $derived(
+    cardCategory ? getCategoryColorStyle(cardCategory.color) : null
+  );
+
+  let isSpotlightDimmed = $derived.by(() => {
+    const filter = vault.activeCanvasCategoryFilter;
+    if (filter === null) return false;
+    if (filter === "uncategorized") return card.categoryId !== null;
+    return card.categoryId !== filter;
+  });
 
   let isScheduleDragging = $derived(
     Boolean(vault.scheduleDrag?.active && vault.scheduleDrag.card.id === card.id)
   );
 
   let chromeRevealClass = $derived(
-    selected || schedulePopoverOpen || isScheduleDragging
+    selected || schedulePopoverOpen || categoryPopoverOpen || isScheduleDragging
       ? "opacity-100"
       : "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
   );
@@ -62,6 +83,25 @@
         !scheduleTriggerEl?.contains(e.target)
       ) {
         onCloseSchedulePopover();
+      }
+    };
+    window.addEventListener("pointerdown", handleOutsidePointerDown);
+    return () => {
+      window.removeEventListener("pointerdown", handleOutsidePointerDown);
+    };
+  });
+
+  $effect(() => {
+    if (!categoryPopoverOpen) return;
+    categoryPopoverEl?.focus();
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (e.button === 1 || canvas.spacePanActive) return;
+      if (
+        e.target instanceof Node &&
+        !categoryPopoverEl?.contains(e.target) &&
+        !categoryTriggerEl?.contains(e.target)
+      ) {
+        onCloseCategoryPopover();
       }
     };
     window.addEventListener("pointerdown", handleOutsidePointerDown);
@@ -126,6 +166,7 @@
     editTitle = target.title ?? "";
     editNotes = target.notes ?? "";
     editSourceUrl = target.sourceUrl ?? "";
+    editCategoryId = target.categoryId ?? "";
     editError = null;
     canvas.editCard(target);
   };
@@ -136,12 +177,17 @@
     savingEdit = true;
     editError = null;
     try {
-      await vault.updateCard({
+      const nextCategoryId = editCategoryId || null;
+      const payload: UpdateCardInput = {
         id: card.id,
         title: editTitle.trim() || null,
         notes: editNotes.trim() || null,
         sourceUrl: editSourceUrl.trim() || null,
-      });
+      };
+      if (nextCategoryId !== card.categoryId) {
+        payload.categoryId = nextCategoryId;
+      }
+      await vault.updateCard(payload);
       canvas.closeCardEditor();
     } catch (error) {
       editError = error instanceof Error ? error.message : String(error);
@@ -173,6 +219,52 @@
   };
 
   const onCloseSchedulePopover = canvas.closeSchedulePopover.bind(canvas);
+  const onOpenCategoryPopover = (cardId: string) => {
+    if (categoryPopoverOpen) {
+      onCloseCategoryPopover();
+      return;
+    }
+    categoryPopoverError = null;
+    canvas.openCategoryPopover(cardId);
+  };
+  const onCloseCategoryPopover = canvas.closeCategoryPopover.bind(canvas);
+
+  const onSelectCategory = async (categoryId: string | null) => {
+    if (categorySubmitting) return;
+    if (categoryId === card.categoryId) {
+      onCloseCategoryPopover();
+      return;
+    }
+    categorySubmitting = true;
+    categoryPopoverError = null;
+    try {
+      await vault.setCardCategory(card.id, categoryId);
+      canvas.closeCategoryPopover();
+    } catch (error) {
+      categoryPopoverError = error instanceof Error ? error.message : String(error);
+    } finally {
+      categorySubmitting = false;
+    }
+  };
+
+  function handleCategoryPopoverKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      e.preventDefault();
+      onCloseCategoryPopover();
+      return;
+    }
+    if (e.key === "Backspace" || e.key === "Delete") {
+      e.stopPropagation();
+    }
+    if (
+      (e.code === "Space" || e.key === " ") &&
+      e.target instanceof HTMLElement &&
+      e.target.closest("button")
+    ) {
+      e.stopPropagation();
+    }
+  }
   const onSchedulePopoverSectionChange = (sectionId: string) => { schedulePopoverSectionId = sectionId; };
   const onSchedulePopoverNoteChange = (note: string) => { schedulePopoverNote = note; };
 
@@ -257,12 +349,13 @@
   const focusBtnClass =
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary,#0f766e)] focus-visible:ring-offset-1";
   const transitionClass =
-    "transition-[box-shadow,border-color,background-color,color,opacity] duration-150 ease-out motion-reduce:transition-none";
+    "transition-[box-shadow,border-color,background-color,color,opacity] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none";
 </script>
 
 <article
   data-testid="canvas-card"
   data-card-id={card.id}
+  data-spotlight-dimmed={isSpotlightDimmed ? "true" : undefined}
   data-group-child-of={nested ? card.groupId ?? undefined : undefined}
   data-child-id={nested ? card.id : undefined}
   onpointerdown={handleCardPointerDown}
@@ -275,13 +368,15 @@
     : `left: ${card.posX}px; top: ${card.posY}px; width: ${card.width}px;`}
   class="group/card {nested ? 'relative shrink-0 max-w-full' : 'absolute'} rounded-xl bg-[var(--surface-card,#ffffff)] border {transitionClass} {editing
     ? 'cursor-default'
-    : 'cursor-grab active:cursor-grabbing'} {editing || schedulePopoverOpen
+    : 'cursor-grab active:cursor-grabbing'} {editing || schedulePopoverOpen || categoryPopoverOpen
     ? 'z-30'
     : isDragging
       ? 'z-40'
       : selected
         ? 'z-20'
-        : 'z-0 hover:z-10'} {isScheduleDragging
+        : 'z-0 hover:z-10'} {isSpotlightDimmed && !selected && !editing && !categoryPopoverOpen && !schedulePopoverOpen && !isDragging
+    ? 'opacity-25 hover:opacity-80'
+    : ''} {isScheduleDragging
     ? 'ring-2 ring-[var(--accent-primary,#0f766e)]/60 border-[var(--accent-primary,#0f766e)] opacity-75'
     : isDragging
       ? nested
@@ -349,6 +444,22 @@
           placeholder="https://..."
           class="w-full px-2.5 py-1.5 text-xs text-stone-900 bg-white rounded-lg border border-stone-300 focus:outline-none focus:border-[var(--accent-primary,#0f766e)] focus:ring-2 focus:ring-[var(--accent-ring,rgba(15,118,110,0.25))]"
         />
+      </div>
+      <div>
+        <label for="card-category-{card.id}" class="block text-[11px] font-medium text-stone-600 mb-1">
+          Category
+        </label>
+        <select
+          id="card-category-{card.id}"
+          value={editCategoryId}
+          onchange={(e) => { editCategoryId = (e.currentTarget as HTMLSelectElement).value; }}
+          class="w-full px-2.5 py-1.5 text-xs text-stone-900 bg-white rounded-lg border border-stone-300 focus:outline-none focus:border-[var(--accent-primary,#0f766e)] focus:ring-2 focus:ring-[var(--accent-ring,rgba(15,118,110,0.25))]"
+        >
+          <option value="">None</option>
+          {#each vault.categories as cat (cat.id)}
+            <option value={cat.id}>{cat.name}</option>
+          {/each}
+        </select>
       </div>
       <div class="space-y-2 pt-0.5">
         <button
@@ -511,6 +622,27 @@
         </div>
       {/if}
 
+      {#if cardCategory && cardCategoryStyle}
+        <div class="{card.title ? 'mt-1.5' : !card.imagePath ? 'pr-16 mb-1.5' : 'mb-1.5'}">
+          <button
+            bind:this={categoryTriggerEl}
+            type="button"
+            aria-label={`Category: ${cardCategory.name}`}
+            aria-expanded={categoryPopoverOpen}
+            aria-haspopup="dialog"
+            title="Change category"
+            onclick={(e) => {
+              e.stopPropagation();
+              onOpenCategoryPopover(card.id);
+            }}
+            class="inline-flex items-center gap-1.5 h-5 px-2 max-w-full rounded-full border text-[11px] font-medium leading-none {cardCategoryStyle.pillClass} {cardCategoryStyle.pillHoverClass} {transitionClass} {focusBtnClass}"
+          >
+            <span class="w-1.5 h-1.5 rounded-full shrink-0 {cardCategoryStyle.dotClass}" aria-hidden="true"></span>
+            <span class="truncate">{cardCategory.name}</span>
+          </button>
+        </div>
+      {/if}
+
       {#if card.notes}
         <p
           class="text-[13px] leading-[1.45] text-[var(--ink-secondary,#57534e)] whitespace-pre-wrap [overflow-wrap:anywhere] {card.title ? 'mt-1.5' : ''} {!card.title && !card.imagePath ? 'pr-16' : ''}"
@@ -545,29 +677,49 @@
       {/if}
 
       <div class="mt-2.5 pt-2 pr-5 border-t border-stone-900/[0.06] flex items-center justify-between gap-1.5 flex-wrap">
-        {#if schedSummary.badge}
-          <button
-            type="button"
-            aria-label={`Scheduled: ${schedSummary.badge}`}
-            title={`View ${schedSummary.badge} in Schedule`}
-            onclick={(e) => {
-              e.stopPropagation();
-              if (schedSummary.firstDayId) {
-                onBadgeClick(schedSummary.firstDayId, schedSummary.firstEntryId);
-              }
-            }}
-            class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/90 hover:bg-emerald-100 tabular-nums {transitionClass} {focusBtnClass}"
-          >
-            <svg viewBox="0 0 16 16" class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2.5" y="3.5" width="11" height="10" rx="1.5" />
-              <path d="M5.5 2v2.5M10.5 2v2.5M2.5 6.5h11" />
-              <path d="m6 10 1.3 1.3L10 8.6" />
-            </svg>
-            <span>{schedSummary.badge}</span>
-          </button>
-        {:else}
-          <span></span>
-        {/if}
+        <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+          {#if schedSummary.badge}
+            <button
+              type="button"
+              aria-label={`Scheduled: ${schedSummary.badge}`}
+              title={`View ${schedSummary.badge} in Schedule`}
+              onclick={(e) => {
+                e.stopPropagation();
+                if (schedSummary.firstDayId) {
+                  onBadgeClick(schedSummary.firstDayId, schedSummary.firstEntryId);
+                }
+              }}
+              class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/90 hover:bg-emerald-100 tabular-nums {transitionClass} {focusBtnClass}"
+            >
+              <svg viewBox="0 0 16 16" class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2.5" y="3.5" width="11" height="10" rx="1.5" />
+                <path d="M5.5 2v2.5M10.5 2v2.5M2.5 6.5h11" />
+                <path d="m6 10 1.3 1.3L10 8.6" />
+              </svg>
+              <span>{schedSummary.badge}</span>
+            </button>
+          {/if}
+
+          {#if !cardCategory}
+            <button
+              bind:this={categoryTriggerEl}
+              type="button"
+              aria-label="+ Category"
+              aria-expanded={categoryPopoverOpen}
+              aria-haspopup="dialog"
+              onclick={(e) => {
+                e.stopPropagation();
+                onOpenCategoryPopover(card.id);
+              }}
+              class="inline-flex items-center gap-1 h-5 px-1.5 rounded-full text-[11px] font-medium text-[var(--ink-muted,#6b655e)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)] {transitionClass} {chromeRevealClass} {focusBtnClass}"
+            >
+              <svg viewBox="0 0 12 12" class="w-2.5 h-2.5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 2.5v7M2.5 6h7" />
+              </svg>
+              <span>Category</span>
+            </button>
+          {/if}
+        </div>
 
         <button
           bind:this={scheduleTriggerEl}
@@ -587,6 +739,83 @@
         </button>
       </div>
     </div>
+
+    {#if categoryPopoverOpen}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        bind:this={categoryPopoverEl}
+        role="dialog"
+        aria-label="Choose category"
+        tabindex="-1"
+        onkeydown={handleCategoryPopoverKeyDown}
+        onpointerdown={(e) => {
+          if (e.button === 1 || (canvas.spacePanActive && e.button === 0)) return;
+          e.stopPropagation();
+        }}
+        class="absolute left-0 top-full mt-1.5 z-40 min-w-[208px] w-full max-w-[260px] p-1.5 rounded-xl bg-[var(--surface-card,#ffffff)] border border-[var(--border-hairline,rgba(28,25,23,0.12))] shadow-[var(--shadow-popover,0_12px_32px_rgba(28,25,23,0.14),0_2px_6px_rgba(28,25,23,0.06))] cursor-default focus:outline-none"
+      >
+        {#if categoryPopoverError}
+          <p role="alert" class="mb-1.5 text-xs text-[var(--danger-ink,#991b1b)] bg-[var(--danger-soft,#fef2f2)] border border-[var(--danger-border,#fecaca)] rounded-md px-2 py-1.5">
+            {categoryPopoverError}
+          </p>
+        {/if}
+
+        {#if vault.categories.length === 0}
+          <p class="px-2 py-2 text-xs text-[var(--ink-muted,#6b655e)]">
+            No categories yet. Add one from the toolbar.
+          </p>
+        {:else}
+          <div class="space-y-0.5 max-h-56 overflow-y-auto">
+            {#each vault.categories as cat (cat.id)}
+              {@const style = getCategoryColorStyle(cat.color)}
+              {@const isCurrent = card.categoryId === cat.id}
+              <button
+                type="button"
+                disabled={categorySubmitting}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  void onSelectCategory(cat.id);
+                }}
+                class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs text-left {isCurrent
+                  ? 'bg-[var(--surface-hover,#efece4)] font-medium text-[var(--ink-primary,#1c1917)]'
+                  : 'text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)]'} disabled:opacity-50 {transitionClass} {focusBtnClass}"
+              >
+                <span class="inline-flex items-center gap-2 min-w-0">
+                  <span class="w-2 h-2 rounded-full shrink-0 {style.dotClass}" aria-hidden="true"></span>
+                  <span class="truncate">{cat.name}</span>
+                </span>
+                {#if isCurrent}
+                  <svg viewBox="0 0 12 12" class="w-3.5 h-3.5 shrink-0 text-[var(--accent-primary,#0f766e)]" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                  </svg>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="mt-1 pt-1 border-t border-[var(--border-subtle,#e7e3da)]">
+          <button
+            type="button"
+            disabled={categorySubmitting}
+            onclick={(e) => {
+              e.stopPropagation();
+              void onSelectCategory(null);
+            }}
+            class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs text-left {card.categoryId === null
+              ? 'bg-[var(--surface-hover,#efece4)] font-medium text-[var(--ink-secondary,#524d47)]'
+              : 'text-[var(--ink-secondary,#524d47)] hover:bg-[var(--surface-hover,#efece4)] hover:text-[var(--ink-primary,#1c1917)]'} disabled:opacity-50 {transitionClass} {focusBtnClass}"
+          >
+            <span>None</span>
+            {#if card.categoryId === null}
+              <svg viewBox="0 0 12 12" class="w-3.5 h-3.5 shrink-0 text-[var(--accent-primary,#0f766e)]" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+              </svg>
+            {/if}
+          </button>
+        </div>
+      </div>
+    {/if}
 
     {#if schedulePopoverOpen}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -674,7 +903,7 @@
     {/if}
   {/if}
 
-  {#if !editing && !schedulePopoverOpen}
+  {#if !editing && !schedulePopoverOpen && !categoryPopoverOpen}
     <div
       data-testid="card-resize-handle"
       role="separator"
