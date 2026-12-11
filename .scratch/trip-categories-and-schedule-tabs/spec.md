@@ -1,6 +1,6 @@
 # Trip Categories & Tabbed Canvas / Schedule Board
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
