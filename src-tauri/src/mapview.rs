@@ -152,6 +152,18 @@ mod macos {
             callback: TPMapEventCallback,
             user_data: *mut c_void,
         ) -> *mut c_void;
+        fn tp_mapview_content_metrics(
+            controller_ptr: *mut c_void,
+            out_height: *mut f64,
+            out_is_flipped: *mut c_int,
+        ) -> c_int;
+        fn tp_mapview_set_frame(
+            controller_ptr: *mut c_void,
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+        );
         fn tp_mapview_sync(controller_ptr: *mut c_void, payload_json: *const c_char);
         fn tp_mapview_hide(controller_ptr: *mut c_void);
         fn tp_mapview_fit_region(
@@ -243,6 +255,8 @@ mod macos {
         }
 
         pub fn sync(&self, window: &WebviewWindow, input: NativeMapSyncInput) -> Result<(), String> {
+            let visible = input.visible;
+            let css_rect = input.rect;
             let payload_json = serde_json::to_string(&input)
                 .map_err(|e| format!("Failed to serialize map sync payload: {e}"))?;
             let c_json = CString::new(payload_json)
@@ -253,6 +267,29 @@ mod macos {
                 .run_on_main_thread(move || {
                     if let Ok(ptr) = state.ensure_controller_on_main_thread(&win) {
                         unsafe {
+                            if visible {
+                                let mut content_height: f64 = 0.0;
+                                let mut is_flipped: c_int = 0;
+                                if tp_mapview_content_metrics(
+                                    ptr as *mut c_void,
+                                    &mut content_height,
+                                    &mut is_flipped,
+                                ) != 0
+                                {
+                                    let frame = css_rect_to_appkit_frame(
+                                        css_rect,
+                                        content_height,
+                                        is_flipped != 0,
+                                    );
+                                    tp_mapview_set_frame(
+                                        ptr as *mut c_void,
+                                        frame.x,
+                                        frame.y,
+                                        frame.width,
+                                        frame.height,
+                                    );
+                                }
+                            }
                             tp_mapview_sync(ptr as *mut c_void, c_json.as_ptr());
                         }
                     }

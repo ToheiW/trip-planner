@@ -129,6 +129,7 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
 @property (nonatomic, weak) NSWindow *window;
 @property (nonatomic, strong) MKMapView *mapView;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, TPMapAnnotation *> *annotationsById;
+@property (nonatomic, copy, nullable) NSArray *lastPolylinesPayload;
 @property (nonatomic, assign) TPMapEventCallback eventCallback;
 @property (nonatomic, assign) void *eventUserData;
 @property (nonatomic, assign) BOOL suppressingSelectionEvents;
@@ -217,22 +218,15 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
     [self emitEventDictionary:@{ @"kind": @"background_clicked" }];
 }
 
-- (void)applyFrameFromCssRect:(NSDictionary *)rectDict {
+- (BOOL)getContentHeight:(double *)outHeight isFlipped:(int *)outIsFlipped {
     NSView *contentView = self.window.contentView;
-    if (contentView == nil || rectDict == nil) return;
+    if (contentView == nil) return NO;
+    if (outHeight != NULL) *outHeight = (double)contentView.bounds.size.height;
+    if (outIsFlipped != NULL) *outIsFlipped = contentView.isFlipped ? 1 : 0;
+    return YES;
+}
 
-    double x = [rectDict[@"x"] doubleValue];
-    double y = [rectDict[@"y"] doubleValue];
-    double w = [rectDict[@"width"] doubleValue];
-    double h = [rectDict[@"height"] doubleValue];
-    if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h)) return;
-    if (w < 0.0) w = 0.0;
-    if (h < 0.0) h = 0.0;
-
-    CGFloat contentHeight = contentView.bounds.size.height;
-    CGFloat originY = contentView.isFlipped ? (CGFloat)y : (contentHeight - (CGFloat)y - (CGFloat)h);
-    NSRect frame = NSMakeRect((CGFloat)x, originY, (CGFloat)w, (CGFloat)h);
-
+- (void)applyAppKitFrame:(NSRect)frame {
     if (!NSEqualRects(self.mapView.frame, frame)) {
         self.mapView.frame = frame;
     }
@@ -258,15 +252,10 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
 
     NSDictionary *payload = (NSDictionary *)parsed;
     BOOL visible = [payload[@"visible"] boolValue];
-    NSDictionary *rectDict = [payload[@"rect"] isKindOfClass:[NSDictionary class]] ? payload[@"rect"] : nil;
 
     if (!visible) {
         self.mapView.hidden = YES;
         return;
-    }
-
-    if (rectDict != nil) {
-        [self applyFrameFromCssRect:rectDict];
     }
 
     NSString *style = [payload[@"style"] isKindOfClass:[NSString class]] ? payload[@"style"] : @"standard";
@@ -283,11 +272,11 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
         NSDictionary *m = (NSDictionary *)item;
         NSString *markerId = [m[@"id"] isKindOfClass:[NSString class]] ? m[@"id"] : nil;
         if (markerId.length == 0) continue;
-        [incomingIds addObject:markerId];
 
         double lat = [m[@"latitude"] doubleValue];
         double lng = [m[@"longitude"] doubleValue];
         if (!isfinite(lat) || !isfinite(lng)) continue;
+        [incomingIds addObject:markerId];
 
         NSString *title = [m[@"title"] isKindOfClass:[NSString class]] ? m[@"title"] : @"";
         NSString *subtitle = [m[@"subtitle"] isKindOfClass:[NSString class]] ? m[@"subtitle"] : nil;
@@ -349,44 +338,49 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
         [self.mapView addAnnotations:toAdd];
     }
 
-    // Sync polylines (ready for Ticket 04)
+    // Sync polylines (ready for Ticket 04); skip overlay rebuild when payload is unchanged
     NSArray *incomingPolylines = [payload[@"polylines"] isKindOfClass:[NSArray class]] ? payload[@"polylines"] : @[];
-    NSArray<id<MKOverlay>> *currentOverlays = [self.mapView.overlays copy];
-    if (currentOverlays.count > 0) {
-        [self.mapView removeOverlays:currentOverlays];
-    }
-    if (incomingPolylines.count > 0) {
-        NSMutableArray<TPMapPolyline *> *newOverlays = [NSMutableArray arrayWithCapacity:incomingPolylines.count];
-        for (id item in incomingPolylines) {
-            if (![item isKindOfClass:[NSDictionary class]]) continue;
-            NSDictionary *p = (NSDictionary *)item;
-            NSArray *coordsArray = [p[@"coordinates"] isKindOfClass:[NSArray class]] ? p[@"coordinates"] : nil;
-            if (coordsArray.count < 2) continue;
-
-            CLLocationCoordinate2D *coords = calloc(coordsArray.count, sizeof(CLLocationCoordinate2D));
-            if (coords == NULL) continue;
-            NSUInteger count = 0;
-            for (id pair in coordsArray) {
-                if (![pair isKindOfClass:[NSArray class]]) continue;
-                NSArray *arr = (NSArray *)pair;
-                if (arr.count < 2) continue;
-                double lat = [arr[0] doubleValue];
-                double lng = [arr[1] doubleValue];
-                if (!isfinite(lat) || !isfinite(lng)) continue;
-                coords[count++] = CLLocationCoordinate2DMake(lat, lng);
-            }
-            if (count >= 2) {
-                TPMapPolyline *poly = [TPMapPolyline polylineWithCoordinates:coords count:count];
-                poly.polylineId = [p[@"id"] isKindOfClass:[NSString class]] ? p[@"id"] : @"";
-                poly.dashed = [p[@"dashed"] boolValue];
-                poly.highlighted = [p[@"highlighted"] boolValue];
-                poly.dimmed = [p[@"dimmed"] boolValue];
-                [newOverlays addObject:poly];
-            }
-            free(coords);
+    BOOL polylinesUnchanged = self.lastPolylinesPayload != nil &&
+        [self.lastPolylinesPayload isEqualToArray:incomingPolylines];
+    if (!polylinesUnchanged) {
+        self.lastPolylinesPayload = incomingPolylines;
+        NSArray<id<MKOverlay>> *currentOverlays = [self.mapView.overlays copy];
+        if (currentOverlays.count > 0) {
+            [self.mapView removeOverlays:currentOverlays];
         }
-        if (newOverlays.count > 0) {
-            [self.mapView addOverlays:newOverlays level:MKOverlayLevelAboveRoads];
+        if (incomingPolylines.count > 0) {
+            NSMutableArray<TPMapPolyline *> *newOverlays = [NSMutableArray arrayWithCapacity:incomingPolylines.count];
+            for (id item in incomingPolylines) {
+                if (![item isKindOfClass:[NSDictionary class]]) continue;
+                NSDictionary *p = (NSDictionary *)item;
+                NSArray *coordsArray = [p[@"coordinates"] isKindOfClass:[NSArray class]] ? p[@"coordinates"] : nil;
+                if (coordsArray.count < 2) continue;
+
+                CLLocationCoordinate2D *coords = calloc(coordsArray.count, sizeof(CLLocationCoordinate2D));
+                if (coords == NULL) continue;
+                NSUInteger count = 0;
+                for (id pair in coordsArray) {
+                    if (![pair isKindOfClass:[NSArray class]]) continue;
+                    NSArray *arr = (NSArray *)pair;
+                    if (arr.count < 2) continue;
+                    double lat = [arr[0] doubleValue];
+                    double lng = [arr[1] doubleValue];
+                    if (!isfinite(lat) || !isfinite(lng)) continue;
+                    coords[count++] = CLLocationCoordinate2DMake(lat, lng);
+                }
+                if (count >= 2) {
+                    TPMapPolyline *poly = [TPMapPolyline polylineWithCoordinates:coords count:count];
+                    poly.polylineId = [p[@"id"] isKindOfClass:[NSString class]] ? p[@"id"] : @"";
+                    poly.dashed = [p[@"dashed"] boolValue];
+                    poly.highlighted = [p[@"highlighted"] boolValue];
+                    poly.dimmed = [p[@"dimmed"] boolValue];
+                    [newOverlays addObject:poly];
+                }
+                free(coords);
+            }
+            if (newOverlays.count > 0) {
+                [self.mapView addOverlays:newOverlays level:MKOverlayLevelAboveRoads];
+            }
         }
     }
 
@@ -479,6 +473,7 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
 
 - (void)destroy {
     self.eventCallback = NULL;
+    self.lastPolylinesPayload = nil;
     self.mapView.delegate = nil;
     [self.mapView removeFromSuperview];
     self.mapView = nil;
@@ -548,9 +543,10 @@ static BOOL tp_strings_equal(NSString *a, NSString *b) {
             zoomRect = MKMapRectIsNull(zoomRect) ? ptRect : MKMapRectUnion(zoomRect, ptRect);
         }
         if (!MKMapRectIsNull(zoomRect)) {
+            BOOL animated = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
             [mapView setVisibleMapRect:zoomRect
                            edgePadding:NSEdgeInsetsMake(60.0, 60.0, 60.0, 60.0)
-                              animated:YES];
+                              animated:animated];
         }
         self.suppressingSelectionEvents = YES;
         [mapView deselectAnnotation:cluster animated:NO];
@@ -592,6 +588,18 @@ void *tp_mapview_ensure(void *ns_window_ptr, TPMapEventCallback callback, void *
               userData:user_data];
     if (controller == nil) return NULL;
     return (void *)CFBridgingRetain(controller);
+}
+
+int tp_mapview_content_metrics(void *controller_ptr, double *out_height, int *out_is_flipped) {
+    if (controller_ptr == NULL) return 0;
+    TPNativeMapController *controller = (__bridge TPNativeMapController *)controller_ptr;
+    return [controller getContentHeight:out_height isFlipped:out_is_flipped] ? 1 : 0;
+}
+
+void tp_mapview_set_frame(void *controller_ptr, double x, double y, double width, double height) {
+    if (controller_ptr == NULL) return;
+    TPNativeMapController *controller = (__bridge TPNativeMapController *)controller_ptr;
+    [controller applyAppKitFrame:NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)width, (CGFloat)height)];
 }
 
 void tp_mapview_sync(void *controller_ptr, const char *payload_json) {
