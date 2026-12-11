@@ -456,3 +456,52 @@ fn promoted_cards_from_deleted_group_wrap_multiple_cards_per_row() {
     // Row 3: card 4 wraps below row 2
     assert!(positions[4].1 > positions[3].1);
 }
+
+#[test]
+fn card_footprint_and_batch_auto_placement_account_for_category_pill_height() {
+    let uncategorized = make_card("c-plain", None, 0, 80.0, 80.0);
+    let mut categorized = uncategorized.clone();
+    categorized.id = "c-cat".to_string();
+    categorized.category_id = Some("cat-1".to_string());
+
+    let plain_size = estimate_card_footprint(&uncategorized);
+    let cat_size = estimate_card_footprint(&categorized);
+
+    assert!(
+        cat_size.height >= plain_size.height + 26.0,
+        "categorized card must reserve at least 26px extra height for Category pill: plain={}, cat={}",
+        plain_size.height,
+        cat_size.height
+    );
+
+    // Also verify staged batch auto-placement with category_id never overlaps when wrapping rows
+    let dir = TempDir::new().unwrap();
+    let vault = VaultService::open(dir.path().to_path_buf()).unwrap();
+    let trip = vault
+        .create_trip(CreateTripInput {
+            title: "Category Layout".into(),
+            start_date: None,
+            day_count: Some(1),
+        })
+        .unwrap();
+    let cats = vault.list_categories(&trip.id).unwrap();
+    let cat_id = cats[0].id.clone();
+
+    let batch = vault
+        .create_cards_auto_placed(CreateCardsBatchInput {
+            trip_id: trip.id.clone(),
+            group_id: None,
+            cards: (0..6)
+                .map(|i| BatchCardInput {
+                    title: Some(format!("Spot {i}")),
+                    category_id: Some(cat_id.clone()),
+                    ..Default::default()
+                })
+                .collect(),
+        })
+        .unwrap();
+    assert_eq!(batch.len(), 6);
+
+    let footprints = estimate_root_footprints(&batch, &[]);
+    assert_no_pairwise_overlap(&footprints.iter().map(|f| f.rect).collect::<Vec<_>>());
+}

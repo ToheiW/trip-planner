@@ -2,6 +2,8 @@ import { getContext, setContext } from "svelte";
 import type { Card, DeleteCardMode, Group } from "../domain/types";
 
 export interface CanvasInteraction {
+  readonly panX: number;
+  readonly panY: number;
   readonly zoom: number;
   readonly hasSelection: boolean;
   readonly selectedCardId: string | null;

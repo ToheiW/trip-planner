@@ -403,7 +403,7 @@ describe("VaultState", () => {
     expect(vault.cards.map((card) => card.id)).toEqual(["dropped-1", "dropped-2"]);
   });
 
-  it("reloads Trips and active Trip snapshot on external Vault changes while preserving activeDayId and unsubscribing on dispose", async () => {
+  it("reloads Trips and active Trip snapshot on external Vault changes and unsubscribes on dispose", async () => {
     const trip1 = makeTrip({ id: "trip-1", title: "Siquijor" });
     const card1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Coco Grove" });
     const initialDays = makeScheduleDays(trip1);
@@ -429,7 +429,6 @@ describe("VaultState", () => {
 
     const vault = new VaultState(adapter);
     await vault.load();
-    vault.activeDayId = initialDays[1].id;
     expect(channel.isSubscribed()).toBe(true);
 
     // Simulate external MCP commit adding a Trip, a Card, a Group, and a Schedule Entry
@@ -481,7 +480,6 @@ describe("VaultState", () => {
     ]);
     expect(vault.groups.map((g) => g.id)).toEqual(["group-mcp"]);
     expect(vault.scheduleDays[1].sections[0].entries.map((e) => e.id)).toEqual(["entry-mcp"]);
-    expect(vault.activeDayId).toBe(initialDays[1].id);
 
     const listTripsCallsBeforeDispose = vi.mocked(adapter.vault.listTrips).mock.calls.length;
     vault.dispose();
@@ -521,16 +519,15 @@ describe("VaultState", () => {
 
     const vault = new VaultState(adapter);
     await vault.load();
-    vault.activeDayId = trip1Days[1].id;
 
-    // 1. Active Trip shortened to 1 day -> activeDayId falls back to Day 1
+    // 1. Active Trip shortened to 1 day -> scheduleDays reflects Day 1 only
     currentTrips = [makeTrip({ id: "trip-1", title: "Siquijor", dayCount: 1 }), trip2];
     snapshots["trip-1"] = { cards: [card1], groups: [], categories: [], scheduleDays: [trip1Days[0]] };
     channel.emit();
     await vi.waitFor(() => {
       expect(vault.scheduleDays).toHaveLength(1);
     });
-    expect(vault.activeDayId).toBe(trip1Days[0].id);
+    expect(vault.scheduleDays[0].id).toBe(trip1Days[0].id);
 
     // 2. Active Trip deleted externally -> falls back cleanly to trip-2
     currentTrips = [trip2];
@@ -1050,7 +1047,6 @@ describe("VaultState", () => {
     // Jump from Canvas to Schedule Entry
     vault.jumpToScheduleEntry("trip-1-day-2", "entry-42");
     expect(vault.activeTab).toBe("schedule");
-    expect(vault.activeDayId).toBe("trip-1-day-2");
     expect(vault.highlightedEntryId).toBe("entry-42");
 
     // Jump from Schedule back to Canvas Card
@@ -1127,6 +1123,27 @@ describe("VaultState", () => {
     });
     expect(vault.activeCanvasCategoryFilter).toBeNull();
 
+    vault.dispose();
+  });
+
+  it("evicts cached Canvas camera entry when a Trip is deleted", async () => {
+    const trip1 = makeTrip({ id: "trip-1", title: "Kyoto" });
+    const trip2 = makeTrip({ id: "trip-2", title: "Osaka" });
+    const adapter = stateScenario(
+      { initialTrips: [trip1, trip2] },
+      { deleteTrip: async () => undefined },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+    vault.setCachedCanvasCamera("trip-1", { panX: 120, panY: -40, zoom: 1.5 });
+    vault.setCachedCanvasCamera("trip-2", { panX: 10, panY: 20, zoom: 0.9 });
+    expect(vault.getCachedCanvasCamera("trip-1")).toEqual({ panX: 120, panY: -40, zoom: 1.5 });
+
+    await vault.deleteTrip("trip-1");
+
+    expect(vault.getCachedCanvasCamera("trip-1")).toBeNull();
+    expect(vault.getCachedCanvasCamera("trip-2")).toEqual({ panX: 10, panY: 20, zoom: 0.9 });
     vault.dispose();
   });
 });

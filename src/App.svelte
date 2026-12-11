@@ -684,7 +684,7 @@
             title="Canvas (⌘.)"
             onclick={() => vault.setActiveTab("canvas")}
             onkeydown={handleWorkspaceTabKeyDown}
-            class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 motion-reduce:transition-none cursor-pointer {vault.activeTab === 'canvas'
+            class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {vault.activeTab === 'canvas'
               ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] font-semibold shadow-[var(--shadow-xs)]'
               : 'text-[var(--ink-secondary)] font-medium hover:text-[var(--ink-primary)]'}"
           >
@@ -717,7 +717,7 @@
             title="Schedule (⌘.)"
             onclick={() => vault.setActiveTab("schedule")}
             onkeydown={handleWorkspaceTabKeyDown}
-            class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 motion-reduce:transition-none cursor-pointer {vault.activeTab === 'schedule'
+            class="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {vault.activeTab === 'schedule'
               ? 'bg-[var(--surface-elevated)] text-[var(--ink-primary)] font-semibold shadow-[var(--shadow-xs)]'
               : 'text-[var(--ink-secondary)] font-medium hover:text-[var(--ink-primary)]'}"
           >

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { CATEGORY_COLORS, getCategoryColorStyle } from "../domain/categories";
   import type { Category, CategoryColor } from "../domain/types";
   import { useVault } from "../state/vaultContext";
@@ -94,8 +94,7 @@
       event.preventDefault();
       event.stopPropagation();
       if (editingCategoryId !== null) {
-        editingCategoryId = null;
-        errorMessage = null;
+        cancelEdit();
       } else {
         onClose();
         queueMicrotask(() => anchorEl?.focus());
@@ -132,8 +131,21 @@
   }
 
   function cancelEdit() {
+    const cancelledId = editingCategoryId;
     editingCategoryId = null;
     errorMessage = null;
+    void tick().then(() => {
+      const editBtn = cancelledId
+        ? popoverEl?.querySelector<HTMLButtonElement>(
+            `[data-edit-category-id="${cancelledId}"]`
+          )
+        : null;
+      if (editBtn?.isConnected) {
+        editBtn.focus();
+      } else if (popoverEl?.isConnected) {
+        popoverEl.focus();
+      }
+    });
   }
 
   async function saveEdit(event: SubmitEvent) {
@@ -204,13 +216,11 @@
   }
 
   function handlePopoverKeyDown(event: KeyboardEvent) {
-    if (event.key === "Backspace" || event.key === "Delete") {
-      event.stopPropagation();
-    }
     if (
-      (event.code === "Space" || event.key === " ") &&
-      event.target instanceof HTMLElement &&
-      event.target.closest("button")
+      event.key === "Backspace" ||
+      event.key === "Delete" ||
+      event.code === "Space" ||
+      event.key === " "
     ) {
       event.stopPropagation();
     }
@@ -243,7 +253,7 @@
           onClose();
           queueMicrotask(() => anchorEl?.focus());
         }}
-        class="w-6 h-6 rounded-md inline-flex items-center justify-center text-[var(--ink-muted,#6b655e)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)] transition-colors duration-150 {focusBtnClass}"
+        class="w-6 h-6 rounded-md inline-flex items-center justify-center text-[var(--ink-muted,#6b655e)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-hover,#efece4)] transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {focusBtnClass}"
       >
         <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
           <path d="M4 4l8 8M12 4l-8 8" />
@@ -293,7 +303,7 @@
                       aria-pressed={editColor === c.key}
                       onclick={() => { editColor = c.key; }}
                       title={c.label}
-                      class="w-5 h-5 rounded-full border flex items-center justify-center transition-transform duration-150 {c.swatchClass} {editColor === c.key
+                      class="w-5 h-5 rounded-full border flex items-center justify-center transition-transform duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {c.swatchClass} {editColor === c.key
                         ? 'ring-2 ring-offset-1 ring-stone-800 border-stone-800'
                         : 'hover:scale-105'} {focusBtnClass}"
                     >
@@ -325,7 +335,7 @@
                 </div>
               </form>
             {:else}
-              <div class="group/catrow flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--surface-hover,#efece4)] transition-colors duration-150">
+              <div class="group/catrow flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--surface-hover,#efece4)] transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none">
                 <div class="flex items-center gap-2 min-w-0 flex-1">
                   <span class="w-2 h-2 rounded-full shrink-0 {style.dotClass}" aria-hidden="true"></span>
                   <span class="text-xs font-medium text-[var(--ink-primary,#1c1917)] truncate">
@@ -338,10 +348,11 @@
                 <div class="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
+                    data-edit-category-id={cat.id}
                     aria-label="Edit {cat.name}"
                     disabled={busy}
                     onclick={() => startEdit(cat)}
-                    class="px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[var(--ink-secondary,#524d47)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-elevated,#ffffff)] disabled:opacity-50 transition-colors duration-150 {focusBtnClass}"
+                    class="px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[var(--ink-secondary,#524d47)] hover:text-[var(--ink-primary,#1c1917)] hover:bg-[var(--surface-elevated,#ffffff)] disabled:opacity-50 transition-colors duration-150 ease-[var(--ease-out-expo)] {focusBtnClass}"
                   >
                     Edit
                   </button>
@@ -351,7 +362,7 @@
                     title="Delete category (cards become uncategorized)"
                     disabled={busy}
                     onclick={() => void removeCategory(cat)}
-                    class="w-6 h-6 rounded-md inline-flex items-center justify-center text-[var(--ink-muted,#6b655e)] hover:text-[var(--danger-ink,#991b1b)] hover:bg-[var(--danger-soft,#fef2f2)] disabled:opacity-50 transition-colors duration-150 {focusBtnClass}"
+                    class="w-6 h-6 rounded-md inline-flex items-center justify-center text-[var(--ink-muted,#6b655e)] hover:text-[var(--danger-ink,#991b1b)] hover:bg-[var(--danger-soft,#fef2f2)] disabled:opacity-50 transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {focusBtnClass}"
                   >
                     <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M3 4.5h10M6 4.5V3.25a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 .75.75V4.5M4.5 4.5l.55 8a1 1 0 0 0 1 .95h3.9a1 1 0 0 0 1-.95l.55-8" />
@@ -394,7 +405,7 @@
               aria-pressed={newColor === c.key}
               onclick={() => { newColor = c.key; }}
               title={c.label}
-              class="w-5 h-5 rounded-full border flex items-center justify-center transition-transform duration-150 {c.swatchClass} {newColor === c.key
+              class="w-5 h-5 rounded-full border flex items-center justify-center transition-transform duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {c.swatchClass} {newColor === c.key
                 ? 'ring-2 ring-offset-1 ring-stone-800 border-stone-800'
                 : 'hover:scale-105'} {focusBtnClass}"
             >

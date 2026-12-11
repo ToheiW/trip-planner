@@ -218,6 +218,53 @@ describe("Canvas Card Categories", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders the Card Category picker outside overflow-hidden/scaled canvas-world, restores focus on Escape and selection, and isolates Space from Canvas panning", async () => {
+    const trip = makeTrip();
+    const cats = makeDefaultCategories(trip.id);
+    const card = makeCard({ id: "c1", title: "Kiyomizu-dera", categoryId: null });
+
+    await renderCanvasHost(
+      { initialTrips: [trip], initialCategories: cats, initialCards: [card] },
+      {
+        updateCardCategory: async ({ categoryId }) => makeCard({ ...card, categoryId }),
+      },
+    );
+
+    const surface = screen.getByTestId("canvas-surface");
+    const world = screen.getByTestId("canvas-world");
+    const addCatBtn = screen.getByRole("button", { name: /\+ Category/i });
+
+    await fireEvent.click(addCatBtn);
+    const picker = screen.getByRole("dialog", { name: /Choose category/i });
+
+    // Must escape both canvas-world (transform: scale) and canvas-surface (overflow-hidden) with fixed positioning
+    expect(world.contains(picker)).toBe(false);
+    expect(surface.contains(picker)).toBe(false);
+    expect(picker.className).toContain("fixed");
+
+    // Pressing Space on the dialog container itself must NOT activate Canvas space-pan mode
+    picker.focus();
+    await fireEvent.keyDown(picker, { key: " ", code: "Space" });
+    expect(screen.queryByText(/Panning canvas/i)).not.toBeInTheDocument();
+    expect(surface.className).not.toContain("cursor-grab");
+
+    // Closing via Escape must restore focus to the trigger button
+    await fireEvent.keyDown(picker, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Choose category/i })).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(addCatBtn);
+    });
+
+    // Selecting a Category must restore focus to the updated Category pill trigger
+    await fireEvent.click(addCatBtn);
+    const picker2 = screen.getByRole("dialog", { name: /Choose category/i });
+    await fireEvent.click(within(picker2).getByRole("button", { name: /^Places to Go$/i }));
+    await waitFor(() => {
+      const pillTrigger = screen.getByRole("button", { name: /Category: Places to Go/i });
+      expect(document.activeElement).toBe(pillTrigger);
+    });
+  });
+
   it("allows setting and clearing a Card's Category inside the inline Card edit form", async () => {
     const trip = makeTrip();
     const cats = makeDefaultCategories(trip.id);
@@ -286,7 +333,6 @@ describe("Canvas Card Categories", () => {
     await fireEvent.click(badge);
 
     expect(vault.activeTab).toBe("schedule");
-    expect(vault.activeDayId).toBe(days[0].id);
     expect(vault.highlightedEntryId).toBe("entry-1");
   });
 });
@@ -514,6 +560,33 @@ describe("CategoryManagerPopover", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       /already exists/i,
     );
+  });
+
+  it("restores focus inside CategoryManagerPopover when Escape cancels inline editing and isolates Space from Canvas panning", async () => {
+    const trip = makeTrip();
+    const cats = makeDefaultCategories(trip.id);
+
+    await renderCanvasHost({ initialTrips: [trip], initialCategories: cats });
+
+    const surface = screen.getByTestId("canvas-surface");
+    await fireEvent.click(screen.getByRole("button", { name: /^Categories$/i }));
+    const dialog = screen.getByRole("dialog", { name: /Manage Categories/i });
+
+    // Pressing Space on the dialog container must NOT activate Canvas space-pan mode
+    dialog.focus();
+    await fireEvent.keyDown(dialog, { key: " ", code: "Space" });
+    expect(surface.className).not.toContain("cursor-grab");
+
+    // Enter inline edit on "Places to Go", then press Escape -> cancels edit and keeps focus inside dialog (not body)
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Edit Places to Go/i }));
+    const editInput = within(dialog).getByLabelText(/^Category name$/i);
+    expect(document.activeElement).toBe(editInput);
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(within(dialog).queryByLabelText(/^Category name$/i)).not.toBeInTheDocument();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
   });
 });
 

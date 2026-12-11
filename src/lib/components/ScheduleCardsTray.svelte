@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { Card } from "../domain/types";
   import { getCategoryColorStyle } from "../domain/categories";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
@@ -21,7 +22,7 @@
   let searchQuery = $state("");
   let unscheduledOnly = $state(false);
   let selectedCategoryFilter = $state<string | "uncategorized" | null>(null);
-  let failedThumbIds = $state<Record<string, boolean>>({});
+  let failedThumbPaths = $state<Record<string, boolean>>({});
 
   let pickerCardId = $state<string | null>(null);
   let pickerPosition = $state<{ top: number; left: number } | null>(null);
@@ -64,12 +65,35 @@
     }
   });
 
-  // Notify ScheduleBoard when quick-schedule popover opens/closes
+  // Reset transient tray state when switching Trips
+  let lastTripId: string | null = untrack(() => vault.activeTripId);
   $effect(() => {
-    onQuickScheduleStateChange?.(pickerCardId !== null);
+    const currentTripId = vault.activeTripId;
+    if (currentTripId === lastTripId) return;
+    lastTripId = currentTripId;
+    untrack(() => {
+      resetFilters();
+      failedThumbPaths = {};
+      closeQuickSchedule(false);
+    });
   });
 
-  // Escape & outside-click dismissal + initial focus for quick-schedule popover
+  // Clear stale quick-schedule popover if its Card was removed externally
+  $effect(() => {
+    if (pickerCardId !== null && pickerCard === null) {
+      closeQuickSchedule(false);
+    }
+  });
+
+  // Notify ScheduleBoard when quick-schedule popover opens/closes (and on unmount)
+  $effect(() => {
+    onQuickScheduleStateChange?.(pickerCardId !== null);
+    return () => {
+      onQuickScheduleStateChange?.(false);
+    };
+  });
+
+  // Escape, outside-click dismissal, reposition on scroll/resize, and initial focus
   $effect(() => {
     if (!pickerCardId) return;
 
@@ -97,11 +121,23 @@
       closeQuickSchedule(false);
     };
 
+    const handleReposition = () => {
+      if (!pickerTriggerEl || !pickerTriggerEl.isConnected) {
+        closeQuickSchedule(false);
+        return;
+      }
+      updatePickerPosition(pickerTriggerEl);
+    };
+
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, true);
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, true);
     };
   });
 
@@ -150,13 +186,7 @@
     selectedCategoryFilter = null;
   }
 
-  function openQuickSchedule(cardId: string, trigger: HTMLButtonElement) {
-    if (pickerCardId === cardId) {
-      closeQuickSchedule(false);
-      return;
-    }
-    pickerTriggerEl = trigger;
-    pickerCardId = cardId;
+  function updatePickerPosition(trigger: HTMLButtonElement) {
     const rect = trigger.getBoundingClientRect();
     const popoverWidth = 232;
     const popoverMaxHeight = 280;
@@ -177,6 +207,16 @@
       ? rect.bottom + 6
       : Math.max(12, rect.top - popoverMaxHeight - 6);
     pickerPosition = { top, left };
+  }
+
+  function openQuickSchedule(cardId: string, trigger: HTMLButtonElement) {
+    if (pickerCardId === cardId) {
+      closeQuickSchedule(false);
+      return;
+    }
+    pickerTriggerEl = trigger;
+    pickerCardId = cardId;
+    updatePickerPosition(trigger);
   }
 
   function closeQuickSchedule(restoreFocus = false) {
@@ -270,7 +310,7 @@
         type="button"
         aria-pressed={unscheduledOnly}
         onclick={() => (unscheduledOnly = !unscheduledOnly)}
-        class="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 shrink-0 border transition-colors duration-150 motion-reduce:transition-none cursor-pointer {unscheduledOnly
+        class="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 shrink-0 border transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {unscheduledOnly
           ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)]'
           : 'bg-[var(--surface-elevated)] border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'}"
       >
@@ -289,7 +329,7 @@
           type="button"
           aria-pressed={selectedCategoryFilter === null}
           onclick={() => (selectedCategoryFilter = null)}
-          class="h-6 px-2.5 rounded-full text-[11px] font-medium shrink-0 border transition-colors duration-150 motion-reduce:transition-none cursor-pointer {selectedCategoryFilter === null
+          class="h-6 px-2.5 rounded-full text-[11px] font-medium shrink-0 border transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {selectedCategoryFilter === null
             ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)]'
             : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'}"
         >
@@ -304,7 +344,7 @@
             aria-pressed={active}
             onclick={() =>
               (selectedCategoryFilter = active ? null : category.id)}
-            class="h-6 px-2 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 border transition-colors duration-150 motion-reduce:transition-none cursor-pointer {active
+            class="h-6 px-2 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 border transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {active
               ? style.activeChipClass
               : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'}"
           >
@@ -323,7 +363,7 @@
             aria-pressed={active}
             onclick={() =>
               (selectedCategoryFilter = active ? null : "uncategorized")}
-            class="h-6 px-2.5 rounded-full text-[11px] font-medium shrink-0 border transition-colors duration-150 motion-reduce:transition-none cursor-pointer {active
+            class="h-6 px-2.5 rounded-full text-[11px] font-medium shrink-0 border transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer {active
               ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)]'
               : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'}"
           >
@@ -390,7 +430,7 @@
           {@const title = getCardTitle(card)}
           {@const category = card.categoryId ? categoryMap.get(card.categoryId) ?? null : null}
           {@const scheduleSummary = cardScheduleMap.get(card.id) ?? null}
-          {@const hasThumb = Boolean(card.imagePath) && !failedThumbIds[card.id]}
+          {@const hasThumb = Boolean(card.imagePath) && !failedThumbPaths[card.imagePath ?? ""]}
           <li>
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
@@ -399,7 +439,7 @@
               draggable="true"
               ondragstart={(e) => handleDragStart(e, card)}
               ondragend={handleDragEnd}
-              class="group rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] p-2 shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-sm)] transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none cursor-grab active:cursor-grabbing flex items-start gap-2.5"
+              class="group rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] p-2 shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-sm)] transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-grab active:cursor-grabbing flex items-start gap-2.5"
             >
               {#if hasThumb && card.imagePath}
                 <div
@@ -411,7 +451,9 @@
                     src={vault.resolveImageSrc(card.imagePath)}
                     alt={title}
                     draggable="false"
-                    onerror={() => (failedThumbIds[card.id] = true)}
+                    onerror={() => {
+                      if (card.imagePath) failedThumbPaths[card.imagePath] = true;
+                    }}
                     class="w-full h-full {card.imageFit === 'fit' ? 'object-contain' : 'object-cover'}"
                   />
                 </div>
@@ -432,7 +474,7 @@
                     aria-haspopup="dialog"
                     title="Add to Day"
                     onclick={(e) => openQuickSchedule(card.id, e.currentTarget)}
-                    class="w-6 h-6 -mt-0.5 -mr-0.5 inline-flex items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-ink)] shrink-0 transition-colors duration-150 motion-reduce:transition-none cursor-pointer"
+                    class="w-6 h-6 -mt-0.5 -mr-0.5 inline-flex items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-ink)] shrink-0 transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer"
                   >
                     <svg
                       viewBox="0 0 16 16"
@@ -526,7 +568,7 @@
               type="button"
               disabled={schedulingSectionId !== null}
               onclick={() => void handleQuickSchedule(pickerCard.id, allDaySec.id)}
-              class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-ink)] disabled:opacity-50 transition-colors duration-150 cursor-pointer tabular-nums"
+              class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-ink)] disabled:opacity-50 transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer tabular-nums"
             >
               {dayLabel}
             </button>
@@ -541,7 +583,7 @@
                     type="button"
                     disabled={schedulingSectionId !== null}
                     onclick={() => void handleQuickSchedule(pickerCard.id, section.id)}
-                    class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-ink)] disabled:opacity-50 transition-colors duration-150 cursor-pointer flex items-center justify-between gap-2"
+                    class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-ink)] disabled:opacity-50 transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer flex items-center justify-between gap-2"
                   >
                     <span class="truncate">{section.name}</span>
                     <span class="text-[11px] text-[var(--ink-muted)] tabular-nums">

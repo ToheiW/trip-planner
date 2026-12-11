@@ -178,6 +178,28 @@
     }
   }
 
+  // Reset transient Schedule UI state when switching Trips
+  let lastTripId: string | null = untrack(() => vault.activeTripId);
+  $effect(() => {
+    const currentTripId = vault.activeTripId;
+    if (currentTripId === lastTripId) return;
+    lastTripId = currentTripId;
+    untrack(() => {
+      closeInlineEditors();
+      clearDragState();
+      closeExportDialog(false, true);
+      boardError = null;
+      exportSuccessMessage = null;
+      if (exportSuccessTimer) {
+        clearTimeout(exportSuccessTimer);
+        exportSuccessTimer = null;
+      }
+      expandedNoteIds = {};
+      failedImagePaths = {};
+      trayQuickScheduleOpen = false;
+    });
+  });
+
   // Defer external Vault reloads while any inline editor, drag, or quick-schedule popover is active
   $effect(() => {
     const isBusy =
@@ -520,6 +542,30 @@
     }
   }
 
+  async function handleMoveEntryInSection(
+    entryId: string,
+    section: Section,
+    entryIndex: number,
+    direction: -1 | 1
+  ) {
+    if (busyAction) return;
+    const targetIndex = entryIndex + direction;
+    if (targetIndex < 0 || targetIndex >= section.entries.length) return;
+    boardError = null;
+    busyAction = `move-entry:${entryId}`;
+    try {
+      await vault.moveScheduleEntry({
+        entryId,
+        targetSectionId: section.id,
+        targetIndex,
+      });
+    } catch (err) {
+      boardError = formatError(err);
+    } finally {
+      busyAction = null;
+    }
+  }
+
   async function handleQuickMoveEntry(entryId: string, targetSectionId: string) {
     if (!targetSectionId || busyAction) return;
     let targetLen = 0;
@@ -586,38 +632,39 @@
     }
   }
 
+  function isDayDrag(event: DragEvent): boolean {
+    return Boolean(
+      draggedDayId ||
+        Array.from(event.dataTransfer?.types ?? []).includes("application/x-trip-day")
+    );
+  }
+
   async function handleDropOnDayColumn(event: DragEvent, targetDay: ScheduleDay) {
     const sourceDayId =
-      draggedDayId ??
-      event.dataTransfer?.getData("application/x-trip-day") ??
+      draggedDayId ||
+      event.dataTransfer?.getData("application/x-trip-day") ||
       null;
-    if (sourceDayId) {
-      event.preventDefault();
-      event.stopPropagation();
-      clearDragState();
-      if (!trip) return;
-      const fromIdx = days.findIndex((d) => d.id === sourceDayId);
-      const toIdx = days.findIndex((d) => d.id === targetDay.id);
-      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
-      const reorderedIds = days.map((d) => d.id);
-      const [moved] = reorderedIds.splice(fromIdx, 1);
-      reorderedIds.splice(toIdx, 0, moved);
-      boardError = null;
-      try {
-        await vault.reorderDays(trip.id, reorderedIds);
-      } catch (err) {
-        boardError = formatError(err);
-      }
-      return;
-    }
-
-    const defaultSec = getDefaultSection(targetDay);
-    if (defaultSec) {
-      await handleDropOnSection(event, defaultSec);
+    if (!sourceDayId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearDragState();
+    if (!trip) return;
+    const fromIdx = days.findIndex((d) => d.id === sourceDayId);
+    const toIdx = days.findIndex((d) => d.id === targetDay.id);
+    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+    const reorderedIds = days.map((d) => d.id);
+    const [moved] = reorderedIds.splice(fromIdx, 1);
+    reorderedIds.splice(toIdx, 0, moved);
+    boardError = null;
+    try {
+      await vault.reorderDays(trip.id, reorderedIds);
+    } catch (err) {
+      boardError = formatError(err);
     }
   }
 
   async function handleDropOnSection(event: DragEvent, section: Section) {
+    if (isDayDrag(event)) return;
     event.preventDefault();
     event.stopPropagation();
 
@@ -660,6 +707,7 @@
     targetSectionId: string,
     targetIndex: number
   ) {
+    if (isDayDrag(event)) return;
     event.preventDefault();
     event.stopPropagation();
 
@@ -671,7 +719,10 @@
       clearDragState();
       boardError = null;
       try {
-        await vault.createLinkedEntry({ sectionId: targetSectionId, cardId: trayCardId });
+        await vault.createLinkedEntry(
+          { sectionId: targetSectionId, cardId: trayCardId },
+          targetIndex
+        );
       } catch (err) {
         boardError = formatError(err);
       }
@@ -716,20 +767,85 @@
         event.preventDefault();
         event.stopPropagation();
         closeInlineEditors();
-        return;
       }
-    }
-    if (
-      event.code === "Space" ||
-      event.key === " " ||
-      event.key === "Backspace" ||
-      event.key === "Delete" ||
-      ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v")
-    ) {
-      event.stopPropagation();
     }
   }
 </script>
+
+{#snippet entryMoveControls(entry: ScheduleEntry, entryIndex: number, section: Section, displayTitle: string)}
+  <div class="flex items-center gap-1">
+    {#if section.entries.length > 1}
+      <button
+        type="button"
+        aria-label={`Move entry ${displayTitle} up`}
+        title="Move up"
+        disabled={entryIndex === 0 || busyAction !== null}
+        onclick={() => void handleMoveEntryInSection(entry.id, section, entryIndex, -1)}
+        class="tp-btn tp-btn-ghost w-6 h-6 p-0"
+      >
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          class="w-3 h-3"
+        >
+          <path d="M4 9.75l4-4 4 4" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        aria-label={`Move entry ${displayTitle} down`}
+        title="Move down"
+        disabled={entryIndex >= section.entries.length - 1 || busyAction !== null}
+        onclick={() => void handleMoveEntryInSection(entry.id, section, entryIndex, 1)}
+        class="tp-btn tp-btn-ghost w-6 h-6 p-0"
+      >
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          class="w-3 h-3"
+        >
+          <path d="M4 6.25l4 4 4-4" />
+        </svg>
+      </button>
+    {/if}
+
+    {#if totalSectionsCount > 1}
+      <select
+        aria-label={`Move entry ${displayTitle} to`}
+        disabled={busyAction !== null}
+        value=""
+        onchange={(e) => {
+          const target = e.currentTarget.value;
+          e.currentTarget.value = "";
+          void handleQuickMoveEntry(entry.id, target);
+        }}
+        class="h-6 max-w-[104px] text-[11px] text-[var(--ink-secondary)] bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] rounded-md px-1.5 disabled:opacity-40 cursor-pointer"
+      >
+        <option value="" disabled>Move…</option>
+        {#each days as d, dIdx (d.id)}
+          {@const otherSections = d.sections.filter((s) => s.id !== section.id)}
+          {#if otherSections.length > 0}
+            <optgroup label={formatDayTabLabel(dIdx, trip?.startDate ?? null)}>
+              {#each otherSections as s (s.id)}
+                <option value={s.id}>{s.name}</option>
+              {/each}
+            </optgroup>
+          {/if}
+        {/each}
+      </select>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet entryItem(entry: ScheduleEntry, entryIndex: number, section: Section)}
   {@const linkedCard = resolveLinkedCard(entry)}
@@ -749,17 +865,18 @@
     ondragstart={(e) => handleEntryDragStart(e, entry.id)}
     ondragend={clearDragState}
     ondragover={(e) => {
-      if (draggedDayId) return;
+      if (isDayDrag(e)) return;
       e.preventDefault();
       e.stopPropagation();
       dropTargetEntryId = entry.id;
       dropTargetSectionId = section.id;
     }}
-    ondragleave={() => {
+    ondragleave={(e) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
       if (dropTargetEntryId === entry.id) dropTargetEntryId = null;
     }}
     ondrop={(e) => void handleDropOnEntry(e, section.id, entryIndex)}
-    class="group relative transition-[box-shadow,border-color,transform] duration-150 motion-reduce:transition-none {isLinked
+    class="group relative transition-[box-shadow,border-color,transform] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {isLinked
       ? 'rounded-xl bg-[var(--surface-elevated)] border shadow-[var(--shadow-card)] hover:shadow-[var(--shadow-card-hover)] overflow-hidden'
       : 'rounded-lg bg-[var(--surface-elevated)]/95 border shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)]'} {isHighlighted
       ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
@@ -943,7 +1060,7 @@
           </div>
         {/if}
 
-        <div class="pt-1.5 border-t border-[var(--border-subtle)]/80 flex items-center justify-between gap-1.5 flex-wrap opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 motion-reduce:transition-none">
+        <div class="pt-1.5 border-t border-[var(--border-subtle)]/80 flex items-center justify-between gap-1.5 flex-wrap opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none">
           <div class="flex items-center gap-1">
             {#if entry.cardId}
               <button
@@ -973,31 +1090,7 @@
             </button>
           </div>
 
-          {#if totalSectionsCount > 1}
-            <select
-              aria-label={`Move entry ${displayTitle} to`}
-              disabled={busyAction !== null}
-              value=""
-              onchange={(e) => {
-                const target = e.currentTarget.value;
-                e.currentTarget.value = "";
-                void handleQuickMoveEntry(entry.id, target);
-              }}
-              class="h-6 max-w-[104px] text-[11px] text-[var(--ink-secondary)] bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] rounded-md px-1.5 disabled:opacity-40 cursor-pointer"
-            >
-              <option value="" disabled>Move…</option>
-              {#each days as d, dIdx (d.id)}
-                {@const otherSections = d.sections.filter((s) => s.id !== section.id)}
-                {#if otherSections.length > 0}
-                  <optgroup label={formatDayTabLabel(dIdx, trip?.startDate ?? null)}>
-                    {#each otherSections as s (s.id)}
-                      <option value={s.id}>{s.name}</option>
-                    {/each}
-                  </optgroup>
-                {/if}
-              {/each}
-            </select>
-          {/if}
+          {@render entryMoveControls(entry, entryIndex, section, displayTitle)}
         </div>
       </div>
     {:else}
@@ -1027,7 +1120,7 @@
           </p>
         {/if}
 
-        <div class="pt-1 flex items-center justify-between gap-1.5 flex-wrap opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 motion-reduce:transition-none">
+        <div class="pt-1 flex items-center justify-between gap-1.5 flex-wrap opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none">
           <div class="flex items-center gap-1">
             <button
               type="button"
@@ -1048,31 +1141,7 @@
             </button>
           </div>
 
-          {#if totalSectionsCount > 1}
-            <select
-              aria-label={`Move entry ${displayTitle} to`}
-              disabled={busyAction !== null}
-              value=""
-              onchange={(e) => {
-                const target = e.currentTarget.value;
-                e.currentTarget.value = "";
-                void handleQuickMoveEntry(entry.id, target);
-              }}
-              class="h-6 max-w-[104px] text-[11px] text-[var(--ink-secondary)] bg-[var(--surface-panel)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] rounded-md px-1.5 disabled:opacity-40 cursor-pointer"
-            >
-              <option value="" disabled>Move…</option>
-              {#each days as d, dIdx (d.id)}
-                {@const otherSections = d.sections.filter((s) => s.id !== section.id)}
-                {#if otherSections.length > 0}
-                  <optgroup label={formatDayTabLabel(dIdx, trip?.startDate ?? null)}>
-                    {#each otherSections as s (s.id)}
-                      <option value={s.id}>{s.name}</option>
-                    {/each}
-                  </optgroup>
-                {/if}
-              {/each}
-            </select>
-          {/if}
+          {@render entryMoveControls(entry, entryIndex, section, displayTitle)}
         </div>
       </div>
     {/if}
@@ -1400,20 +1469,21 @@
           aria-label={dayLabel}
           data-schedule-day-id={day.id}
           ondragover={(e) => {
-            if (draggedDayId) {
+            if (isDayDrag(e)) {
               e.preventDefault();
               dropTargetDayId = day.id;
             }
           }}
-          ondragleave={() => {
+          ondragleave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
             if (dropTargetDayId === day.id) dropTargetDayId = null;
           }}
           ondrop={(e) => {
-            if (draggedDayId || e.dataTransfer?.types?.includes("application/x-trip-day")) {
+            if (isDayDrag(e)) {
               void handleDropOnDayColumn(e, day);
             }
           }}
-          class="w-[316px] shrink-0 max-h-full flex flex-col rounded-xl bg-[var(--surface-panel)] border transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none {dropTargetDayId === day.id
+          class="w-[316px] shrink-0 max-h-full flex flex-col rounded-xl bg-[var(--surface-panel)] border transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {dropTargetDayId === day.id
             ? 'border-[var(--accent)] ring-2 ring-[var(--accent-ring)]'
             : 'border-[var(--border-subtle)]'}"
         >
@@ -1544,17 +1614,18 @@
               <div
                 data-schedule-section-id={defaultSection.id}
                 ondragover={(e) => {
-                  if (draggedDayId) return;
+                  if (isDayDrag(e)) return;
                   e.preventDefault();
                   dropTargetSectionId = defaultSection.id;
                 }}
-                ondragleave={() => {
+                ondragleave={(e) => {
+                  if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                   if (dropTargetSectionId === defaultSection.id) {
                     dropTargetSectionId = null;
                   }
                 }}
                 ondrop={(e) => void handleDropOnSection(e, defaultSection)}
-                class="min-h-[84px] rounded-lg space-y-2.5 transition-colors duration-150 motion-reduce:transition-none {dropTargetSectionId === defaultSection.id
+                class="min-h-[84px] rounded-lg space-y-2.5 transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {dropTargetSectionId === defaultSection.id
                   ? 'bg-[var(--accent-soft)]/50 outline-2 outline-dashed outline-[var(--accent)] -outline-offset-2 p-1.5 -m-1.5'
                   : ''}"
               >
@@ -1583,17 +1654,18 @@
                   aria-label={section.name}
                   data-schedule-section-id={section.id}
                   ondragover={(e) => {
-                    if (draggedDayId) return;
+                    if (isDayDrag(e)) return;
                     e.preventDefault();
                     dropTargetSectionId = section.id;
                   }}
-                  ondragleave={() => {
+                  ondragleave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                     if (dropTargetSectionId === section.id) {
                       dropTargetSectionId = null;
                     }
                   }}
                   ondrop={(e) => void handleDropOnSection(e, section)}
-                  class="space-y-2 rounded-lg p-1.5 -mx-1.5 transition-colors duration-150 motion-reduce:transition-none {dropTargetSectionId === section.id
+                  class="space-y-2 rounded-lg p-1.5 -mx-1.5 transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none {dropTargetSectionId === section.id
                     ? 'bg-[var(--accent-soft)]/50 outline-2 outline-dashed outline-[var(--accent)] -outline-offset-2'
                     : ''}"
                 >
@@ -1604,30 +1676,36 @@
                           e.preventDefault();
                           void submitRenameSection(section.id);
                         }}
-                        class="flex-1 flex items-center gap-1"
+                        class="flex-1 space-y-1"
                       >
-                        <input
-                          use:autofocus
-                          type="text"
-                          aria-label="Rename section"
-                          bind:value={editingSectionName}
-                          oninput={() => (formError = null)}
-                          class="tp-input h-7 px-2 text-xs flex-1 min-w-0"
-                        />
-                        <button
-                          type="submit"
-                          disabled={busyAction !== null}
-                          class="tp-btn tp-btn-primary h-7 px-2 text-[11px]"
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onclick={() => closeInlineEditors()}
-                          class="tp-btn tp-btn-ghost h-7 px-1.5 text-[11px]"
-                        >
-                          Cancel
-                        </button>
+                        <div class="flex items-center gap-1">
+                          <input
+                            use:autofocus
+                            type="text"
+                            aria-label="Rename section"
+                            aria-invalid={formError ? "true" : undefined}
+                            bind:value={editingSectionName}
+                            oninput={() => (formError = null)}
+                            class="tp-input h-7 px-2 text-xs flex-1 min-w-0"
+                          />
+                          <button
+                            type="submit"
+                            disabled={busyAction !== null}
+                            class="tp-btn tp-btn-primary h-7 px-2 text-[11px]"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onclick={() => closeInlineEditors()}
+                            class="tp-btn tp-btn-ghost h-7 px-1.5 text-[11px]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {#if formError}
+                          <p role="alert" class="text-xs text-[var(--danger-ink)]">{formError}</p>
+                        {/if}
                       </form>
                     {:else}
                       <div class="flex items-center gap-1.5 min-w-0">
@@ -1810,7 +1888,7 @@
                         type="button"
                         disabled={busyAction !== null}
                         onclick={() => void handleCreateSection(day.id, chip)}
-                        class="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-medium bg-[var(--surface-panel)] border border-[var(--border-default)] text-[var(--ink-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent-ink)] hover:bg-[var(--accent-soft)] disabled:opacity-50 transition-colors duration-150 cursor-pointer"
+                        class="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-medium bg-[var(--surface-panel)] border border-[var(--border-default)] text-[var(--ink-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent-ink)] hover:bg-[var(--accent-soft)] disabled:opacity-50 transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer"
                       >
                         <svg
                           viewBox="0 0 16 16"
@@ -1877,7 +1955,7 @@
         type="button"
         disabled={busyAction !== null || !trip}
         onclick={() => void handleAddDay()}
-        class="w-[200px] shrink-0 self-start min-h-[112px] rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-panel)]/50 hover:bg-[var(--accent-soft)]/50 hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--accent-ink)] disabled:opacity-50 flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none cursor-pointer"
+        class="w-[200px] shrink-0 self-start min-h-[112px] rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-panel)]/50 hover:bg-[var(--accent-soft)]/50 hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--accent-ink)] disabled:opacity-50 flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-xs font-medium transition-colors duration-150 ease-[var(--ease-out-expo)] motion-reduce:transition-none cursor-pointer"
       >
         <svg
           viewBox="0 0 16 16"

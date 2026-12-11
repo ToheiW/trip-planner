@@ -207,7 +207,7 @@
           Your trip canvas is open
         </h2>
         <p class="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary,#57534e)] max-w-xs">
-          Collect places, links, and photos freely, then drag them into your day-by-day schedule.
+          Collect places, links, and photos freely, then organize them into your day-by-day Schedule.
         </p>
 
         <div class="mt-4 flex items-center justify-center gap-2">

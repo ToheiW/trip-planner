@@ -113,7 +113,6 @@ export class VaultState {
   activeTab = $state<WorkspaceTab>("canvas");
   activeCanvasCategoryFilter = $state<CanvasCategoryFilter>(null);
   pendingCanvasFocusCardId = $state<string | null>(null);
-  activeDayId = $state<string | null>(null);
   highlightedEntryId = $state<string | null>(null);
 
   private canvasCameraByTrip = new Map<string, { panX: number; panY: number; zoom: number }>();
@@ -142,18 +141,6 @@ export class VaultState {
 
   get rootGroups(): Group[] {
     return this.groups.filter((group) => group.parentGroupId === null);
-  }
-
-  get activeDay(): ScheduleDay | null {
-    return this.scheduleDays.find((day) => day.id === this.activeDayId)
-      ?? this.scheduleDays[0]
-      ?? null;
-  }
-
-  get defaultSectionId(): string | null {
-    return this.activeDay?.sections.find((section) => section.isDefaultAllDay)?.id
-      ?? this.activeDay?.sections[0]?.id
-      ?? null;
   }
 
   get hasActiveInteraction(): boolean {
@@ -383,9 +370,6 @@ export class VaultState {
         ) {
           this.activeCanvasCategoryFilter = null;
         }
-        if (!snapshot.scheduleDays.some((day) => day.id === this.activeDayId)) {
-          this.activeDayId = snapshot.scheduleDays[0]?.id ?? null;
-        }
       } else {
         this.trips = trips;
         const fallbackTripId = trips[0]?.id ?? null;
@@ -430,7 +414,6 @@ export class VaultState {
     this.categories = snapshot.categories ?? [];
     this.scheduleDays = snapshot.scheduleDays;
     this.loadedTripId = tripId;
-    this.activeDayId = snapshot.scheduleDays[0]?.id ?? null;
   }
 
   private clearActiveTripState(): void {
@@ -438,7 +421,6 @@ export class VaultState {
     this.groups = [];
     this.categories = [];
     this.scheduleDays = [];
-    this.activeDayId = null;
     this.loadedTripId = null;
     this.activeCanvasCategoryFilter = null;
     this.pendingCanvasFocusCardId = null;
@@ -450,7 +432,6 @@ export class VaultState {
     const days = await this.services.vault.getTripScheduleDays(tripId);
     if (sequence !== this.requestSequence || tripId !== this.activeTripId) return;
     this.scheduleDays = days;
-    if (!days.some((day) => day.id === this.activeDayId)) this.activeDayId = days[0]?.id ?? null;
   }
 
   async reloadCanvas(tripId = this.activeTripId): Promise<void> {
@@ -507,6 +488,7 @@ export class VaultState {
     const endMutation = this.beginLocalMutation();
     try {
       await this.services.vault.deleteTrip(tripId);
+      this.canvasCameraByTrip.delete(tripId);
       this.trips = this.trips.filter((trip) => trip.id !== tripId);
       if (this.activeTripId === tripId) await this.selectTrip(this.trips[0]?.id ?? null);
     } finally {
@@ -610,7 +592,6 @@ export class VaultState {
       const day = await this.services.vault.addDay(tripId);
       if (tripId === this.activeTripId) {
         this.scheduleDays = [...this.scheduleDays, day];
-        if (!this.activeDayId) this.activeDayId = day.id;
         const nextCount = this.scheduleDays.length;
         this.trips = this.trips.map((trip) =>
           trip.id === tripId ? { ...trip, dayCount: nextCount } : trip,
@@ -949,15 +930,29 @@ export class VaultState {
   async reorderSections(dayId: string, sectionIds: string[]): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.reorderSections(dayId, sectionIds); await this.reloadSchedule(); } finally { end(); } }
   async deleteSection(sectionId: string): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.deleteSection(sectionId); await this.reloadSchedule(); } finally { end(); } }
   async createStandaloneEntry(input: CreateStandaloneEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.createStandaloneEntry(input); await this.reloadSchedule(); } finally { end(); } }
-  async createLinkedEntry(input: CreateLinkedEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.createLinkedEntry(input); await this.reloadSchedule(); } finally { end(); } }
+  async createLinkedEntry(input: CreateLinkedEntryInput, targetIndex?: number): Promise<void> {
+    const end = this.beginLocalMutation();
+    try {
+      const created = await this.services.vault.createLinkedEntry(input);
+      if (targetIndex !== undefined && created?.id && created.sortOrder !== targetIndex) {
+        await this.services.vault.moveScheduleEntry({
+          entryId: created.id,
+          targetSectionId: input.sectionId,
+          targetIndex,
+        });
+      }
+      await this.reloadSchedule();
+    } finally {
+      end();
+    }
+  }
   async updateScheduleEntry(input: UpdateScheduleEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.updateScheduleEntry(input); await this.reloadSchedule(); } finally { end(); } }
   async deleteScheduleEntry(entryId: string): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.deleteScheduleEntry(entryId); await this.reloadSchedule(); } finally { end(); } }
   async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.moveScheduleEntry(input); await this.reloadSchedule(); } finally { end(); } }
   async reorderDays(tripId: string, dayIds: string[]): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.reorderDays(tripId, dayIds); await this.reloadSchedule(tripId); } finally { end(); } }
 
-  jumpToScheduleEntry(dayId: string, entryId: string | null): void {
+  jumpToScheduleEntry(_dayId: string, entryId: string | null): void {
     this.activeTab = "schedule";
-    this.activeDayId = dayId;
     this.clearHighlight();
     this.highlightedEntryId = entryId;
     if (entryId) {

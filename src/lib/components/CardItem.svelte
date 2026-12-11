@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type { Card, UpdateCardInput } from "../domain/types";
   import { getCategoryColorStyle } from "../domain/categories";
   import { formatDayTabLabel } from "../domain/scheduleFormat";
@@ -36,6 +37,41 @@
   let schedulePopoverEl = $state<HTMLFormElement | null>(null);
   let categoryTriggerEl = $state<HTMLButtonElement | null>(null);
   let categoryPopoverEl = $state<HTMLDivElement | null>(null);
+  let categoryPopoverPos = $state({ top: 0, left: 0, width: 224 });
+
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
+
+  function updateCategoryPopoverPosition() {
+    if (typeof window === "undefined") return;
+    const width = 224;
+    const maxHeight = 280;
+    const margin = 12;
+    const rect = categoryTriggerEl?.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      categoryPopoverPos = { top: 80, left: 80, width };
+      return;
+    }
+    const left = Math.max(
+      margin,
+      Math.min(rect.left, window.innerWidth - width - margin)
+    );
+    const fitsBelow = rect.bottom + 6 + maxHeight <= window.innerHeight - margin;
+    const top = fitsBelow
+      ? rect.bottom + 6
+      : Math.max(margin, rect.top - maxHeight - 6);
+    categoryPopoverPos = {
+      top: Math.round(top),
+      left: Math.round(left),
+      width,
+    };
+  }
 
   let cardCategory = $derived(
     card.categoryId ? vault.categoryMap.get(card.categoryId) ?? null : null
@@ -89,7 +125,16 @@
 
   $effect(() => {
     if (!categoryPopoverOpen) return;
-    categoryPopoverEl?.focus();
+    // Track camera pan/zoom so the viewport-fixed popover stays anchored to the trigger
+    void canvas.panX;
+    void canvas.panY;
+    void canvas.zoom;
+    updateCategoryPopoverPosition();
+    queueMicrotask(() => {
+      if (categoryPopoverEl?.isConnected) {
+        categoryPopoverEl.focus();
+      }
+    });
     const handleOutsidePointerDown = (e: PointerEvent) => {
       if (e.button === 1 || canvas.spacePanActive) return;
       if (
@@ -97,12 +142,25 @@
         !categoryPopoverEl?.contains(e.target) &&
         !categoryTriggerEl?.contains(e.target)
       ) {
-        onCloseCategoryPopover();
+        closeCategoryPopover(false);
       }
     };
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeCategoryPopover(true);
+    };
+    const handleReposition = () => updateCategoryPopoverPosition();
     window.addEventListener("pointerdown", handleOutsidePointerDown);
+    window.addEventListener("keydown", handleWindowKeyDown, true);
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, true);
     return () => {
       window.removeEventListener("pointerdown", handleOutsidePointerDown);
+      window.removeEventListener("keydown", handleWindowKeyDown, true);
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, true);
     };
   });
 
@@ -216,25 +274,35 @@
   const onCloseSchedulePopover = canvas.closeSchedulePopover.bind(canvas);
   const onOpenCategoryPopover = (cardId: string) => {
     if (categoryPopoverOpen) {
-      onCloseCategoryPopover();
+      closeCategoryPopover(false);
       return;
     }
     categoryPopoverError = null;
+    updateCategoryPopoverPosition();
     canvas.openCategoryPopover(cardId);
   };
-  const onCloseCategoryPopover = canvas.closeCategoryPopover.bind(canvas);
+  const closeCategoryPopover = (restoreFocus = false) => {
+    canvas.closeCategoryPopover();
+    if (restoreFocus) {
+      void tick().then(() => {
+        if (categoryTriggerEl?.isConnected) {
+          categoryTriggerEl.focus();
+        }
+      });
+    }
+  };
 
   const onSelectCategory = async (categoryId: string | null) => {
     if (categorySubmitting) return;
     if (categoryId === card.categoryId) {
-      onCloseCategoryPopover();
+      closeCategoryPopover(true);
       return;
     }
     categorySubmitting = true;
     categoryPopoverError = null;
     try {
       await vault.setCardCategory(card.id, categoryId);
-      canvas.closeCategoryPopover();
+      closeCategoryPopover(true);
     } catch (error) {
       categoryPopoverError = error instanceof Error ? error.message : String(error);
     } finally {
@@ -246,16 +314,14 @@
     if (e.key === "Escape") {
       e.stopPropagation();
       e.preventDefault();
-      onCloseCategoryPopover();
+      closeCategoryPopover(true);
       return;
     }
-    if (e.key === "Backspace" || e.key === "Delete") {
-      e.stopPropagation();
-    }
     if (
-      (e.code === "Space" || e.key === " ") &&
-      e.target instanceof HTMLElement &&
-      e.target.closest("button")
+      e.key === "Backspace" ||
+      e.key === "Delete" ||
+      e.code === "Space" ||
+      e.key === " "
     ) {
       e.stopPropagation();
     }
@@ -694,6 +760,7 @@
     {#if categoryPopoverOpen}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
+        use:portal
         bind:this={categoryPopoverEl}
         role="dialog"
         aria-label="Choose category"
@@ -703,7 +770,8 @@
           if (e.button === 1 || (canvas.spacePanActive && e.button === 0)) return;
           e.stopPropagation();
         }}
-        class="absolute left-0 top-full mt-1.5 z-40 min-w-[208px] w-full max-w-[260px] p-1.5 rounded-xl bg-[var(--surface-card,#ffffff)] border border-[var(--border-hairline,rgba(28,25,23,0.12))] shadow-[var(--shadow-popover,0_12px_32px_rgba(28,25,23,0.14),0_2px_6px_rgba(28,25,23,0.06))] cursor-default focus:outline-none"
+        style="top: {categoryPopoverPos.top}px; left: {categoryPopoverPos.left}px; width: {categoryPopoverPos.width}px;"
+        class="fixed z-50 p-1.5 rounded-xl bg-[var(--surface-card,#ffffff)] border border-[var(--border-hairline,rgba(28,25,23,0.12))] shadow-[var(--shadow-popover,0_12px_32px_rgba(28,25,23,0.14),0_2px_6px_rgba(28,25,23,0.06))] cursor-default focus:outline-none"
       >
         {#if categoryPopoverError}
           <p role="alert" class="mb-1.5 text-xs text-[var(--danger-ink,#991b1b)] bg-[var(--danger-soft,#fef2f2)] border border-[var(--danger-border,#fecaca)] rounded-md px-2 py-1.5">

@@ -49,6 +49,7 @@ const CARD_NOTES_MARGIN_TOP: f64 = 8.0; // mt-1.5 (6px) + safety
 const CARD_NOTES_LINE_HEIGHT: f64 = 18.0; // text-xs (16px) + safety
 const CARD_NOTES_AVG_CHAR_WIDTH: f64 = 7.2;
 const CARD_URL_ROW_HEIGHT: f64 = 26.0; // mt-2 + truncated 11px link
+const CARD_CATEGORY_PILL_HEIGHT: f64 = 28.0; // h-5 (20px) + mt-1.5/mb-1.5 (6px) + safety
 const CARD_EMPTY_PLACEHOLDER_HEIGHT: f64 = 22.0;
 const CARD_FOOTER_HEIGHT: f64 = 48.0; // mt-2.5 pt-2 border-t + badge/button row
 const CARD_SAFETY_BUFFER_Y: f64 = 12.0;
@@ -122,6 +123,7 @@ pub fn estimate_card_footprint(card: &Card) -> Size {
         card.title.as_deref(),
         card.notes.as_deref(),
         card.source_url.as_deref(),
+        card.category_id.is_some(),
     )
 }
 
@@ -133,6 +135,7 @@ pub fn estimate_card_fields_footprint(
     title: Option<&str>,
     notes: Option<&str>,
     source_url: Option<&str>,
+    has_category: bool,
 ) -> Size {
     let resolved_width = if width.is_finite() && width > 0.0 {
         width.max(180.0)
@@ -165,6 +168,10 @@ pub fn estimate_card_fields_footprint(
         None => CARD_TITLE_MIN_ROW_HEIGHT,
     };
     height += title_height;
+
+    if has_category {
+        height += CARD_CATEGORY_PILL_HEIGHT;
+    }
 
     if let Some(text) = trimmed_notes {
         let lines = estimate_wrapped_lines(text, inner_width, CARD_NOTES_AVG_CHAR_WIDTH);

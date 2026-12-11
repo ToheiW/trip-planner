@@ -1639,6 +1639,7 @@ impl StagedBatchCard {
             self.title.as_deref(),
             self.notes.as_deref(),
             self.source_url.as_deref(),
+            self.category_id.is_some(),
         )
     }
 }
