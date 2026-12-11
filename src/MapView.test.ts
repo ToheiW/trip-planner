@@ -279,7 +279,6 @@ describe("Map Workspace Tab & View", () => {
     expect(await screen.findByTestId("map-stub-surface")).toBeInTheDocument();
   });
 
-<<<<<<< HEAD
   it("swaps left panel into Inspector with rich details and dismisses via Back, Escape, stub background, and native events", async () => {
     const trip = makeTrip();
     const categories = makeDefaultCategories(trip.id);
