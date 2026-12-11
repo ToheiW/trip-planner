@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { getCategoryColorStyle } from "../domain/categories";
   import { formatDayTravelSummaryText } from "../domain/location";
   import {
@@ -272,14 +272,19 @@
     if (!shouldShowNativeMap || !routesUserEnabled || projection.routesPausedByCategoryFilter) {
       return;
     }
-    // Track scheduleDays & defaultTravelMode so edits or mode changes re-hydrate missing polylines
+    // Track scheduleDays & defaultTravelMode so edits or mode changes re-hydrate missing polylines,
+    // but untrack the hydrate calls themselves so reading routeCache never creates a reactive loop.
     void vault.scheduleDays;
     void vault.defaultTravelMode;
-    if (isDayScope) {
-      void vault.hydrateDayRoutePolylines(scopeFilter);
-    } else if (scopeFilter === "all") {
-      void vault.hydrateAllDayRoutePolylines();
-    }
+    const currentScope = scopeFilter;
+    const dayScope = isDayScope;
+    untrack(() => {
+      if (dayScope) {
+        void vault.hydrateDayRoutePolylines(currentScope);
+      } else if (currentScope === "all") {
+        void vault.hydrateAllDayRoutePolylines({ resolveMissing: false });
+      }
+    });
   });
 
   // Sync declarative state to native MKMapView (or hide immediately on modal/empty trip)

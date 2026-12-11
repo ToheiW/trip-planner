@@ -389,7 +389,8 @@ export class VaultState {
       if (seen.has(key)) continue;
       seen.add(key);
       const cached = this.routeCache.get(key);
-      if (VaultState.isCacheSatisfied(cached, VaultState.wantsPolylineForQuery(query))) continue;
+      if (cached && cached.source !== "straight_line_fallback") continue;
+      if (VaultState.wantsPolylineForQuery(query) && this.failedPolylineRouteKeys.has(key)) continue;
       toFetch.push(query);
     }
 
@@ -400,12 +401,26 @@ export class VaultState {
       const hits = await this.services.maps.getCachedRoutes(toFetch);
       if (this.disposed || generation !== this.routeGeneration) return;
       if (hits.length > 0) {
+        let changed = false;
         const nextCache = new Map(this.routeCache);
         for (const est of hits) {
           const estKey = routeEstimateKey(est);
-          nextCache.set(estKey, VaultState.mergeRouteEstimate(nextCache.get(estKey), est));
+          const prev = nextCache.get(estKey);
+          const merged = VaultState.mergeRouteEstimate(prev, est);
+          if (
+            !prev ||
+            prev.source !== merged.source ||
+            prev.distanceMeters !== merged.distanceMeters ||
+            prev.durationSeconds !== merged.durationSeconds ||
+            VaultState.hasPolyline(prev) !== VaultState.hasPolyline(merged)
+          ) {
+            nextCache.set(estKey, merged);
+            changed = true;
+          }
         }
-        this.routeCache = nextCache;
+        if (changed) {
+          this.routeCache = nextCache;
+        }
       }
     } catch {
       // Fall back quietly to straight-line estimates if cache hydration fails.

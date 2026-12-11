@@ -990,4 +990,104 @@ describe("Map Workspace Tab & View", () => {
     expect(clearedPolylines[0]).toHaveAttribute("data-polyline-highlighted", "false");
     expect(clearedPolylines[1]).toHaveAttribute("data-polyline-dimmed", "false");
   });
+
+  it("does not loop getCachedRoutes on polyline-less cached rows and only hydrates cached polylines in All view", async () => {
+    const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+    const categories = makeDefaultCategories(trip.id);
+    const stopA = makeCard({
+      id: "c-a",
+      title: "Kyoto Station",
+      categoryId: categories[0].id,
+      location: { name: "Kyoto Station", address: "Shimogyo Ward", latitude: 34.9858, longitude: 135.7588 },
+    });
+    const stopB = makeCard({
+      id: "c-b",
+      title: "Fushimi Inari",
+      categoryId: categories[0].id,
+      location: { name: "Fushimi Inari", address: "Fushimi Ward", latitude: 34.9671, longitude: 135.7727 },
+    });
+
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      { id: "e-a", sectionId: days[0].sections[0].id, cardId: stopA.id, title: null, notes: null, sortOrder: 0, linkedCard: stopA },
+      { id: "e-b", sectionId: days[0].sections[0].id, cardId: stopB.id, title: null, notes: null, sortOrder: 1, linkedCard: stopB },
+    ];
+
+    const legacyCachedDrivingRow: RouteEstimate = {
+      originLatE5: quantizeCoordE5(34.9858),
+      originLngE5: quantizeCoordE5(135.7588),
+      destLatE5: quantizeCoordE5(34.9671),
+      destLngE5: quantizeCoordE5(135.7727),
+      travelMode: "driving",
+      distanceMeters: 3100,
+      durationSeconds: 540,
+      source: "cache",
+      fetchedAt: "2026-01-01T00:00:00Z",
+      polyline: null,
+    };
+
+    const getCachedRoutes = vi.fn(async () => [legacyCachedDrivingRow]);
+    const resolveRoute = vi.fn(async (query: RoutePairQuery): Promise<RouteEstimate> => ({
+      originLatE5: quantizeCoordE5(query.originLat),
+      originLngE5: quantizeCoordE5(query.originLng),
+      destLatE5: quantizeCoordE5(query.destLat),
+      destLngE5: quantizeCoordE5(query.destLng),
+      travelMode: query.travelMode,
+      distanceMeters: 3100,
+      durationSeconds: 540,
+      source: "straight_line_fallback",
+      fetchedAt: null,
+      polyline: null,
+    }));
+
+    const adapter = createStubServices({
+      trips: [trip],
+      snapshots: {
+        [trip.id]: {
+          cards: [stopA, stopB],
+          groups: [],
+          categories,
+          scheduleDays: days,
+        },
+      },
+      maps: {
+        getCachedRoutes,
+        resolveRoute,
+      },
+    });
+
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Kyoto Spring" });
+
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    await screen.findByTestId("map-stub-surface");
+
+    // In All view with Routes toggled ON: should NOT dispatch background includePolyline fetches
+    await fireEvent.click(screen.getByTestId("map-routes-toggle"));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const polylineCallsInAll = resolveRoute.mock.calls.filter(
+      ([q]) => Boolean(q.includePolyline),
+    );
+    expect(polylineCallsInAll).toHaveLength(0);
+    expect(screen.getAllByTestId("stub-map-polyline")[0]).toHaveAttribute(
+      "data-polyline-style",
+      "dashed",
+    );
+
+    // Switch to Day 1: attempts polyline upgrade once, falls back to dashed, and does NOT spin getCachedRoutes
+    const scopeGroup = screen.getByRole("group", { name: /Filter by scope or day/i });
+    await fireEvent.click(within(scopeGroup).getByRole("button", { name: /^Day 1$/i }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(getCachedRoutes.mock.calls.length).toBeLessThanOrEqual(2);
+    const polylineCallsInDay = resolveRoute.mock.calls.filter(
+      ([q]) => Boolean(q.includePolyline),
+    );
+    expect(polylineCallsInDay).toHaveLength(1);
+    expect(screen.getAllByTestId("stub-map-polyline")[0]).toHaveAttribute(
+      "data-polyline-style",
+      "dashed",
+    );
+  });
 });
