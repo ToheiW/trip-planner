@@ -1725,4 +1725,94 @@ describe("VaultState", () => {
 
     vault.dispose();
   });
+
+  it("re-enqueues a polyline upgrade after an in-flight non-polyline fetch completes", async () => {
+    const locA = { name: "Kyoto Station", address: null, latitude: 34.98585, longitude: 135.75877 };
+    const locB = { name: "Fushimi Inari", address: null, latitude: 34.96714, longitude: 135.77267 };
+    const polylineAB: Array<[number, number]> = [
+      [locA.latitude, locA.longitude],
+      [34.9765, 135.7657],
+      [locB.latitude, locB.longitude],
+    ];
+
+    const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+    const days = makeScheduleDays(trip);
+    const secId = days[0].sections[0].id;
+    days[0].sections[0].entries = [
+      { id: "e1", sectionId: secId, cardId: null, title: "Station", notes: null, location: locA, sortOrder: 0 },
+      { id: "e2", sectionId: secId, cardId: null, title: "Inari", notes: null, location: locB, sortOrder: 1 },
+    ];
+
+    let releaseFirstFetch!: () => void;
+    const resolveRoute = vi.fn(async (query) => {
+      if (!query.includePolyline) {
+        await new Promise<void>((resolve) => {
+          releaseFirstFetch = resolve;
+        });
+        return {
+          originLatE5: 3498585,
+          originLngE5: 13575877,
+          destLatE5: 3496714,
+          destLngE5: 13577267,
+          travelMode: "driving" as const,
+          distanceMeters: 3_100,
+          durationSeconds: 540,
+          source: "mapkit" as const,
+          fetchedAt: "2026-01-01T00:00:00Z",
+          polyline: null,
+        };
+      }
+      return {
+        originLatE5: 3498585,
+        originLngE5: 13575877,
+        destLatE5: 3496714,
+        destLngE5: 13577267,
+        travelMode: "driving" as const,
+        distanceMeters: 3_100,
+        durationSeconds: 540,
+        source: "mapkit" as const,
+        fetchedAt: "2026-01-02T00:00:00Z",
+        polyline: polylineAB,
+      };
+    });
+
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], scheduleDays: { "trip-1": days } },
+      {},
+      {},
+      {},
+      { getCachedRoutes: async () => [], resolveRoute },
+    );
+
+    const vault = new VaultState(test.services);
+    await vault.load();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Non-polyline Schedule fetch from hydrateTripRoutes is now in-flight
+    expect(resolveRoute).toHaveBeenCalledTimes(1);
+    expect(vault.isRouteResolving(locA, locB, "driving")).toBe(true);
+
+    // User opens Map while the non-polyline fetch is still in-flight
+    await vault.hydrateDayRoutePolylines(days[0].id);
+    expect(resolveRoute).toHaveBeenCalledTimes(1);
+
+    // Complete the first (non-polyline) fetch -> pending polyline upgrade must auto-dispatch
+    releaseFirstFetch();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(resolveRoute).toHaveBeenCalledTimes(2);
+    expect(resolveRoute).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        originLat: locA.latitude,
+        destLat: locB.latitude,
+        travelMode: "driving",
+        includePolyline: true,
+      }),
+    );
+    expect(vault.getRouteEstimate(locA, locB, "driving")?.polyline).toEqual(polylineAB);
+
+    vault.dispose();
+  });
 });

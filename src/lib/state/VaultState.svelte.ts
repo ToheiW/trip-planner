@@ -157,6 +157,7 @@ export class VaultState {
   private queuedRouteKeys = new Set<string>();
   private failedRouteKeys = new Set<string>();
   private failedPolylineRouteKeys = new Set<string>();
+  private pendingPolylineUpgrades = new Map<string, RoutePairQuery>();
   private activeRouteFetches = 0;
   private routeQueueTimer: ReturnType<typeof setTimeout> | null = null;
   private routeGeneration = 0;
@@ -466,7 +467,12 @@ export class VaultState {
       } else if (this.failedRouteKeys.has(key)) {
         continue;
       }
-      if (this.inFlightRouteKeys.has(key)) continue;
+      if (this.inFlightRouteKeys.has(key)) {
+        if (wantsPolyline) {
+          this.pendingPolylineUpgrades.set(key, { ...query, includePolyline: true });
+        }
+        continue;
+      }
       if (this.queuedRouteKeys.has(key)) {
         const idx = this.routeQueue.findIndex((item) => item.key === key);
         if (idx >= 0) {
@@ -543,6 +549,9 @@ export class VaultState {
       }
 
       this.activeRouteFetches += 1;
+      if (wantsPolyline) {
+        this.pendingPolylineUpgrades.delete(next.key);
+      }
       const nextInFlight = new Set(this.inFlightRouteKeys);
       nextInFlight.add(next.key);
       this.inFlightRouteKeys = nextInFlight;
@@ -583,6 +592,19 @@ export class VaultState {
             const cleaned = new Set(this.inFlightRouteKeys);
             cleaned.delete(next.key);
             this.inFlightRouteKeys = cleaned;
+            const pendingUpgrade = this.pendingPolylineUpgrades.get(next.key);
+            if (pendingUpgrade) {
+              this.pendingPolylineUpgrades.delete(next.key);
+              if (
+                !this.disposed &&
+                !VaultState.hasPolyline(this.routeCache.get(next.key)) &&
+                !this.failedPolylineRouteKeys.has(next.key) &&
+                !this.failedRouteKeys.has(next.key)
+              ) {
+                this.enqueueRoutes([pendingUpgrade], "map", { priority: "high" });
+                return;
+              }
+            }
             if (!this.disposed) {
               this.pumpRouteQueue();
             }
@@ -683,6 +705,7 @@ export class VaultState {
     this.queuedRouteKeys.clear();
     this.failedRouteKeys.clear();
     this.failedPolylineRouteKeys.clear();
+    this.pendingPolylineUpgrades.clear();
     this.activeRouteFetches = 0;
     this.routeCache = new Map();
     this.inFlightRouteKeys = new Set();

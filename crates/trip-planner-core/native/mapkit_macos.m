@@ -329,6 +329,7 @@ int tp_mapkit_calculate_route(
         double totalTimeout = timeout_seconds > 0.0 ? timeout_seconds : 8.0;
         CFAbsoluteTime startTime = CFAbsoluteTimeGetCurrent();
         BOOL wantsDirectionsFirst = (include_polyline != 0 && transportType != MKDirectionsTransportTypeTransit);
+        NSString *directionsError = nil;
 
         if (wantsDirectionsFirst) {
             MKDirectionsRequest *dirRequest = tp_build_directions_request(
@@ -376,15 +377,20 @@ int tp_mapkit_calculate_route(
                 return 0;
             }
 
+            directionsError = box.errorMessage;
+        }
+
+        double etaTimeout = totalTimeout - (CFAbsoluteTimeGetCurrent() - startTime);
+        if (etaTimeout <= 0.05) {
             if (error_out != NULL) {
-                *error_out = tp_strdup_nsstring(box.errorMessage ?: @"MapKit directions unavailable");
+                *error_out = tp_strdup_nsstring(directionsError ?: @"MapKit route calculation timed out");
             }
-            return 3;
+            return wantsDirectionsFirst ? 3 : 2;
         }
 
         NSString *etaError = nil;
 
-        // 1. Try lightweight ETA calculation first (the only supported MKDirections call for Transit).
+        // 1. Try lightweight ETA calculation (primary for Transit/non-polyline, or metrics fallback if directions failed).
         {
             MKDirectionsRequest *etaRequest = tp_build_directions_request(
                 originCoord, destCoord, transportType
@@ -406,7 +412,7 @@ int tp_mapkit_calculate_route(
                 dispatch_semaphore_signal(sem);
             }];
 
-            BOOL completed = tp_wait_until_done(box, sem, totalTimeout);
+            BOOL completed = tp_wait_until_done(box, sem, etaTimeout);
             if (!completed) {
                 [directions cancel];
                 if (error_out != NULL) *error_out = strdup("MapKit route calculation timed out");
@@ -422,10 +428,10 @@ int tp_mapkit_calculate_route(
             etaError = box.errorMessage;
         }
 
-        // Apple MapKit does not support full calculateDirections for Transit — stop here cleanly.
-        if (transportType == MKDirectionsTransportTypeTransit) {
+        // Stop here if Transit (no directions support) or if we already tried directions first.
+        if (transportType == MKDirectionsTransportTypeTransit || wantsDirectionsFirst) {
             if (error_out != NULL) {
-                *error_out = tp_strdup_nsstring(etaError ?: @"MapKit transit route unavailable");
+                *error_out = tp_strdup_nsstring(etaError ?: directionsError ?: @"MapKit route unavailable");
             }
             return 3;
         }
