@@ -11,10 +11,12 @@ import type {
   AttachImageBytesInput,
   AttachImageFileInput,
   Card,
+  Category,
   ClipboardImage,
   CreateCardFromImageBytesInput,
   CreateCardFromImageFileInput,
   CreateCardInput,
+  CreateCategoryInput,
   CreateGroupInput,
   CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
@@ -30,10 +32,12 @@ import type {
   Section,
   Trip,
   TripSnapshot,
+  UpdateCardCategoryInput,
   UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
   UpdateCardSizeInput,
+  UpdateCategoryInput,
   UpdateGroupInput,
   UpdateGroupPositionInput,
   UpdateGroupWrapWidthInput,
@@ -59,6 +63,15 @@ export function createTauriServices(): FrontendServices {
       invoke<TripSnapshot>("get_trip_snapshot", { tripId }),
     getTripScheduleDays: (tripId: string) =>
       invoke<ScheduleDay[]>("get_trip_schedule_days", { tripId }),
+    addDay: (tripId: string) => invoke<ScheduleDay>("add_day", { tripId }),
+    listCategories: (tripId: string) =>
+      invoke<Category[]>("list_categories", { tripId }),
+    createCategory: (input: CreateCategoryInput) =>
+      invoke<Category>("create_category", { input }),
+    updateCategory: (input: UpdateCategoryInput) =>
+      invoke<Category>("update_category", { input }),
+    deleteCategory: (categoryId: string) =>
+      invoke<void>("delete_category", { categoryId }),
     reorderDays: (tripId: string, dayIds: string[]) =>
       invoke<void>("reorder_days", { tripId, dayIds }),
     createSection: (dayId: string, name: string) =>
@@ -84,6 +97,8 @@ export function createTauriServices(): FrontendServices {
     listCards: (tripId: string) => invoke<Card[]>("list_cards", { tripId }),
     createCard: (input: CreateCardInput) => invoke<Card>("create_card", { input }),
     updateCard: (input: UpdateCardInput) => invoke<Card>("update_card", { input }),
+    updateCardCategory: (input: UpdateCardCategoryInput) =>
+      invoke<Card>("update_card_category", { input }),
     updateCardPosition: (input: UpdateCardPositionInput) =>
       invoke<Card>("update_card_position", { input }),
     deleteCard: (cardId: string, mode?: DeleteCardMode) =>

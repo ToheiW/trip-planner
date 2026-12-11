@@ -17,7 +17,7 @@ use super::VaultService;
 
 const SCHEDULE_ENTRY_SELECT: &str = "
     SELECT e.id, e.section_id, e.card_id, e.title, e.notes, e.sort_order,
-           c.id, c.trip_id, c.group_id, c.sort_order, c.title, c.notes, c.source_url,
+           c.id, c.trip_id, c.group_id, c.category_id, c.sort_order, c.title, c.notes, c.source_url,
            c.image_path, c.image_fit, c.pos_x, c.pos_y, c.width, c.image_height,
            c.created_at, c.updated_at
     FROM schedule_entries e
@@ -1289,18 +1289,19 @@ fn row_to_schedule_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleEn
             id,
             trip_id: row.get(7)?,
             group_id: row.get(8)?,
-            sort_order: row.get(9)?,
-            title: row.get(10)?,
-            notes: row.get(11)?,
-            source_url: row.get(12)?,
-            image_path: row.get(13)?,
-            image_fit: row.get(14)?,
-            pos_x: row.get(15)?,
-            pos_y: row.get(16)?,
-            width: row.get(17)?,
-            image_height: row.get(18)?,
-            created_at: row.get(19)?,
-            updated_at: row.get(20)?,
+            category_id: row.get(9)?,
+            sort_order: row.get(10)?,
+            title: row.get(11)?,
+            notes: row.get(12)?,
+            source_url: row.get(13)?,
+            image_path: row.get(14)?,
+            image_fit: row.get(15)?,
+            pos_x: row.get(16)?,
+            pos_y: row.get(17)?,
+            width: row.get(18)?,
+            image_height: row.get(19)?,
+            created_at: row.get(20)?,
+            updated_at: row.get(21)?,
         }),
         None => None,
     };
@@ -1348,7 +1349,7 @@ pub(super) fn insert_schedule_day_with_all_day_section(
     conn: &Connection,
     trip_id: &str,
     sort_order: i64,
-) -> Result<(), VaultError> {
+) -> Result<ScheduleDay, VaultError> {
     let day_id = Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO schedule_days (id, trip_id, sort_order) VALUES (?1, ?2, ?3)",
@@ -1360,5 +1361,17 @@ pub(super) fn insert_schedule_day_with_all_day_section(
          VALUES (?1, ?2, 'All-Day', 1, 0)",
         params![section_id, day_id],
     )?;
-    Ok(())
+    Ok(ScheduleDay {
+        id: day_id.clone(),
+        trip_id: trip_id.to_string(),
+        sort_order,
+        sections: vec![Section {
+            id: section_id,
+            day_id,
+            name: "All-Day".to_string(),
+            is_default_all_day: true,
+            sort_order: 0,
+            entries: Vec::new(),
+        }],
+    })
 }

@@ -2,10 +2,13 @@ import { untrack } from "svelte";
 import type {
   AttachImageBytesInput,
   AttachImageFileInput,
+  CanvasCategoryFilter,
   Card,
+  Category,
   CreateCardFromImageBytesInput,
   CreateCardFromImageFileInput,
   CreateCardInput,
+  CreateCategoryInput,
   CreateGroupInput,
   CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
@@ -20,10 +23,12 @@ import type {
   TripSnapshot,
   UpdateCardImageFitInput,
   UpdateCardInput,
+  UpdateCategoryInput,
   UpdateGroupInput,
   UpdateScheduleEntryInput,
   UpdateTripCameraInput,
   UpdateTripInput,
+  WorkspaceTab,
 } from "../domain/types";
 import { formatCardDayBadge } from "../domain/scheduleFormat";
 import {
@@ -111,11 +116,17 @@ export class VaultState {
 
   cards = $state<Card[]>([]);
   groups = $state<Group[]>([]);
+  categories = $state<Category[]>([]);
   scheduleDays = $state<ScheduleDay[]>([]);
+  activeTab = $state<WorkspaceTab>("canvas");
+  activeCanvasCategoryFilter = $state<CanvasCategoryFilter>(null);
+  pendingCanvasFocusCardId = $state<string | null>(null);
   scheduleOpen = $state(false);
   activeDayId = $state<string | null>(null);
   highlightedEntryId = $state<string | null>(null);
   scheduleDrag = $state<ScheduleDragState | null>(null);
+
+  private canvasCameraByTrip = new Map<string, { panX: number; panY: number; zoom: number }>();
 
   private requestSequence = 0;
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -173,6 +184,10 @@ export class VaultState {
     this.activeInlineEdits.delete(scope);
     this.flushPendingExternalReload();
   }
+
+  categoryMap = $derived.by((): Map<string, Category> => {
+    return new Map(this.categories.map((category) => [category.id, category]));
+  });
 
   cardScheduleMap = $derived.by((): Map<string, CardScheduleSummary> => {
     const entries = new Map<string, { days: number[]; count: number; dayId: string; entryId: string }>();
@@ -364,8 +379,16 @@ export class VaultState {
         this.trips = trips;
         this.cards = snapshot.cards;
         this.groups = snapshot.groups;
+        this.categories = snapshot.categories ?? [];
         this.scheduleDays = snapshot.scheduleDays;
         this.loadedTripId = currentActiveTripId;
+        if (
+          this.activeCanvasCategoryFilter !== null &&
+          this.activeCanvasCategoryFilter !== "uncategorized" &&
+          !this.categories.some((category) => category.id === this.activeCanvasCategoryFilter)
+        ) {
+          this.activeCanvasCategoryFilter = null;
+        }
         if (!snapshot.scheduleDays.some((day) => day.id === this.activeDayId)) {
           this.activeDayId = snapshot.scheduleDays[0]?.id ?? null;
         }
@@ -411,6 +434,7 @@ export class VaultState {
     if (sequence !== this.requestSequence || this.disposed || this.activeTripId !== tripId) return;
     this.cards = snapshot.cards;
     this.groups = snapshot.groups;
+    this.categories = snapshot.categories ?? [];
     this.scheduleDays = snapshot.scheduleDays;
     this.loadedTripId = tripId;
     this.activeDayId = snapshot.scheduleDays[0]?.id ?? null;
@@ -419,9 +443,12 @@ export class VaultState {
   private clearActiveTripState(): void {
     this.cards = [];
     this.groups = [];
+    this.categories = [];
     this.scheduleDays = [];
     this.activeDayId = null;
     this.loadedTripId = null;
+    this.activeCanvasCategoryFilter = null;
+    this.pendingCanvasFocusCardId = null;
   }
 
   async reloadSchedule(tripId = this.activeTripId): Promise<void> {
@@ -495,11 +522,112 @@ export class VaultState {
   }
 
   async updateTripCamera(input: UpdateTripCameraInput): Promise<Trip> {
+    this.canvasCameraByTrip.set(input.tripId, {
+      panX: input.cameraX,
+      panY: input.cameraY,
+      zoom: input.cameraZoom,
+    });
     const endMutation = this.beginLocalMutation();
     try {
       const trip = await this.services.vault.updateTripCamera(input);
       this.trips = replaceById(this.trips, trip);
       return trip;
+    } finally {
+      endMutation();
+    }
+  }
+
+  getCachedCanvasCamera(tripId: string): { panX: number; panY: number; zoom: number } | null {
+    return this.canvasCameraByTrip.get(tripId) ?? null;
+  }
+
+  setCachedCanvasCamera(
+    tripId: string,
+    camera: { panX: number; panY: number; zoom: number },
+  ): void {
+    this.canvasCameraByTrip.set(tripId, { ...camera });
+  }
+
+  setActiveTab(tab: WorkspaceTab): void {
+    this.activeTab = tab;
+  }
+
+  toggleActiveTab(): void {
+    this.activeTab = this.activeTab === "canvas" ? "schedule" : "canvas";
+  }
+
+  setCanvasCategoryFilter(filter: CanvasCategoryFilter): void {
+    this.activeCanvasCategoryFilter = filter;
+  }
+
+  async createCategory(input: CreateCategoryInput): Promise<Category> {
+    const endMutation = this.beginLocalMutation();
+    try {
+      const category = await this.services.vault.createCategory(input);
+      if (category.tripId === this.activeTripId) {
+        this.categories = [...this.categories, category];
+      }
+      return category;
+    } finally {
+      endMutation();
+    }
+  }
+
+  async updateCategory(input: UpdateCategoryInput): Promise<Category> {
+    const endMutation = this.beginLocalMutation();
+    try {
+      const category = await this.services.vault.updateCategory(input);
+      this.categories = replaceById(this.categories, category);
+      return category;
+    } finally {
+      endMutation();
+    }
+  }
+
+  async deleteCategory(categoryId: string): Promise<void> {
+    const endMutation = this.beginLocalMutation();
+    try {
+      const affectedLinked = this.cards.some(
+        (card) => card.categoryId === categoryId && this.cardScheduleMap.has(card.id),
+      );
+      await this.services.vault.deleteCategory(categoryId);
+      this.categories = this.categories.filter((category) => category.id !== categoryId);
+      this.cards = this.cards.map((card) =>
+        card.categoryId === categoryId ? { ...card, categoryId: null } : card,
+      );
+      if (this.activeCanvasCategoryFilter === categoryId) {
+        this.activeCanvasCategoryFilter = null;
+      }
+      if (affectedLinked) await this.reloadSchedule();
+    } finally {
+      endMutation();
+    }
+  }
+
+  setCardCategory(cardId: string, categoryId: string | null): Promise<Card> {
+    return this.replaceCardAndSync(
+      () => this.services.vault.updateCardCategory({ cardId, categoryId }),
+      cardId,
+    );
+  }
+
+  async addDay(tripId = this.requireTripId()): Promise<ScheduleDay> {
+    const endMutation = this.beginLocalMutation();
+    try {
+      const day = await this.services.vault.addDay(tripId);
+      if (tripId === this.activeTripId) {
+        this.scheduleDays = [...this.scheduleDays, day];
+        if (!this.activeDayId) this.activeDayId = day.id;
+        const nextCount = this.scheduleDays.length;
+        this.trips = this.trips.map((trip) =>
+          trip.id === tripId ? { ...trip, dayCount: nextCount } : trip,
+        );
+      } else {
+        this.trips = this.trips.map((trip) =>
+          trip.id === tripId ? { ...trip, dayCount: trip.dayCount + 1 } : trip,
+        );
+      }
+      return day;
     } finally {
       endMutation();
     }
@@ -834,12 +962,31 @@ export class VaultState {
   async moveScheduleEntry(input: MoveScheduleEntryInput): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.moveScheduleEntry(input); await this.reloadSchedule(); } finally { end(); } }
   async reorderDays(tripId: string, dayIds: string[]): Promise<void> { const end = this.beginLocalMutation(); try { await this.services.vault.reorderDays(tripId, dayIds); await this.reloadSchedule(tripId); } finally { end(); } }
 
-  showScheduleEntry(dayId: string, entryId: string | null): void {
+  jumpToScheduleEntry(dayId: string, entryId: string | null): void {
+    this.activeTab = "schedule";
     this.scheduleOpen = true;
     this.activeDayId = dayId;
     this.clearHighlight();
     this.highlightedEntryId = entryId;
-    if (entryId) this.highlightTimer = setTimeout(() => { this.highlightedEntryId = null; this.highlightTimer = null; }, 2000);
+    if (entryId) {
+      this.highlightTimer = setTimeout(() => {
+        this.highlightedEntryId = null;
+        this.highlightTimer = null;
+      }, 2000);
+    }
+  }
+
+  showScheduleEntry(dayId: string, entryId: string | null): void {
+    this.jumpToScheduleEntry(dayId, entryId);
+  }
+
+  jumpToCanvasCard(cardId: string): void {
+    this.activeTab = "canvas";
+    this.pendingCanvasFocusCardId = cardId;
+  }
+
+  clearPendingCanvasFocusCard(): void {
+    this.pendingCanvasFocusCardId = null;
   }
 
   private clearHighlight(): void {

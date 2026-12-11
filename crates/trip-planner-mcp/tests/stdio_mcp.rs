@@ -358,6 +358,7 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             source_url: Some("https://example.com/hotel-a".into()),
             pos_x: 50.0,
             pos_y: 50.0,
+            category_id: None,
         })
         .unwrap();
     let hotel_a = vault
@@ -382,6 +383,7 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             source_url: None,
             pos_x: 350.0,
             pos_y: 50.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -393,6 +395,7 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             source_url: Some("https://example.com/ryokan".into()),
             pos_x: 400.0,
             pos_y: 400.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -404,6 +407,7 @@ fn get_trip_returns_coordinate_free_semantic_hierarchy_and_resolved_schedule() {
             source_url: None,
             pos_x: 100.0,
             pos_y: 600.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -1064,6 +1068,7 @@ fn cli_and_env_expand_tilde_and_absolutize_relative_vault_paths_for_absolute_ima
             source_url: None,
             pos_x: 0.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .unwrap();
     vault

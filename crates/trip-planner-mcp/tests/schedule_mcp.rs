@@ -106,6 +106,7 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             source_url: None,
             pos_x: 0.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .unwrap();
     let ramen_card = vault
@@ -116,6 +117,7 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             source_url: None,
             pos_x: 300.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .unwrap();
     let foreign_card = vault
@@ -126,6 +128,7 @@ fn add_schedule_entries_supports_semantic_targeting_batching_and_atomic_rollback
             source_url: None,
             pos_x: 0.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -361,6 +364,7 @@ fn update_move_and_delete_schedule_entries_preserve_cards_and_support_semantic_t
             source_url: None,
             pos_x: 10.0,
             pos_y: 20.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -798,6 +802,7 @@ fn export_itinerary_html_writes_self_contained_html_to_disk_and_returns_metadata
             source_url: Some("https://example.com/kiyomizu".into()),
             pos_x: 0.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .unwrap();
     let _backup_card = vault
@@ -808,6 +813,7 @@ fn export_itinerary_html_writes_self_contained_html_to_disk_and_returns_metadata
             source_url: None,
             pos_x: 300.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .unwrap();
 

@@ -1,15 +1,22 @@
 import { vi } from "vitest";
-import type { Card, Group, ScheduleDay, Trip } from "../lib/domain/types";
+import type { Card, Category, Group, ScheduleDay, Trip, TripSnapshot } from "../lib/domain/types";
 import type { DesktopOperations, FrontendServices, ItineraryOperations, VaultPersistence } from "../lib/platform/adapter";
 
 export type VaultHandlers = Partial<VaultPersistence>;
 export type DesktopHandlers = Partial<DesktopOperations>;
 export type ItineraryHandlers = Partial<ItineraryOperations>;
 
+export interface StubSnapshotInput {
+  cards: Card[];
+  groups: Group[];
+  categories?: Category[];
+  scheduleDays: ScheduleDay[];
+}
+
 export interface StubScenario {
   vaultPath?: string;
   trips?: Trip[];
-  snapshots?: Record<string, { cards: Card[]; groups: Group[]; scheduleDays: ScheduleDay[] }>;
+  snapshots?: Record<string, StubSnapshotInput>;
   vault?: VaultHandlers;
   desktop?: DesktopHandlers;
   itinerary?: ItineraryHandlers;
@@ -45,19 +52,35 @@ export function makeScheduleDays(trip: Trip): ScheduleDay[] {
   });
 }
 
+export function makeDefaultCategories(tripId: string): Category[] {
+  const now = "2026-01-01T00:00:00Z";
+  return [
+    { id: `${tripId}-cat-go`, tripId, name: "Places to Go", color: "sky", sortOrder: 0, createdAt: now, updatedAt: now },
+    { id: `${tripId}-cat-eat`, tripId, name: "Places to Eat", color: "peach", sortOrder: 1, createdAt: now, updatedAt: now },
+    { id: `${tripId}-cat-stay`, tripId, name: "Places to Stay", color: "lavender", sortOrder: 2, createdAt: now, updatedAt: now },
+  ];
+}
+
 export function createStubServices(scenario: StubScenario = {}): FrontendServices {
   const trips = clone(scenario.trips ?? []);
   const snapshots = clone(scenario.snapshots ?? Object.fromEntries(trips.map((trip) => [
-    trip.id, { cards: [], groups: [], scheduleDays: makeScheduleDays(trip) },
+    trip.id, { cards: [], groups: [], categories: makeDefaultCategories(trip.id), scheduleDays: makeScheduleDays(trip) },
   ])));
-  const snapshot = (tripId: string) => clone(snapshots[tripId] ?? {
-    cards: [], groups: [], scheduleDays: [],
-  });
+  const snapshot = (tripId: string): TripSnapshot => {
+    const found = snapshots[tripId];
+    return clone({
+      cards: found?.cards ?? [],
+      groups: found?.groups ?? [],
+      categories: found?.categories ?? [],
+      scheduleDays: found?.scheduleDays ?? [],
+    });
+  };
   const reads: VaultHandlers = {
     getVaultPath: async () => scenario.vaultPath ?? "/Users/traveler/TripVault",
     listTrips: async () => clone(trips),
     getTripSnapshot: async (tripId) => snapshot(tripId),
     getTripScheduleDays: async (tripId) => snapshot(tripId).scheduleDays,
+    listCategories: async (tripId) => snapshot(tripId).categories,
     listCards: async (tripId) => snapshot(tripId).cards,
     listGroups: async (tripId) => snapshot(tripId).groups,
   };

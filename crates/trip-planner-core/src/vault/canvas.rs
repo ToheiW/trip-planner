@@ -17,6 +17,7 @@ use super::layout::{
     PlannedGroupFootprint, Rect, RootFootprint, RootItemKind, Size, DEFAULT_CARD_IMAGE_HEIGHT,
     DEFAULT_CARD_WIDTH, DEFAULT_GROUP_WRAP_WIDTH,
 };
+use super::categories::ensure_category_in_trip;
 use super::schedule::reindex_section_entries;
 use super::trips::ensure_trip_exists;
 use super::types::{
@@ -24,9 +25,9 @@ use super::types::{
     CreateCardFromImageBytesInput, CreateCardFromImageFileInput, CreateCardInput,
     CreateCardsBatchInput, CreateGroupInput, CreateGroupNodeInput, CreateGroupTreeInput,
     CreatedGroupTree, DeleteCardMode, DeleteGroupResult, Group, MoveCardInput, MoveGroupInput,
-    PreloadedImage, UpdateCardFieldsInput, UpdateCardImageFitInput, UpdateCardInput,
-    UpdateCardPositionInput, UpdateCardSizeInput, UpdateGroupFieldsInput, UpdateGroupInput,
-    UpdateGroupPositionInput, UpdateGroupWrapWidthInput, VaultError,
+    PreloadedImage, UpdateCardCategoryInput, UpdateCardFieldsInput, UpdateCardImageFitInput,
+    UpdateCardInput, UpdateCardPositionInput, UpdateCardSizeInput, UpdateGroupFieldsInput,
+    UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput, VaultError,
 };
 use super::VaultService;
 
@@ -125,6 +126,10 @@ impl VaultService {
 
         self.with_tx(|tx, _effects| {
             ensure_trip_exists(tx, &input.trip_id)?;
+            let category_id = normalize_optional_text(input.category_id);
+            if let Some(ref cid) = category_id {
+                ensure_category_in_trip(tx, cid, &input.trip_id)?;
+            }
 
             let card_id = Uuid::new_v4().to_string();
             let now = Utc::now().to_rfc3339();
@@ -134,13 +139,14 @@ impl VaultService {
 
             tx.execute(
                 "INSERT INTO cards (
-                    id, trip_id, group_id, sort_order, title, notes, source_url,
+                    id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
                     image_path, image_fit, pos_x, pos_y, width, image_height,
                     created_at, updated_at
-                 ) VALUES (?1, ?2, NULL, 0, ?3, ?4, ?5, NULL, 'fill', ?6, ?7, 240.0, 160.0, ?8, ?8)",
+                 ) VALUES (?1, ?2, NULL, ?3, 0, ?4, ?5, ?6, NULL, 'fill', ?7, ?8, 240.0, 160.0, ?9, ?9)",
                 params![
                     card_id,
                     input.trip_id,
+                    category_id,
                     title,
                     notes,
                     source_url,
@@ -156,22 +162,49 @@ impl VaultService {
 
     pub fn update_card(&self, input: UpdateCardInput) -> Result<Card, VaultError> {
         self.with_tx(|tx, _effects| {
+            let existing = fetch_card_row(tx, &input.id)?;
             let now = Utc::now().to_rfc3339();
             let title = normalize_optional_text(input.title);
             let notes = normalize_optional_text(input.notes);
             let source_url = normalize_optional_text(input.source_url);
+            let category_id = match input.category_id {
+                Some(explicit) => {
+                    let normalized = normalize_optional_text(explicit);
+                    if let Some(ref cid) = normalized {
+                        ensure_category_in_trip(tx, cid, &existing.trip_id)?;
+                    }
+                    normalized
+                }
+                None => existing.category_id,
+            };
 
-            let updated = tx.execute(
+            tx.execute(
                 "UPDATE cards
-                 SET title = ?1, notes = ?2, source_url = ?3, updated_at = ?4
-                 WHERE id = ?5",
-                params![title, notes, source_url, now, input.id],
+                 SET title = ?1, notes = ?2, source_url = ?3, category_id = ?4, updated_at = ?5
+                 WHERE id = ?6",
+                params![title, notes, source_url, category_id, now, input.id],
             )?;
-            if updated == 0 {
-                return Err(VaultError::NotFound(format!("Card {} not found", input.id)));
-            }
 
             fetch_card_row(tx, &input.id)
+        })
+    }
+
+    pub fn update_card_category(
+        &self,
+        input: UpdateCardCategoryInput,
+    ) -> Result<Card, VaultError> {
+        self.with_tx(|tx, _effects| {
+            let existing = fetch_card_row(tx, &input.card_id)?;
+            let category_id = normalize_optional_text(input.category_id);
+            if let Some(ref cid) = category_id {
+                ensure_category_in_trip(tx, cid, &existing.trip_id)?;
+            }
+            let now = Utc::now().to_rfc3339();
+            tx.execute(
+                "UPDATE cards SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![category_id, now, input.card_id],
+            )?;
+            fetch_card_row(tx, &input.card_id)
         })
     }
 
@@ -771,14 +804,24 @@ impl VaultService {
                 Some(explicit) => normalize_optional_text(explicit),
                 None => existing.source_url,
             };
+            let category_id = match input.category_id {
+                Some(explicit) => {
+                    let normalized = normalize_optional_text(explicit);
+                    if let Some(ref cid) = normalized {
+                        ensure_category_in_trip(tx, cid, &existing.trip_id)?;
+                    }
+                    normalized
+                }
+                None => existing.category_id,
+            };
             let image_fit = validated_fit.unwrap_or(existing.image_fit);
             let now = Utc::now().to_rfc3339();
 
             tx.execute(
                 "UPDATE cards
-                 SET title = ?1, notes = ?2, source_url = ?3, image_fit = ?4, updated_at = ?5
-                 WHERE id = ?6",
-                params![title, notes, source_url, image_fit, now, input.id],
+                 SET title = ?1, notes = ?2, source_url = ?3, category_id = ?4, image_fit = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![title, notes, source_url, category_id, image_fit, now, input.id],
             )?;
 
             fetch_card_row(tx, &input.id)
@@ -919,11 +962,16 @@ impl VaultService {
             .map(validate_batch_card)
             .collect::<Result<Vec<_>, _>>()?;
 
-        // Pre-validate trip & target group existence before writing any image assets.
+        // Pre-validate trip, target group & card categories before writing any image assets.
         self.with_read(|conn| {
             ensure_trip_exists(conn, &input.trip_id)?;
             if let Some(ref gid) = input.group_id {
                 ensure_group_in_trip(conn, gid, &input.trip_id, "Target group")?;
+            }
+            for card in &validated_cards {
+                if let Some(ref cid) = card.category_id {
+                    ensure_category_in_trip(conn, cid, &input.trip_id)?;
+                }
             }
             Ok(())
         })?;
@@ -1021,6 +1069,7 @@ impl VaultService {
             if let Some(ref pid) = input.parent_group_id {
                 ensure_group_in_trip(conn, pid, &input.trip_id, "Parent group")?;
             }
+            ensure_group_node_categories_in_trip(conn, &validated_root, &input.trip_id)?;
             Ok(())
         })?;
 
@@ -1098,6 +1147,7 @@ impl VaultService {
                 title: card.title,
                 notes: card.notes,
                 source_url: card.source_url,
+                category_id: card.category_id,
                 image_fit: card.image_fit,
                 image_path,
             });
@@ -1156,7 +1206,7 @@ pub(super) fn normalize_optional_text(value: Option<String>) -> Option<String> {
 
 pub(super) fn load_cards(conn: &Connection, trip_id: &str) -> Result<Vec<Card>, VaultError> {
     let mut stmt = conn.prepare(
-        "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+        "SELECT id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
                 image_path, image_fit, pos_x, pos_y, width, image_height,
                 created_at, updated_at
          FROM cards
@@ -1525,7 +1575,7 @@ fn row_to_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<Group> {
 
 pub(super) fn fetch_card_row(conn: &Connection, card_id: &str) -> Result<Card, VaultError> {
     conn.query_row(
-        "SELECT id, trip_id, group_id, sort_order, title, notes, source_url,
+        "SELECT id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
                 image_path, image_fit, pos_x, pos_y, width, image_height,
                 created_at, updated_at
          FROM cards
@@ -1546,18 +1596,19 @@ fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<Card> {
         id: row.get(0)?,
         trip_id: row.get(1)?,
         group_id: row.get(2)?,
-        sort_order: row.get(3)?,
-        title: row.get(4)?,
-        notes: row.get(5)?,
-        source_url: row.get(6)?,
-        image_path: row.get(7)?,
-        image_fit: row.get(8)?,
-        pos_x: row.get(9)?,
-        pos_y: row.get(10)?,
-        width: row.get(11)?,
-        image_height: row.get(12)?,
-        created_at: row.get(13)?,
-        updated_at: row.get(14)?,
+        category_id: row.get(3)?,
+        sort_order: row.get(4)?,
+        title: row.get(5)?,
+        notes: row.get(6)?,
+        source_url: row.get(7)?,
+        image_path: row.get(8)?,
+        image_fit: row.get(9)?,
+        pos_x: row.get(10)?,
+        pos_y: row.get(11)?,
+        width: row.get(12)?,
+        image_height: row.get(13)?,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
     })
 }
 
@@ -1565,6 +1616,7 @@ struct ValidatedBatchCard {
     title: Option<String>,
     notes: Option<String>,
     source_url: Option<String>,
+    category_id: Option<String>,
     image_fit: String,
     image: Option<(Vec<u8>, String)>,
 }
@@ -1573,6 +1625,7 @@ struct StagedBatchCard {
     title: Option<String>,
     notes: Option<String>,
     source_url: Option<String>,
+    category_id: Option<String>,
     image_fit: String,
     image_path: Option<String>,
 }
@@ -1633,6 +1686,7 @@ fn validate_batch_card(card: BatchCardInput) -> Result<ValidatedBatchCard, Vault
         title: normalize_optional_text(card.title),
         notes: normalize_optional_text(card.notes),
         source_url: normalize_optional_text(card.source_url),
+        category_id: normalize_optional_text(card.category_id),
         image_fit,
         image,
     })
@@ -1686,6 +1740,22 @@ fn ensure_group_in_trip(
     }
 }
 
+fn ensure_group_node_categories_in_trip(
+    conn: &Connection,
+    node: &ValidatedGroupNode,
+    trip_id: &str,
+) -> Result<(), VaultError> {
+    for card in &node.cards {
+        if let Some(ref cid) = card.category_id {
+            ensure_category_in_trip(conn, cid, trip_id)?;
+        }
+    }
+    for sub in &node.subgroups {
+        ensure_group_node_categories_in_trip(conn, sub, trip_id)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_staged_card(
     tx: &Connection,
@@ -1698,16 +1768,20 @@ fn insert_staged_card(
     spec: &StagedBatchCard,
     now: &str,
 ) -> Result<(), VaultError> {
+    if let Some(ref cid) = spec.category_id {
+        ensure_category_in_trip(tx, cid, trip_id)?;
+    }
     tx.execute(
         "INSERT INTO cards (
-            id, trip_id, group_id, sort_order, title, notes, source_url,
+            id, trip_id, group_id, category_id, sort_order, title, notes, source_url,
             image_path, image_fit, pos_x, pos_y, width, image_height,
             created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 240.0, 160.0, ?12, ?12)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 240.0, 160.0, ?13, ?13)",
         params![
             card_id,
             trip_id,
             group_id,
+            spec.category_id,
             sort_order,
             spec.title,
             spec.notes,

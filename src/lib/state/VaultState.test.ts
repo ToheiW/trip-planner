@@ -26,6 +26,7 @@ function makeCard(overrides: Partial<Card> = {}): Card {
     id: "card-1",
     tripId: "trip-1",
     groupId: null,
+    categoryId: null,
     sortOrder: 0,
     title: "Coco Grove",
     notes: null,
@@ -227,6 +228,7 @@ describe("VaultState", () => {
     releaseTripTwo({
       cards: [makeCard({ id: "stale", tripId: "trip-2" })],
       groups: [],
+      categories: [],
       scheduleDays: [],
     });
     await slowSelection;
@@ -409,6 +411,7 @@ describe("VaultState", () => {
     let currentSnapshot: TripSnapshot = {
       cards: [card1],
       groups: [],
+      categories: [],
       scheduleDays: initialDays,
     };
 
@@ -462,6 +465,7 @@ describe("VaultState", () => {
           updatedAt: "2026-01-01T00:00:00Z",
         },
       ],
+      categories: [],
       scheduleDays: updatedDays,
     };
 
@@ -496,8 +500,8 @@ describe("VaultState", () => {
 
     let currentTrips: Trip[] = [trip1, trip2];
     const snapshots: Record<string, TripSnapshot> = {
-      "trip-1": { cards: [card1], groups: [], scheduleDays: trip1Days },
-      "trip-2": { cards: [card2], groups: [], scheduleDays: trip2Days },
+      "trip-1": { cards: [card1], groups: [], categories: [], scheduleDays: trip1Days },
+      "trip-2": { cards: [card2], groups: [], categories: [], scheduleDays: trip2Days },
     };
 
     const channel = createVaultChangeChannel();
@@ -520,7 +524,7 @@ describe("VaultState", () => {
 
     // 1. Active Trip shortened to 1 day -> activeDayId falls back to Day 1
     currentTrips = [makeTrip({ id: "trip-1", title: "Siquijor", dayCount: 1 }), trip2];
-    snapshots["trip-1"] = { cards: [card1], groups: [], scheduleDays: [trip1Days[0]] };
+    snapshots["trip-1"] = { cards: [card1], groups: [], categories: [], scheduleDays: [trip1Days[0]] };
     channel.emit();
     await vi.waitFor(() => {
       expect(vault.scheduleDays).toHaveLength(1);
@@ -554,7 +558,7 @@ describe("VaultState", () => {
     const trip3 = makeTrip({ id: "trip-3", title: "Oaxaca", dayCount: 1 });
     const card3 = makeCard({ id: "card-3", tripId: "trip-3", title: "Mezcaleria" });
     currentTrips = [trip3];
-    snapshots["trip-3"] = { cards: [card3], groups: [], scheduleDays: makeScheduleDays(trip3) };
+    snapshots["trip-3"] = { cards: [card3], groups: [], categories: [], scheduleDays: makeScheduleDays(trip3) };
     channel.emit();
     await vi.waitFor(() => {
       expect(vault.activeTripId).toBe("trip-3");
@@ -594,6 +598,7 @@ describe("VaultState", () => {
         getTripSnapshot: async () => ({
           cards: structuredClone(currentCards),
           groups: structuredClone(currentGroups),
+          categories: [],
           scheduleDays: structuredClone(days),
         }),
         updateGroupWrapWidth: async (input) => {
@@ -693,6 +698,7 @@ describe("VaultState", () => {
           return {
             cards: structuredClone(currentCards),
             groups: [],
+            categories: [],
             scheduleDays: structuredClone(days),
           };
         },
@@ -733,6 +739,7 @@ describe("VaultState", () => {
     releaseSnapshot!({
       cards: structuredClone(currentCards),
       groups: [],
+      categories: [],
       scheduleDays: structuredClone(days),
     });
     await Promise.resolve();
@@ -774,6 +781,7 @@ describe("VaultState", () => {
           return {
             cards: structuredClone(dbCards),
             groups: [],
+            categories: [],
             scheduleDays: structuredClone(days),
           };
         },
@@ -801,6 +809,7 @@ describe("VaultState", () => {
     const stalePreWriteSnapshot: TripSnapshot = {
       cards: structuredClone(dbCards),
       groups: [],
+      categories: [],
       scheduleDays: structuredClone(days),
     };
     holdNextSnapshot = true;
@@ -858,6 +867,7 @@ describe("VaultState", () => {
         getTripSnapshot: async () => ({
           cards: structuredClone(dbCards),
           groups: [group1],
+          categories: [],
           scheduleDays: structuredClone(days),
         }),
         moveCard: async () => card1,
@@ -893,6 +903,228 @@ describe("VaultState", () => {
     await vi.waitFor(() => {
       expect(vault.cards.map((c) => c.id)).toEqual(["card-1", "card-mcp-after-fail"]);
     });
+
+    vault.dispose();
+  });
+
+  it("manages Trip Categories, categoryMap, Card category assignment, and non-destructive Category deletion", async () => {
+    const trip = makeTrip({ id: "trip-1" });
+    const goCat = {
+      id: "cat-go",
+      tripId: "trip-1",
+      name: "Places to Go",
+      color: "sky",
+      sortOrder: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const eatCat = {
+      id: "cat-eat",
+      tripId: "trip-1",
+      name: "Places to Eat",
+      color: "peach",
+      sortOrder: 1,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const card1 = makeCard({ id: "card-1", tripId: "trip-1", title: "Kiyomizu", categoryId: null });
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [{
+      id: "entry-1",
+      sectionId: days[0].sections[0].id,
+      cardId: card1.id,
+      title: null,
+      notes: null,
+      sortOrder: 0,
+      linkedCard: card1,
+    }];
+
+    let scheduleCallCount = 0;
+    const transitCat = {
+      id: "cat-transit",
+      tripId: "trip-1",
+      name: "Transit",
+      color: "mint",
+      sortOrder: 2,
+      createdAt: "2026-01-02T00:00:00Z",
+      updatedAt: "2026-01-02T00:00:00Z",
+    };
+    const renamedTransit = { ...transitCat, name: "Trains", color: "lemon" };
+    const categorizedCard = { ...card1, categoryId: transitCat.id };
+
+    const adapter = stateScenario(
+      {
+        initialTrips: [trip],
+        initialCards: [card1],
+        initialCategories: [goCat, eatCat],
+        scheduleDays: { "trip-1": days },
+      },
+      {
+        createCategory: async () => transitCat,
+        updateCategory: async () => renamedTransit,
+        updateCardCategory: async () => categorizedCard,
+        deleteCategory: async () => undefined,
+        getTripScheduleDays: async () => {
+          scheduleCallCount += 1;
+          return structuredClone(days);
+        },
+      },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+
+    expect(vault.categories.map((c) => c.id)).toEqual(["cat-go", "cat-eat"]);
+    expect(vault.categoryMap.get("cat-go")?.name).toBe("Places to Go");
+
+    const created = await vault.createCategory({ tripId: "trip-1", name: "Transit", color: "mint" });
+    expect(created.id).toBe("cat-transit");
+    expect(vault.categories).toHaveLength(3);
+    expect(vault.categoryMap.get("cat-transit")?.color).toBe("mint");
+
+    const updated = await vault.updateCategory({ id: "cat-transit", name: "Trains", color: "lemon" });
+    expect(updated.name).toBe("Trains");
+    expect(vault.categoryMap.get("cat-transit")?.color).toBe("lemon");
+
+    // Assign category to a scheduled card -> updates card and reloads schedule
+    await vault.setCardCategory("card-1", "cat-transit");
+    expect(vault.cards[0].categoryId).toBe("cat-transit");
+    expect(scheduleCallCount).toBe(1);
+
+    // Filter by the category, then delete it -> clears filter, resets card categoryId to null, reloads schedule
+    vault.setCanvasCategoryFilter("cat-transit");
+    expect(vault.activeCanvasCategoryFilter).toBe("cat-transit");
+
+    await vault.deleteCategory("cat-transit");
+    expect(vault.categories.map((c) => c.id)).toEqual(["cat-go", "cat-eat"]);
+    expect(vault.cards[0].categoryId).toBeNull();
+    expect(vault.activeCanvasCategoryFilter).toBeNull();
+    expect(scheduleCallCount).toBe(2);
+
+    vault.dispose();
+  });
+
+  it("manages activeTab, addDay, and tab-aware jump helpers", async () => {
+    const trip1 = makeTrip({ id: "trip-1", dayCount: 2 });
+    const trip2 = makeTrip({ id: "trip-2", title: "Kyoto", dayCount: 1 });
+    const days1 = makeScheduleDays(trip1);
+    const addedDay: ScheduleDay = {
+      id: "trip-1-day-3",
+      tripId: "trip-1",
+      sortOrder: 2,
+      sections: [{
+        id: "trip-1-day-3-all-day",
+        dayId: "trip-1-day-3",
+        name: "All-Day",
+        isDefaultAllDay: true,
+        sortOrder: 0,
+        entries: [],
+      }],
+    };
+
+    const adapter = stateScenario(
+      {
+        initialTrips: [trip1, trip2],
+        scheduleDays: { "trip-1": days1, "trip-2": makeScheduleDays(trip2) },
+      },
+      {
+        addDay: async () => addedDay,
+      },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+
+    expect(vault.activeTab).toBe("canvas");
+    vault.setActiveTab("schedule");
+    expect(vault.activeTab).toBe("schedule");
+    vault.toggleActiveTab();
+    expect(vault.activeTab).toBe("canvas");
+
+    const day3 = await vault.addDay();
+    expect(day3.id).toBe("trip-1-day-3");
+    expect(vault.scheduleDays).toHaveLength(3);
+    expect(vault.activeTrip?.dayCount).toBe(3);
+
+    // Jump from Canvas to Schedule Entry
+    vault.jumpToScheduleEntry("trip-1-day-2", "entry-42");
+    expect(vault.activeTab).toBe("schedule");
+    expect(vault.activeDayId).toBe("trip-1-day-2");
+    expect(vault.highlightedEntryId).toBe("entry-42");
+
+    // Jump from Schedule back to Canvas Card
+    vault.jumpToCanvasCard("card-9");
+    expect(vault.activeTab).toBe("canvas");
+    expect(vault.pendingCanvasFocusCardId).toBe("card-9");
+    vault.clearPendingCanvasFocusCard();
+    expect(vault.pendingCanvasFocusCardId).toBeNull();
+
+    // Switching trips clears canvas category filter & pending focus
+    vault.setCanvasCategoryFilter("uncategorized");
+    vault.jumpToCanvasCard("card-9");
+    await vault.selectTrip("trip-2");
+    expect(vault.activeCanvasCategoryFilter).toBeNull();
+    expect(vault.pendingCanvasFocusCardId).toBeNull();
+
+    vault.dispose();
+  });
+
+  it("refreshes categories on external vault-changed, clears stale deleted filter, and defers during inline edits", async () => {
+    const trip = makeTrip({ id: "trip-1" });
+    const goCat = {
+      id: "cat-go",
+      tripId: "trip-1",
+      name: "Places to Go",
+      color: "sky",
+      sortOrder: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const eatCat = {
+      id: "cat-eat",
+      tripId: "trip-1",
+      name: "Places to Eat",
+      color: "peach",
+      sortOrder: 1,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    let dbCategories = [goCat, eatCat];
+    const days = makeScheduleDays(trip);
+    const channel = createVaultChangeChannel();
+
+    const adapter = stateScenario(
+      {},
+      {
+        listTrips: async () => [trip],
+        getTripSnapshot: async () => ({
+          cards: [],
+          groups: [],
+          categories: structuredClone(dbCategories),
+          scheduleDays: structuredClone(days),
+        }),
+      },
+      { onVaultChanged: channel.onVaultChanged },
+    );
+
+    const vault = new VaultState(adapter);
+    await vault.load();
+    vault.setCanvasCategoryFilter("cat-eat");
+
+    // External delete of cat-eat while inline editing categories -> must defer
+    vault.setInlineEditing("categories", true);
+    dbCategories = [goCat];
+    channel.emit();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(vault.categories.map((c) => c.id)).toEqual(["cat-go", "cat-eat"]);
+    expect(vault.activeCanvasCategoryFilter).toBe("cat-eat");
+
+    // Ending inline edit flushes reload -> updates categories & clears stale deleted filter
+    vault.setInlineEditing("categories", false);
+    await vi.waitFor(() => {
+      expect(vault.categories.map((c) => c.id)).toEqual(["cat-go"]);
+    });
+    expect(vault.activeCanvasCategoryFilter).toBeNull();
 
     vault.dispose();
   });

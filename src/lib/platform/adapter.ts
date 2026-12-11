@@ -2,10 +2,12 @@ import type {
   AttachImageBytesInput,
   AttachImageFileInput,
   Card,
+  Category,
   ClipboardImage,
   CreateCardFromImageBytesInput,
   CreateCardFromImageFileInput,
   CreateCardInput,
+  CreateCategoryInput,
   CreateGroupInput,
   CreateLinkedEntryInput,
   CreateStandaloneEntryInput,
@@ -21,10 +23,12 @@ import type {
   Section,
   Trip,
   TripSnapshot,
+  UpdateCardCategoryInput,
   UpdateCardImageFitInput,
   UpdateCardInput,
   UpdateCardPositionInput,
   UpdateCardSizeInput,
+  UpdateCategoryInput,
   UpdateGroupInput,
   UpdateGroupPositionInput,
   UpdateGroupWrapWidthInput,
@@ -41,6 +45,11 @@ export interface VaultPersistence {
   deleteTrip(tripId: string): Promise<void>;
   getTripSnapshot(tripId: string): Promise<TripSnapshot>;
   getTripScheduleDays(tripId: string): Promise<ScheduleDay[]>;
+  addDay(tripId: string): Promise<ScheduleDay>;
+  listCategories(tripId: string): Promise<Category[]>;
+  createCategory(input: CreateCategoryInput): Promise<Category>;
+  updateCategory(input: UpdateCategoryInput): Promise<Category>;
+  deleteCategory(categoryId: string): Promise<void>;
   reorderDays(tripId: string, dayIds: string[]): Promise<void>;
   createSection(dayId: string, name: string): Promise<Section>;
   renameSection(sectionId: string, name: string): Promise<Section>;
@@ -55,6 +64,7 @@ export interface VaultPersistence {
   listCards(tripId: string): Promise<Card[]>;
   createCard(input: CreateCardInput): Promise<Card>;
   updateCard(input: UpdateCardInput): Promise<Card>;
+  updateCardCategory(input: UpdateCardCategoryInput): Promise<Card>;
   updateCardPosition(input: UpdateCardPositionInput): Promise<Card>;
   deleteCard(cardId: string, mode?: DeleteCardMode): Promise<void>;
   createCardFromImageBytes(input: CreateCardFromImageBytesInput): Promise<Card>;

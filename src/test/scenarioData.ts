@@ -1,10 +1,11 @@
-import type { Card, Group, ScheduleDay, Trip } from "../lib/domain/types";
+import type { Card, Category, Group, ScheduleDay, Trip, TripSnapshot } from "../lib/domain/types";
 
 export interface ScenarioSeed {
   vaultPath?: string;
   initialTrips?: Trip[];
   initialCards?: Card[];
   initialGroups?: Group[];
+  initialCategories?: Category[];
   scheduleDays?: Record<string, ScheduleDay[]>;
   clipboardText?: string | null;
   clipboardImage?: { bytes: number[]; extension: string } | null;
@@ -33,7 +34,8 @@ export function snapshotFixtures(seed: ScenarioSeed) {
     snapshots: Object.fromEntries(trips.map((trip) => [trip.id, {
       cards: structuredClone((seed.initialCards ?? []).filter((card) => card.tripId === trip.id)),
       groups: structuredClone((seed.initialGroups ?? []).filter((group) => group.tripId === trip.id)),
+      categories: structuredClone((seed.initialCategories ?? []).filter((category) => category.tripId === trip.id)),
       scheduleDays: structuredClone(seed.scheduleDays?.[trip.id] ?? scheduleFixture(trip)),
-    }])) as Record<string, { cards: Card[]; groups: Group[]; scheduleDays: ScheduleDay[] }>,
+    }])) as Record<string, TripSnapshot>,
   };
 }

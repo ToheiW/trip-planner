@@ -20,6 +20,7 @@ fn make_card(
         id: id.to_string(),
         trip_id: "trip-1".to_string(),
         group_id: group_id.map(str::to_string),
+        category_id: None,
         sort_order,
         title: Some(format!("Card {id}")),
         notes: None,
@@ -280,6 +281,7 @@ fn vault_atomic_group_tree_and_card_batches_rollback_on_validation_error_and_nev
             source_url: None,
             pos_x: 610.0,
             pos_y: 120.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -338,6 +340,7 @@ fn vault_atomic_group_tree_and_card_batches_rollback_on_validation_error_and_nev
                         title: Some("Hotel A".into()),
                         notes: Some("Near Kyoto Station".into()),
                         source_url: Some("https://example.com/a".into()),
+                        category_id: None,
                         image_fit: Some("fit".into()),
                         image: None,
                     },

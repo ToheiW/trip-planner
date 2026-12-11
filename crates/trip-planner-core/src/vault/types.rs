@@ -1,5 +1,15 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
+
+pub fn deserialize_optional_nullable<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
 
 #[derive(Debug, Error)]
 pub enum VaultError {
@@ -65,9 +75,51 @@ pub struct ScheduleDay {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct Category {
+    pub id: String,
+    pub trip_id: String,
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCategoryInput {
+    pub trip_id: String,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCategoryInput {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateCategoryFieldsInput {
+    pub id: String,
+    pub name: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteCategoryResult {
+    pub deleted_category_id: String,
+    pub cleared_card_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct TripSnapshot {
     pub cards: Vec<Card>,
     pub groups: Vec<Group>,
+    pub categories: Vec<Category>,
     pub schedule_days: Vec<ScheduleDay>,
 }
 
@@ -76,6 +128,7 @@ pub struct FullTripSnapshot {
     pub trip: Trip,
     pub cards: Vec<Card>,
     pub groups: Vec<Group>,
+    pub categories: Vec<Category>,
     pub schedule_days: Vec<ScheduleDay>,
 }
 
@@ -84,6 +137,7 @@ impl From<FullTripSnapshot> for TripSnapshot {
         Self {
             cards: snapshot.cards,
             groups: snapshot.groups,
+            categories: snapshot.categories,
             schedule_days: snapshot.schedule_days,
         }
     }
@@ -173,6 +227,7 @@ pub struct Card {
     pub id: String,
     pub trip_id: String,
     pub group_id: Option<String>,
+    pub category_id: Option<String>,
     pub sort_order: i64,
     pub title: Option<String>,
     pub notes: Option<String>,
@@ -194,6 +249,8 @@ pub struct CreateCardInput {
     pub title: Option<String>,
     pub notes: Option<String>,
     pub source_url: Option<String>,
+    #[serde(default)]
+    pub category_id: Option<String>,
     pub pos_x: f64,
     pub pos_y: f64,
 }
@@ -205,6 +262,19 @@ pub struct UpdateCardInput {
     pub title: Option<String>,
     pub notes: Option<String>,
     pub source_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub category_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCardCategoryInput {
+    pub card_id: String,
+    pub category_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -362,6 +432,7 @@ pub struct BatchCardInput {
     pub title: Option<String>,
     pub notes: Option<String>,
     pub source_url: Option<String>,
+    pub category_id: Option<String>,
     pub image_fit: Option<String>,
     pub image: Option<PreloadedImage>,
 }
@@ -401,6 +472,7 @@ pub struct UpdateCardFieldsInput {
     pub title: Option<Option<String>>,
     pub notes: Option<Option<String>>,
     pub source_url: Option<Option<String>>,
+    pub category_id: Option<Option<String>>,
     pub image_fit: Option<String>,
 }
 

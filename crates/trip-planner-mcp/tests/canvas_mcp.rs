@@ -318,6 +318,7 @@ fn update_move_and_delete_group_and_card_tools_enforce_validation_cycles_and_saf
             source_url: None,
             pos_x: 680.0,
             pos_y: 110.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -662,6 +663,7 @@ fn sequential_empty_groups_heavy_population_extraction_and_deletion_preserve_zer
             source_url: None,
             pos_x: 90.0,
             pos_y: 520.0,
+            category_id: None,
         })
         .unwrap();
 

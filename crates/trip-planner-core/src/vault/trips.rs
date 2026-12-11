@@ -7,12 +7,13 @@ use uuid::Uuid;
 
 use super::bounds::canvas_bounds;
 use super::canvas::{load_cards, load_groups};
+use super::categories::{load_categories, seed_default_categories_in_tx};
 use super::schedule::{
     insert_schedule_day_with_all_day_section, load_schedule_days_with_cards,
 };
 use super::types::{
-    Card, CreateTripInput, FullTripSnapshot, PatchTripInput, TrimDaysMode, Trip, TripSnapshot,
-    UpdateTripCameraInput, UpdateTripInput, VaultError,
+    Card, CreateTripInput, FullTripSnapshot, PatchTripInput, ScheduleDay, TrimDaysMode, Trip,
+    TripSnapshot, UpdateTripCameraInput, UpdateTripInput, VaultError,
 };
 use super::VaultService;
 
@@ -68,6 +69,7 @@ impl VaultService {
             for sort_order in 0..day_count {
                 insert_schedule_day_with_all_day_section(tx, &trip_id, sort_order as i64)?;
             }
+            seed_default_categories_in_tx(tx, &trip_id, &now)?;
             Ok(())
         });
 
@@ -113,6 +115,7 @@ impl VaultService {
             let trip = fetch_trip_by_id(tx, trip_id)?;
             let cards = load_cards(tx, trip_id)?;
             let groups = load_groups(tx, trip_id)?;
+            let categories = load_categories(tx, trip_id)?;
             after_canvas_read();
             let cards_by_id: HashMap<&str, &Card> = cards
                 .iter()
@@ -123,6 +126,7 @@ impl VaultService {
                 trip,
                 cards,
                 groups,
+                categories,
                 schedule_days,
             })
         })
@@ -232,6 +236,24 @@ impl VaultService {
             }
             effects.remove_trip_assets_dir(trip_id);
             Ok(())
+        })
+    }
+
+    pub fn add_day(&self, trip_id: &str) -> Result<ScheduleDay, VaultError> {
+        self.with_tx(|tx, _effects| {
+            ensure_trip_exists(tx, trip_id)?;
+            let next_sort_order: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM schedule_days WHERE trip_id = ?1",
+                params![trip_id],
+                |row| row.get(0),
+            )?;
+            let day = insert_schedule_day_with_all_day_section(tx, trip_id, next_sort_order)?;
+            let now = Utc::now().to_rfc3339();
+            tx.execute(
+                "UPDATE trips SET updated_at = ?1 WHERE id = ?2",
+                params![now, trip_id],
+            )?;
+            Ok(day)
         })
     }
 

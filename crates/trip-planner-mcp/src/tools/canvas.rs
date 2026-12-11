@@ -75,6 +75,7 @@ impl CardSpecInput {
             title: self.title,
             notes: self.notes,
             source_url: self.source_url,
+            category_id: None,
             image_fit: self.image_fit,
             image,
         })
@@ -807,6 +808,7 @@ fn handle_update_card(
         title: args.title,
         notes: args.notes,
         source_url: args.source_url,
+        category_id: None,
         image_fit: args.image_fit,
     })?;
     let view = CanvasCardView::from_card(ctx.vault.vault_root(), &updated);

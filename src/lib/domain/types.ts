@@ -40,8 +40,12 @@ export interface ScheduleDay {
 export interface TripSnapshot {
   cards: Card[];
   groups: Group[];
+  categories: Category[];
   scheduleDays: ScheduleDay[];
 }
+
+export type WorkspaceTab = "canvas" | "schedule";
+export type CanvasCategoryFilter = string | "uncategorized" | null;
 
 export interface CreateTripInput {
   title: string;
@@ -96,6 +100,7 @@ export interface Card {
   id: string;
   tripId: string;
   groupId: string | null;
+  categoryId: string | null;
   sortOrder: number;
   title: string | null;
   notes: string | null;
@@ -115,6 +120,7 @@ export interface CreateCardInput {
   title?: string | null;
   notes?: string | null;
   sourceUrl?: string | null;
+  categoryId?: string | null;
   posX: number;
   posY: number;
 }
@@ -124,6 +130,12 @@ export interface UpdateCardInput {
   title: string | null;
   notes: string | null;
   sourceUrl: string | null;
+  categoryId?: string | null;
+}
+
+export interface UpdateCardCategoryInput {
+  cardId: string;
+  categoryId: string | null;
 }
 
 export interface UpdateCardPositionInput {
@@ -183,6 +195,30 @@ export type GroupColor =
   | "rose"
   | "lemon"
   | "sand";
+
+export type CategoryColor = GroupColor;
+
+export interface Category {
+  id: string;
+  tripId: string;
+  name: string;
+  color: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCategoryInput {
+  tripId: string;
+  name: string;
+  color?: string | null;
+}
+
+export interface UpdateCategoryInput {
+  id: string;
+  name: string;
+  color: string;
+}
 
 export interface Group {
   id: string;

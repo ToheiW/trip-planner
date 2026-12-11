@@ -126,6 +126,7 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             source_url: None,
             pos_x: 80.0,
             pos_y: 80.0,
+            category_id: None,
         })
         .unwrap();
     let png_card = vault
@@ -144,6 +145,7 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             source_url: None,
             pos_x: 360.0,
             pos_y: 80.0,
+            category_id: None,
         })
         .unwrap();
     let jpg_card = vault
@@ -162,6 +164,7 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             source_url: None,
             pos_x: 640.0,
             pos_y: 80.0,
+            category_id: None,
         })
         .unwrap();
     let webp_card = vault
@@ -180,6 +183,7 @@ fn get_card_image_returns_base64_image_content_with_accurate_mime_and_errors_on_
             source_url: None,
             pos_x: 920.0,
             pos_y: 80.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -275,6 +279,7 @@ fn attach_card_image_supports_local_files_image_fit_replacement_and_orphan_clean
             source_url: None,
             pos_x: 80.0,
             pos_y: 80.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -694,6 +699,7 @@ fn attach_card_image_downloads_valid_remote_images_and_rejects_invalid_payloads_
             source_url: None,
             pos_x: 80.0,
             pos_y: 80.0,
+            category_id: None,
         })
         .unwrap();
 
@@ -1170,6 +1176,7 @@ fn ssrf_guard_blocks_private_loopback_link_local_cgnat_mapped_ipv6_and_private_r
             source_url: None,
             pos_x: 0.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .unwrap();
 

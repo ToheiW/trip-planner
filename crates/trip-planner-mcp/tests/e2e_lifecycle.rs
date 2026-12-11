@@ -361,6 +361,7 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
             source_url: Some("https://example.com/higashiyama".into()),
             pos_x: 0.0,
             pos_y: 0.0,
+            category_id: None,
         })
         .expect("user grouped Card should be created");
     desktop_vault
@@ -393,6 +394,7 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
             source_url: None,
             pos_x: 840.0,
             pos_y: 120.0,
+            category_id: None,
         })
         .expect("user root flight Card should be created");
 
@@ -405,6 +407,7 @@ fn full_trip_lifecycle_over_real_stdio_preserves_layout_advances_data_version_an
             source_url: None,
             pos_x: 1160.0,
             pos_y: 120.0,
+            category_id: None,
         })
         .expect("pasted screenshot Card should be created");
     desktop_vault

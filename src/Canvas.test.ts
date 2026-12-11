@@ -26,6 +26,7 @@ function makeCard(overrides: Partial<Card> = {}): Card {
     id: "card-1",
     tripId: "trip-1",
     groupId: null,
+    categoryId: null,
     sortOrder: 0,
     title: "Coco Grove Beach Resort",
     notes: "Beachfront cottages",

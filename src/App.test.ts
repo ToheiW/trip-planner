@@ -17,7 +17,7 @@ function makeTrip(overrides: Partial<Trip> = {}): Trip {
 
 function makeCard(overrides: Partial<Card> = {}): Card {
   return {
-    id: "c1", tripId: "t1", groupId: null, sortOrder: 0,
+    id: "c1", tripId: "t1", groupId: null, categoryId: null, sortOrder: 0,
     title: "Coco Grove", notes: "Beachfront cottages", sourceUrl: null,
     imagePath: null, imageFit: "fill", posX: 80, posY: 100,
     width: 240, imageHeight: 160, createdAt: "2026-01-01T00:00:00Z",
@@ -333,6 +333,7 @@ describe("Trip Planner App Shell", () => {
         getTripSnapshot: async () => ({
           cards: structuredClone(currentCards),
           groups: [],
+          categories: [],
           scheduleDays: structuredClone(days),
         }),
       },

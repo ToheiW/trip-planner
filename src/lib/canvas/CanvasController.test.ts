@@ -29,6 +29,7 @@ export function makeCard(overrides: Partial<Card> = {}): Card {
     id: "card-1",
     tripId: "trip-1",
     groupId: null,
+    categoryId: null,
     sortOrder: 0,
     title: "Coco Grove",
     notes: null,
@@ -473,6 +474,7 @@ describe("CanvasController", () => {
     releaseTripTwo({
       cards: [makeCard({ id: "c-offscreen", tripId: "trip-2", posX: 1000, posY: 800, width: 240 })],
       groups: [],
+      categories: [],
       scheduleDays: [],
     });
     await selectionPromise;
@@ -626,6 +628,7 @@ describe("CanvasController", () => {
       releaseTripTwo({
         cards: [makeCard({ id: "c-trip2", tripId: "trip-2", posX: 1000, posY: 800, width: 240 })],
         groups: [],
+        categories: [],
         scheduleDays: [],
       });
       await selectionPromise;
@@ -1876,6 +1879,7 @@ describe("CanvasController", () => {
         getTripSnapshot: async () => ({
           cards: structuredClone(currentCards),
           groups: structuredClone(currentGroups),
+          categories: [],
           scheduleDays: structuredClone(days),
         }),
       },

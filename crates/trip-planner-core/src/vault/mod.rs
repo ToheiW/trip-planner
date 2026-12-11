@@ -1,6 +1,7 @@
 mod assets;
 mod bounds;
 mod canvas;
+mod categories;
 mod db;
 pub mod layout;
 mod schedule;
@@ -24,6 +25,7 @@ pub use assets::{
 pub use canvas::{
     card_display_title, validate_image_fit, validate_pastel_group_color, VALID_GROUP_COLORS,
 };
+pub use categories::{validate_category_color, DEFAULT_CATEGORIES};
 pub use schedule::schedule_entry_display_title;
 pub use types::*;
 

@@ -899,6 +899,7 @@ mod tests {
                 title: Some("Coco Grove Resort".to_string()),
                 notes: Some("Beachfront cottages".to_string()),
                 source_url: Some("https://example.com/place?a=1&b=2".to_string()),
+                category_id: None,
             })
             .unwrap();
 
@@ -910,6 +911,7 @@ mod tests {
                 source_url: Some("javascript:alert(1)".to_string()),
                 pos_x: 100.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
 
@@ -1023,6 +1025,7 @@ mod tests {
                 source_url: None,
                 pos_x: 0.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
         service
@@ -1043,6 +1046,7 @@ mod tests {
                 source_url: None,
                 pos_x: 0.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
         service
@@ -1063,6 +1067,7 @@ mod tests {
                 source_url: None,
                 pos_x: 500.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
 
@@ -1144,6 +1149,7 @@ mod tests {
                     title: Some(format!("  {prefix} Titled  ")),
                     notes: None,
                     source_url: Some(format!("https://example.com/{prefix}-titled")),
+                    category_id: None,
                     pos_x: 0.0,
                     pos_y: 0.0,
                 })
@@ -1154,6 +1160,7 @@ mod tests {
                     title: None,
                     notes: None,
                     source_url: Some(format!("https://example.com/{prefix}-url-only")),
+                    category_id: None,
                     pos_x: 10.0,
                     pos_y: 0.0,
                 })
@@ -1164,6 +1171,7 @@ mod tests {
                     title: Some("Placeholder".to_string()),
                     notes: None,
                     source_url: Some(format!("https://example.com/{prefix}-ws-url")),
+                    category_id: None,
                     pos_x: 20.0,
                     pos_y: 0.0,
                 })
@@ -1176,6 +1184,7 @@ mod tests {
                     source_url: Some("https://example.com/ignored".to_string()),
                     pos_x: 30.0,
                     pos_y: 0.0,
+                    category_id: None,
                 })
                 .unwrap();
             let photo_only = service
@@ -1358,6 +1367,7 @@ mod tests {
                 source_url: None,
                 pos_x: 0.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
         let backup_card = reader
@@ -1368,6 +1378,7 @@ mod tests {
                 source_url: None,
                 pos_x: 100.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
         reader
@@ -1407,6 +1418,7 @@ mod tests {
                         title: Some("Updated Scheduled Card".to_string()),
                         notes: None,
                         source_url: None,
+                        category_id: None,
                     })
                     .unwrap();
                 writer
@@ -1415,6 +1427,7 @@ mod tests {
                         title: Some("Updated Backup Card".to_string()),
                         notes: None,
                         source_url: None,
+                        category_id: None,
                     })
                     .unwrap();
                 writer
@@ -1489,6 +1502,7 @@ mod tests {
                 source_url: None,
                 pos_x: 0.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
         let small_backup = service
@@ -1499,6 +1513,7 @@ mod tests {
                 source_url: None,
                 pos_x: 100.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
         service
@@ -1551,6 +1566,7 @@ mod tests {
                 source_url: None,
                 pos_x: 0.0,
                 pos_y: 0.0,
+                category_id: None,
             })
             .unwrap();
         for (idx, group) in large_groups.iter().enumerate() {
@@ -1560,6 +1576,7 @@ mod tests {
                     title: Some(format!("Backup Idea {idx}")),
                     notes: None,
                     source_url: None,
+                    category_id: None,
                     pos_x: (idx as f64) * 50.0,
                     pos_y: 100.0,
                 })

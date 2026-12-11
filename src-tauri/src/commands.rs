@@ -6,13 +6,14 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::vault::{
-    AttachImageBytesInput, AttachImageFileInput, Card, CreateCardFromImageBytesInput,
-    CreateCardFromImageFileInput, CreateCardInput, CreateGroupInput, CreateLinkedEntryInput,
-    CreateStandaloneEntryInput, CreateTripInput, DeleteCardMode, Group, MoveCardInput,
-    MoveGroupInput, MoveScheduleEntryInput, ScheduleDay, ScheduleEntry, Section, Trip,
-    TripSnapshot, UpdateCardImageFitInput, UpdateCardInput, UpdateCardPositionInput,
-    UpdateCardSizeInput, UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput,
-    UpdateScheduleEntryInput, UpdateTripCameraInput, UpdateTripInput, VaultService,
+    AttachImageBytesInput, AttachImageFileInput, Card, Category, CreateCardFromImageBytesInput,
+    CreateCardFromImageFileInput, CreateCardInput, CreateCategoryInput, CreateGroupInput,
+    CreateLinkedEntryInput, CreateStandaloneEntryInput, CreateTripInput, DeleteCardMode, Group,
+    MoveCardInput, MoveGroupInput, MoveScheduleEntryInput, ScheduleDay, ScheduleEntry, Section,
+    Trip, TripSnapshot, UpdateCardCategoryInput, UpdateCardImageFitInput, UpdateCardInput,
+    UpdateCardPositionInput, UpdateCardSizeInput, UpdateCategoryInput, UpdateGroupInput,
+    UpdateGroupPositionInput, UpdateGroupWrapWidthInput, UpdateScheduleEntryInput,
+    UpdateTripCameraInput, UpdateTripInput, VaultService,
 };
 
 #[tauri::command]
@@ -61,6 +62,45 @@ pub fn get_trip_schedule_days(
 ) -> Result<Vec<ScheduleDay>, String> {
     vault
         .get_trip_schedule_days(&trip_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_day(vault: State<'_, VaultService>, trip_id: String) -> Result<ScheduleDay, String> {
+    vault.add_day(&trip_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_categories(
+    vault: State<'_, VaultService>,
+    trip_id: String,
+) -> Result<Vec<Category>, String> {
+    vault.list_categories(&trip_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_category(
+    vault: State<'_, VaultService>,
+    input: CreateCategoryInput,
+) -> Result<Category, String> {
+    vault.create_category(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_category(
+    vault: State<'_, VaultService>,
+    input: UpdateCategoryInput,
+) -> Result<Category, String> {
+    vault.update_category(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_category(
+    vault: State<'_, VaultService>,
+    category_id: String,
+) -> Result<(), String> {
+    vault
+        .delete_category(&category_id)
         .map_err(|e| e.to_string())
 }
 
@@ -184,6 +224,16 @@ pub fn update_card(
     input: UpdateCardInput,
 ) -> Result<Card, String> {
     vault.update_card(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_card_category(
+    vault: State<'_, VaultService>,
+    input: UpdateCardCategoryInput,
+) -> Result<Card, String> {
+    vault
+        .update_card_category(input)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
