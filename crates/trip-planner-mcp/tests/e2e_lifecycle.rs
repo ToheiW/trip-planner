@@ -1164,6 +1164,7 @@ fn mcp_locations_travel_legs_detach_and_itinerary_export_end_to_end() {
             dest_lat: f64,
             _dest_lng: f64,
             travel_mode: TravelMode,
+            _include_polyline: bool,
         ) -> Result<MapRouteResult, MapError> {
             // Succeed for Station -> Fushimi Inari (Transit), fail for others to exercise fallback
             if travel_mode == TravelMode::Transit
@@ -1173,6 +1174,7 @@ fn mcp_locations_travel_legs_detach_and_itinerary_export_end_to_end() {
                 Ok(MapRouteResult {
                     distance_meters: 3_100,
                     duration_seconds: 600,
+                    polyline: None,
                 })
             } else {
                 Err(MapError::Unavailable("route unavailable in stub".into()))
@@ -1356,6 +1358,7 @@ fn mcp_locations_travel_legs_detach_and_itinerary_export_end_to_end() {
             dest_lat: 34.967140,
             dest_lng: 135.772672,
             travel_mode: TravelMode::Transit,
+            include_polyline: false,
         })
         .unwrap();
     assert_eq!(resolved.distance_meters, 3_100);

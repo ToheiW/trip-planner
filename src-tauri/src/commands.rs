@@ -6,12 +6,13 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::vault::{
-    haversine_meters, validate_coordinates, AttachImageBytesInput, AttachImageFileInput, Card,
-    Category, CreateCardFromImageBytesInput, CreateCardFromImageFileInput, CreateCardInput,
-    CreateCategoryInput, CreateGroupInput, CreateLinkedEntryInput, CreateStandaloneEntryInput,
-    CreateTripInput, DeleteCardMode, Group, LocationSearchRegion, LocationSearchResult,
-    MoveCardInput, MoveGroupInput, MoveScheduleEntryInput, RouteCacheKey, RouteEstimate,
-    RoutePairQuery, RouteSource, ScheduleDay, ScheduleEntry, Section, Trip, TripSnapshot,
+    haversine_meters, normalize_polyline, validate_coordinates, AttachImageBytesInput,
+    AttachImageFileInput, Card, Category, CreateCardFromImageBytesInput,
+    CreateCardFromImageFileInput, CreateCardInput, CreateCategoryInput, CreateGroupInput,
+    CreateLinkedEntryInput, CreateStandaloneEntryInput, CreateTripInput, DeleteCardMode, Group,
+    LocationSearchRegion, LocationSearchResult, MoveCardInput, MoveGroupInput,
+    MoveScheduleEntryInput, RouteCacheKey, RouteEstimate, RoutePairQuery, RouteSource,
+    ScheduleDay, ScheduleEntry, Section, TravelMode, Trip, TripSnapshot,
     UpdateCardCategoryInput, UpdateCardImageFitInput, UpdateCardInput, UpdateCardLocationInput,
     UpdateCardPositionInput, UpdateCardPriceInput, UpdateCardSizeInput, UpdateCategoryInput,
     UpdateGroupInput, UpdateGroupPositionInput, UpdateGroupWrapWidthInput,
@@ -304,12 +305,20 @@ pub async fn resolve_route(
     vault: State<'_, VaultService>,
     query: RoutePairQuery,
 ) -> Result<RouteEstimate, String> {
-    if let Some(hit) = vault
+    let wants_polyline = query.include_polyline && query.travel_mode != TravelMode::Transit;
+    let cached_legacy = match vault
         .lookup_cached_or_same_spot(&query)
         .map_err(|e| e.to_string())?
     {
-        return Ok(hit);
-    }
+        Some(hit)
+            if hit.source == RouteSource::SameSpot
+                || !wants_polyline
+                || hit.polyline.is_some() =>
+        {
+            return Ok(hit);
+        }
+        other => other,
+    };
 
     let key = RouteCacheKey::from_coords(
         query.origin_lat,
@@ -327,16 +336,37 @@ pub async fn resolve_route(
             query_clone.dest_lat,
             query_clone.dest_lng,
             query_clone.travel_mode,
+            wants_polyline,
         )
     })
     .await
     .map_err(|e| format!("Route resolution task failed: {e}"))?;
 
     match route_result {
-        Ok(res) => vault
-            .store_cached_route(key, res.distance_meters, res.duration_seconds)
-            .map_err(|e| e.to_string()),
+        Ok(res) => {
+            let polyline = if query.travel_mode == TravelMode::Transit {
+                None
+            } else {
+                res.polyline.and_then(normalize_polyline)
+            };
+            if let Some(cached) = cached_legacy {
+                if polyline.is_none() {
+                    return Ok(cached);
+                }
+            }
+            vault
+                .store_cached_route_with_polyline(
+                    key,
+                    res.distance_meters,
+                    res.duration_seconds,
+                    polyline,
+                )
+                .map_err(|e| e.to_string())
+        }
         Err(_) => {
+            if let Some(cached) = cached_legacy {
+                return Ok(cached);
+            }
             let straight_meters = haversine_meters(
                 query.origin_lat,
                 query.origin_lng,
@@ -353,6 +383,7 @@ pub async fn resolve_route(
                 duration_seconds: None,
                 source: RouteSource::StraightLineFallback,
                 fetched_at: None,
+                polyline: None,
             })
         }
     }

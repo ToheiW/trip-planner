@@ -1557,4 +1557,172 @@ describe("VaultState", () => {
       vi.useRealTimers();
     }
   });
+
+  it("hydrates cached route polylines and lazily upgrades legacy polyline-less Driving/Walking legs", async () => {
+    const locA = { name: "Kyoto Station", address: null, latitude: 34.98585, longitude: 135.75877 };
+    const locB = { name: "Fushimi Inari", address: null, latitude: 34.96714, longitude: 135.77267 };
+    const locC = { name: "Kiyomizu-dera", address: null, latitude: 34.99486, longitude: 135.78505 };
+    const locD = { name: "Arashiyama", address: null, latitude: 35.01164, longitude: 135.67676 };
+    const locE = { name: "Kinkaku-ji", address: null, latitude: 35.03937, longitude: 135.72924 };
+
+    const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+    const days = makeScheduleDays(trip);
+    const secId = days[0].sections[0].id;
+    days[0].sections[0].entries = [
+      { id: "e1", sectionId: secId, cardId: null, title: "Station", notes: null, location: locA, sortOrder: 0 },
+      { id: "e2", sectionId: secId, cardId: null, title: "Inari", notes: null, location: locB, sortOrder: 1 },
+      { id: "e3", sectionId: secId, cardId: null, title: "Kiyomizu", notes: null, location: locC, travelModeOverride: "walking", sortOrder: 2 },
+      { id: "e4", sectionId: secId, cardId: null, title: "Arashiyama", notes: null, location: locD, travelModeOverride: "transit", sortOrder: 3 },
+      { id: "e5", sectionId: secId, cardId: null, title: "Kinkaku-ji", notes: null, location: locE, sortOrder: 4 },
+    ];
+
+    const cachedPolylineAB: Array<[number, number]> = [
+      [locA.latitude, locA.longitude],
+      [34.9765, 135.7657],
+      [locB.latitude, locB.longitude],
+    ];
+    const upgradedPolylineBC: Array<[number, number]> = [
+      [locB.latitude, locB.longitude],
+      [34.981, 135.779],
+      [locC.latitude, locC.longitude],
+    ];
+
+    const getCachedRoutes = vi.fn(async () => [
+      {
+        originLatE5: 3498585,
+        originLngE5: 13575877,
+        destLatE5: 3496714,
+        destLngE5: 13577267,
+        travelMode: "driving" as const,
+        distanceMeters: 3_100,
+        durationSeconds: 540,
+        source: "cache" as const,
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: cachedPolylineAB,
+      },
+      {
+        originLatE5: 3496714,
+        originLngE5: 13577267,
+        destLatE5: 3499486,
+        destLngE5: 13578505,
+        travelMode: "walking" as const,
+        distanceMeters: 4_200,
+        durationSeconds: 3_100,
+        source: "cache" as const,
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: null,
+      },
+      {
+        originLatE5: 3499486,
+        originLngE5: 13578505,
+        destLatE5: 3501164,
+        destLngE5: 13567676,
+        travelMode: "transit" as const,
+        distanceMeters: 10_500,
+        durationSeconds: 2_100,
+        source: "cache" as const,
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: null,
+      },
+      {
+        originLatE5: 3501164,
+        originLngE5: 13567676,
+        destLatE5: 3503937,
+        destLngE5: 13572924,
+        travelMode: "driving" as const,
+        distanceMeters: 6_400,
+        durationSeconds: 960,
+        source: "cache" as const,
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: null,
+      },
+    ]);
+
+    const resolveRoute = vi.fn(async (query) => {
+      // B->C walking upgrades with a polyline
+      if (query.travelMode === "walking") {
+        return {
+          originLatE5: 3496714,
+          originLngE5: 13577267,
+          destLatE5: 3499486,
+          destLngE5: 13578505,
+          travelMode: "walking" as const,
+          distanceMeters: 4_250,
+          durationSeconds: 3_120,
+          source: "mapkit" as const,
+          fetchedAt: "2026-01-02T00:00:00Z",
+          polyline: upgradedPolylineBC,
+        };
+      }
+      // D->E driving fails offline and returns the cached metrics without a polyline
+      return {
+        originLatE5: 3501164,
+        originLngE5: 13567676,
+        destLatE5: 3503937,
+        destLngE5: 13572924,
+        travelMode: "driving" as const,
+        distanceMeters: 6_400,
+        durationSeconds: 960,
+        source: "cache" as const,
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: null,
+      };
+    });
+
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], scheduleDays: { "trip-1": days } },
+      {},
+      {},
+      {},
+      { getCachedRoutes, resolveRoute },
+    );
+
+    const vault = new VaultState(test.services);
+    await vault.load();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // All 4 legs were hydrated from SQLite cache on load -> 0 resolveRoute calls initially
+    expect(resolveRoute).toHaveBeenCalledTimes(0);
+    expect(vault.getRouteEstimate(locA, locB, "driving")?.polyline).toEqual(cachedPolylineAB);
+    expect(vault.getRouteEstimate(locB, locC, "walking")?.polyline).toBeNull();
+
+    // Now request Day 1 polylines: A->B already has polyline, C->D is transit (skipped),
+    // B->C (walking) and D->E (driving) are queued with includePolyline: true
+    await vault.hydrateDayRoutePolylines(days[0].id);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(resolveRoute).toHaveBeenCalledTimes(2);
+    expect(resolveRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        originLat: locB.latitude,
+        destLat: locC.latitude,
+        travelMode: "walking",
+        includePolyline: true,
+      }),
+    );
+    expect(resolveRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        originLat: locD.latitude,
+        destLat: locE.latitude,
+        travelMode: "driving",
+        includePolyline: true,
+      }),
+    );
+
+    // B->C now has its upgraded polyline; D->E kept its cached metrics; A->B kept its polyline
+    expect(vault.getRouteEstimate(locA, locB, "driving")?.polyline).toEqual(cachedPolylineAB);
+    expect(vault.getRouteEstimate(locB, locC, "walking")?.polyline).toEqual(upgradedPolylineBC);
+    expect(vault.getRouteEstimate(locC, locD, "transit")?.polyline).toBeNull();
+    expect(vault.getRouteEstimate(locD, locE, "driving")?.distanceMeters).toBe(6_400);
+    expect(vault.getRouteEstimate(locD, locE, "driving")?.polyline).toBeNull();
+
+    // Calling hydrateDayRoutePolylines again does NOT spin-retry D->E
+    await vault.hydrateDayRoutePolylines(days[0].id);
+    await Promise.resolve();
+    expect(resolveRoute).toHaveBeenCalledTimes(2);
+
+    vault.dispose();
+  });
 });

@@ -39,11 +39,11 @@ pub use canvas::{
 pub use categories::{validate_category_color, DEFAULT_CATEGORIES};
 pub use location::{
     build_apple_maps_url, compute_day_travel_summary, compute_trip_travel_summaries,
-    format_distance, format_duration, haversine_meters, is_same_spot, quantize_coord_e5,
-    resolve_effective_entry_location, validate_coordinates, validate_location,
+    format_distance, format_duration, haversine_meters, is_same_spot, normalize_polyline,
+    quantize_coord_e5, resolve_effective_entry_location, validate_coordinates, validate_location,
     validate_optional_location, DayTravelSummary, DistanceUnit, Location, LocationSearchRegion,
     LocationSearchResult, RouteCacheKey, RouteEstimate, RoutePairQuery, RouteSource, TravelLeg,
-    TravelMode, SAME_SPOT_THRESHOLD_METERS,
+    TravelMode, MAX_POLYLINE_POINTS, SAME_SPOT_THRESHOLD_METERS,
 };
 pub use mapkit::{default_map_provider, MapError, MapProvider, MapRouteResult, StubMapProvider};
 #[cfg(target_os = "macos")]

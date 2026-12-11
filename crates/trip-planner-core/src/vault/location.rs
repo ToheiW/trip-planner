@@ -7,6 +7,7 @@ use super::schedule::schedule_entry_display_title;
 use super::types::{ScheduleDay, ScheduleEntry, VaultError};
 
 pub const SAME_SPOT_THRESHOLD_METERS: f64 = 50.0;
+pub const MAX_POLYLINE_POINTS: usize = 512;
 const EARTH_RADIUS_METERS: f64 = 6_371_000.0;
 const METERS_PER_MILE: f64 = 1_609.344;
 const FEET_PER_METER: f64 = 3.280_839_895;
@@ -152,6 +153,8 @@ pub struct RoutePairQuery {
     pub dest_lat: f64,
     pub dest_lng: f64,
     pub travel_mode: TravelMode,
+    #[serde(default)]
+    pub include_polyline: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -166,6 +169,8 @@ pub struct RouteEstimate {
     pub duration_seconds: Option<i64>,
     pub source: RouteSource,
     pub fetched_at: Option<String>,
+    #[serde(default)]
+    pub polyline: Option<Vec<[f64; 2]>>,
 }
 
 impl RouteEstimate {
@@ -286,6 +291,54 @@ pub(super) fn location_from_columns(
 
 pub fn quantize_coord_e5(value: f64) -> i64 {
     (value * 100_000.0).round() as i64
+}
+
+/// Validates, filters, and deterministically bounds a route polyline's point count.
+/// Returns `None` if fewer than 2 valid coordinates remain.
+pub fn normalize_polyline(points: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
+    let valid: Vec<[f64; 2]> = points
+        .into_iter()
+        .filter(|[lat, lng]| {
+            lat.is_finite()
+                && lng.is_finite()
+                && (-90.0..=90.0).contains(lat)
+                && (-180.0..=180.0).contains(lng)
+        })
+        .collect();
+
+    if valid.len() < 2 {
+        return None;
+    }
+
+    if valid.len() <= MAX_POLYLINE_POINTS {
+        return Some(valid);
+    }
+
+    // Deterministic uniform downsampling preserving exact start and end coordinates.
+    let last_idx = valid.len() - 1;
+    let max_idx = MAX_POLYLINE_POINTS - 1;
+    let mut sampled = Vec::with_capacity(MAX_POLYLINE_POINTS);
+    for i in 0..MAX_POLYLINE_POINTS {
+        let src_idx = (i * last_idx) / max_idx;
+        sampled.push(valid[src_idx]);
+    }
+    Some(sampled)
+}
+
+pub fn serialize_polyline(points: &[[f64; 2]]) -> Result<String, VaultError> {
+    serde_json::to_string(points)
+        .map_err(|e| VaultError::Internal(format!("Failed to serialize route polyline: {e}")))
+}
+
+pub fn parse_polyline_json(raw: Option<String>) -> Option<Vec<[f64; 2]>> {
+    let json = raw?;
+    let trimmed = json.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Vec<[f64; 2]>>(trimmed)
+        .ok()
+        .and_then(normalize_polyline)
 }
 
 pub fn haversine_meters(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {

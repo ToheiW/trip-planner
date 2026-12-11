@@ -43,6 +43,7 @@ impl MapProvider for RecordingMapProvider {
         _dest_lat: f64,
         _dest_lng: f64,
         _travel_mode: TravelMode,
+        _include_polyline: bool,
     ) -> Result<MapRouteResult, MapError> {
         Err(MapError::Unavailable("stub".into()))
     }

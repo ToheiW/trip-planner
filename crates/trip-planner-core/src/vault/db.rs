@@ -15,6 +15,7 @@ const MIGRATION_0004: &str = include_str!("../../migrations/0004_groups.sql");
 const MIGRATION_0005: &str = include_str!("../../migrations/0005_categories.sql");
 const MIGRATION_0006: &str = include_str!("../../migrations/0006_budgeting.sql");
 const MIGRATION_0007: &str = include_str!("../../migrations/0007_locations_and_routes.sql");
+const MIGRATION_0008: &str = include_str!("../../migrations/0008_route_polylines.sql");
 
 const BUSY_TIMEOUT_MS: u64 = 5000;
 
@@ -68,6 +69,7 @@ fn run_migrations(conn: &mut Connection) -> Result<(), VaultError> {
         (5, MIGRATION_0005),
         (6, MIGRATION_0006),
         (7, MIGRATION_0007),
+        (8, MIGRATION_0008),
     ];
     for (version, sql) in migrations {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

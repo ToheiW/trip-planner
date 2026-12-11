@@ -144,6 +144,7 @@ export function createStubServices(scenario: StubScenario = {}): FrontendService
           durationSeconds: sameSpot ? 0 : null,
           source: sameSpot ? "same_spot" : "straight_line_fallback",
           fetchedAt: null,
+          polyline: null,
         };
       },
       ...scenario.maps,

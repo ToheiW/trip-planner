@@ -6250,6 +6250,7 @@ fn route_cache_same_spot_hit_miss_and_no_error_caching() {
             _dest_lat: f64,
             _dest_lng: f64,
             _travel_mode: TravelMode,
+            _include_polyline: bool,
         ) -> Result<MapRouteResult, MapError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.should_fail.load(Ordering::SeqCst) {
@@ -6258,6 +6259,7 @@ fn route_cache_same_spot_hit_miss_and_no_error_caching() {
             Ok(MapRouteResult {
                 distance_meters: 6_250,
                 duration_seconds: 840,
+                polyline: None,
             })
         }
     }
@@ -6277,11 +6279,13 @@ fn route_cache_same_spot_hit_miss_and_no_error_caching() {
         dest_lat: 35.71480,
         dest_lng: 139.79668,
         travel_mode: TravelMode::Walking,
+        include_polyline: false,
     };
     let same = service.resolve_route(&same_spot_query).unwrap();
     assert_eq!(same.source, RouteSource::SameSpot);
     assert_eq!(same.distance_meters, 0);
     assert_eq!(same.duration_seconds, Some(0));
+    assert_eq!(same.polyline, None);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 
     // 2. Transient error returns StraightLineFallback and does NOT cache in SQLite
@@ -6291,6 +6295,7 @@ fn route_cache_same_spot_hit_miss_and_no_error_caching() {
         dest_lat: 35.65948,
         dest_lng: 139.70056,
         travel_mode: TravelMode::Transit,
+        include_polyline: false,
     };
     provider.should_fail.store(true, Ordering::SeqCst);
     let fallback = service.resolve_route(&pair).unwrap();
@@ -6318,6 +6323,304 @@ fn route_cache_same_spot_hit_miss_and_no_error_caching() {
         .get_cached_routes(&[pair.clone(), same_spot_query])
         .unwrap();
     assert_eq!(batch.len(), 2);
+}
+
+#[test]
+fn migration_0008_upgrades_v7_route_cache_preserving_rows_with_null_polyline() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("trip_planner.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE _migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        let v1_to_v7: &[(i64, &str)] = &[
+            (1, include_str!("../../migrations/0001_initial.sql")),
+            (2, include_str!("../../migrations/0002_schedule_entries.sql")),
+            (3, include_str!("../../migrations/0002_cards_and_camera.sql")),
+            (4, include_str!("../../migrations/0004_groups.sql")),
+            (5, include_str!("../../migrations/0005_categories.sql")),
+            (6, include_str!("../../migrations/0006_budgeting.sql")),
+            (7, include_str!("../../migrations/0007_locations_and_routes.sql")),
+        ];
+        for (version, sql) in v1_to_v7 {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO _migrations (version, applied_at) VALUES (?1, datetime('now'))",
+                params![version],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO route_cache (
+                origin_lat_e5, origin_lng_e5, dest_lat_e5, dest_lng_e5,
+                travel_mode, distance_meters, duration_seconds, fetched_at
+             ) VALUES (3571476, 13979665, 3565948, 13970056, 'driving', 11200, 1500, '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO route_cache (
+                origin_lat_e5, origin_lng_e5, dest_lat_e5, dest_lng_e5,
+                travel_mode, distance_meters, duration_seconds, fetched_at
+             ) VALUES (3571476, 13979665, 3565948, 13970056, 'transit', 10500, 1800, '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let service = VaultService::open(dir.path().to_path_buf()).unwrap();
+    let driving_query = RoutePairQuery {
+        origin_lat: 35.71476,
+        origin_lng: 139.79665,
+        dest_lat: 35.65948,
+        dest_lng: 139.70056,
+        travel_mode: TravelMode::Driving,
+        include_polyline: false,
+    };
+    let transit_query = RoutePairQuery {
+        travel_mode: TravelMode::Transit,
+        ..driving_query.clone()
+    };
+
+    let cached = service
+        .get_cached_routes(&[driving_query, transit_query])
+        .unwrap();
+    assert_eq!(cached.len(), 2);
+    let driving = cached
+        .iter()
+        .find(|est| est.travel_mode == TravelMode::Driving)
+        .unwrap();
+    assert_eq!(driving.distance_meters, 11_200);
+    assert_eq!(driving.duration_seconds, Some(1_500));
+    assert_eq!(driving.source, RouteSource::Cache);
+    assert_eq!(driving.polyline, None);
+
+    let transit = cached
+        .iter()
+        .find(|est| est.travel_mode == TravelMode::Transit)
+        .unwrap();
+    assert_eq!(transit.distance_meters, 10_500);
+    assert_eq!(transit.duration_seconds, Some(1_800));
+    assert_eq!(transit.polyline, None);
+}
+
+#[test]
+fn route_polyline_persistence_legacy_upgrade_transit_null_and_no_error_caching() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct PolylineFakeProvider {
+        calls: AtomicUsize,
+        should_fail: AtomicBool,
+        seen_requests: Mutex<Vec<(TravelMode, bool)>>,
+    }
+
+    impl MapProvider for PolylineFakeProvider {
+        fn search_locations(
+            &self,
+            _query: &str,
+            _region: Option<&LocationSearchRegion>,
+        ) -> Result<Vec<LocationSearchResult>, MapError> {
+            Ok(vec![])
+        }
+
+        fn calculate_route(
+            &self,
+            origin_lat: f64,
+            origin_lng: f64,
+            dest_lat: f64,
+            dest_lng: f64,
+            travel_mode: TravelMode,
+            include_polyline: bool,
+        ) -> Result<MapRouteResult, MapError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.seen_requests
+                .lock()
+                .unwrap()
+                .push((travel_mode, include_polyline));
+            if self.should_fail.load(Ordering::SeqCst) {
+                return Err(MapError::Unavailable("offline".into()));
+            }
+            let polyline = if include_polyline {
+                Some(vec![
+                    [origin_lat, origin_lng],
+                    [(origin_lat + dest_lat) / 2.0 + 0.002, (origin_lng + dest_lng) / 2.0],
+                    [dest_lat, dest_lng],
+                ])
+            } else {
+                None
+            };
+            Ok(MapRouteResult {
+                distance_meters: 4_800,
+                duration_seconds: 660,
+                polyline,
+            })
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let provider = Arc::new(PolylineFakeProvider {
+        calls: AtomicUsize::new(0),
+        should_fail: AtomicBool::new(false),
+        seen_requests: Mutex::new(Vec::new()),
+    });
+    let service = VaultService::open_with_map_provider(dir.path().to_path_buf(), provider.clone())
+        .unwrap();
+
+    // 1. Driving lookup with include_polyline=true persists polyline and hits cache on repeat
+    let driving_query = RoutePairQuery {
+        origin_lat: 34.98585,
+        origin_lng: 135.75877,
+        dest_lat: 34.96714,
+        dest_lng: 135.77267,
+        travel_mode: TravelMode::Driving,
+        include_polyline: true,
+    };
+    let fresh = service.resolve_route(&driving_query).unwrap();
+    assert_eq!(fresh.source, RouteSource::Mapkit);
+    assert_eq!(fresh.polyline.as_ref().map(|p| p.len()), Some(3));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+    let hit = service.resolve_route(&driving_query).unwrap();
+    assert_eq!(hit.source, RouteSource::Cache);
+    assert_eq!(hit.polyline, fresh.polyline);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+    let batch = service.get_cached_routes(&[driving_query.clone()]).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].polyline, fresh.polyline);
+
+    // 2. Legacy v7 Walking row (polyline = NULL):
+    //    - non-polyline lookup hits cache without provider call
+    //    - polyline lookup when offline falls back gracefully to cached metrics without overwriting
+    //    - polyline lookup when online upgrades the row in SQLite
+    let walking_key = RouteCacheKey::from_coords(
+        34.96714,
+        135.77267,
+        34.99486,
+        135.78505,
+        TravelMode::Walking,
+    );
+    service
+        .store_cached_route(walking_key, 3_200, 2_400)
+        .unwrap();
+
+    let walking_eta_query = RoutePairQuery {
+        origin_lat: 34.96714,
+        origin_lng: 135.77267,
+        dest_lat: 34.99486,
+        dest_lng: 135.78505,
+        travel_mode: TravelMode::Walking,
+        include_polyline: false,
+    };
+    let walking_eta = service.resolve_route(&walking_eta_query).unwrap();
+    assert_eq!(walking_eta.source, RouteSource::Cache);
+    assert_eq!(walking_eta.distance_meters, 3_200);
+    assert_eq!(walking_eta.duration_seconds, Some(2_400));
+    assert_eq!(walking_eta.polyline, None);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+    let walking_poly_query = RoutePairQuery {
+        include_polyline: true,
+        ..walking_eta_query.clone()
+    };
+    provider.should_fail.store(true, Ordering::SeqCst);
+    let offline_fallback = service.resolve_route(&walking_poly_query).unwrap();
+    assert_eq!(offline_fallback.source, RouteSource::Cache);
+    assert_eq!(offline_fallback.distance_meters, 3_200);
+    assert_eq!(offline_fallback.duration_seconds, Some(2_400));
+    assert_eq!(offline_fallback.polyline, None);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    // Still intact in SQLite after offline upgrade attempt
+    let still_cached = service
+        .get_cached_routes(&[walking_eta_query.clone()])
+        .unwrap();
+    assert_eq!(still_cached.len(), 1);
+    assert_eq!(still_cached[0].distance_meters, 3_200);
+    assert_eq!(still_cached[0].polyline, None);
+
+    // Now online -> upgrades legacy row with polyline
+    provider.should_fail.store(false, Ordering::SeqCst);
+    let upgraded = service.resolve_route(&walking_poly_query).unwrap();
+    assert_eq!(upgraded.source, RouteSource::Mapkit);
+    assert_eq!(upgraded.distance_meters, 4_800);
+    assert_eq!(upgraded.polyline.as_ref().map(|p| p.len()), Some(3));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+
+    let upgraded_hit = service.resolve_route(&walking_poly_query).unwrap();
+    assert_eq!(upgraded_hit.source, RouteSource::Cache);
+    assert_eq!(upgraded_hit.polyline, upgraded.polyline);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+
+    // 3. Transit always requests include_polyline=false and stores polyline=NULL
+    let transit_query = RoutePairQuery {
+        origin_lat: 34.98585,
+        origin_lng: 135.75877,
+        dest_lat: 35.01164,
+        dest_lng: 135.67676,
+        travel_mode: TravelMode::Transit,
+        include_polyline: true,
+    };
+    let transit_res = service.resolve_route(&transit_query).unwrap();
+    assert_eq!(transit_res.source, RouteSource::Mapkit);
+    assert_eq!(transit_res.polyline, None);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        *provider.seen_requests.lock().unwrap().last().unwrap(),
+        (TravelMode::Transit, false)
+    );
+    // Repeat Transit lookup with include_polyline=true hits cache with 0 provider calls
+    let transit_hit = service.resolve_route(&transit_query).unwrap();
+    assert_eq!(transit_hit.source, RouteSource::Cache);
+    assert_eq!(transit_hit.polyline, None);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+
+    // 4. Transient error on uncached Driving pair is never cached
+    let failing_query = RoutePairQuery {
+        origin_lat: 35.68124,
+        origin_lng: 139.76712,
+        dest_lat: 35.71476,
+        dest_lng: 139.79665,
+        travel_mode: TravelMode::Driving,
+        include_polyline: true,
+    };
+    provider.should_fail.store(true, Ordering::SeqCst);
+    let err_fallback = service.resolve_route(&failing_query).unwrap();
+    assert_eq!(err_fallback.source, RouteSource::StraightLineFallback);
+    assert_eq!(err_fallback.polyline, None);
+    assert!(service
+        .get_cached_routes(&[failing_query])
+        .unwrap()
+        .is_empty());
+
+    // 5. StubMapProvider deterministic route & polyline support + normalize_polyline bounds
+    let stub_default = StubMapProvider::default();
+    assert!(stub_default
+        .calculate_route(35.0, 135.0, 35.1, 135.1, TravelMode::Driving, true)
+        .is_err());
+
+    let stub_det = StubMapProvider::with_deterministic_routes();
+    let stub_drive = stub_det
+        .calculate_route(35.0, 135.0, 35.1, 135.1, TravelMode::Driving, true)
+        .unwrap();
+    assert!(stub_drive.distance_meters > 0);
+    assert_eq!(stub_drive.polyline.as_ref().map(|p| p.len()), Some(3));
+    let stub_transit = stub_det
+        .calculate_route(35.0, 135.0, 35.1, 135.1, TravelMode::Transit, true)
+        .unwrap();
+    assert_eq!(stub_transit.polyline, None);
+
+    let dense: Vec<[f64; 2]> = (0..1000)
+        .map(|i| [35.0 + (i as f64) * 0.0001, 135.0 + (i as f64) * 0.0001])
+        .collect();
+    let normalized = normalize_polyline(dense.clone()).unwrap();
+    assert_eq!(normalized.len(), MAX_POLYLINE_POINTS);
+    assert_eq!(normalized.first(), dense.first());
+    assert_eq!(normalized.last(), dense.last());
+    assert_eq!(normalize_polyline(vec![[35.0, 135.0]]), None);
 }
 
 #[test]

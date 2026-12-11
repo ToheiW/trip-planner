@@ -249,20 +249,58 @@ static MKDirectionsRequest *tp_build_directions_request(
     return request;
 }
 
+static NSString *tp_serialize_mkpolyline(MKPolyline *polyline) {
+    if (polyline == nil || polyline.pointCount < 2) {
+        return nil;
+    }
+    NSUInteger count = polyline.pointCount;
+    CLLocationCoordinate2D *coords = calloc(count, sizeof(CLLocationCoordinate2D));
+    if (coords == NULL) {
+        return nil;
+    }
+    [polyline getCoordinates:coords range:NSMakeRange(0, count)];
+
+    NSMutableArray<NSArray<NSNumber *> *> *points = [NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i = 0; i < count; i++) {
+        CLLocationCoordinate2D c = coords[i];
+        if (!CLLocationCoordinate2DIsValid(c) || !isfinite(c.latitude) || !isfinite(c.longitude)) {
+            continue;
+        }
+        [points addObject:@[@(c.latitude), @(c.longitude)]];
+    }
+    free(coords);
+
+    if (points.count < 2) {
+        return nil;
+    }
+
+    NSError *jsonError = nil;
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:points options:0 error:&jsonError];
+    if (jsonData == nil || jsonError != nil) {
+        return nil;
+    }
+    return [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+}
+
 int tp_mapkit_calculate_route(
     double origin_lat,
     double origin_lng,
     double dest_lat,
     double dest_lng,
     const char *travel_mode,
+    int include_polyline,
     double timeout_seconds,
     double *distance_meters_out,
     double *duration_seconds_out,
+    char **polyline_json_out,
     char **error_out
 ) {
     @autoreleasepool {
         if (error_out != NULL) {
             *error_out = NULL;
+        }
+        if (polyline_json_out != NULL) {
+            *polyline_json_out = NULL;
         }
         if (distance_meters_out == NULL || duration_seconds_out == NULL || travel_mode == NULL) {
             if (error_out != NULL) *error_out = strdup("Invalid arguments to MapKit route calculation");
@@ -290,6 +328,60 @@ int tp_mapkit_calculate_route(
 
         double totalTimeout = timeout_seconds > 0.0 ? timeout_seconds : 8.0;
         CFAbsoluteTime startTime = CFAbsoluteTimeGetCurrent();
+        BOOL wantsDirectionsFirst = (include_polyline != 0 && transportType != MKDirectionsTransportTypeTransit);
+
+        if (wantsDirectionsFirst) {
+            MKDirectionsRequest *dirRequest = tp_build_directions_request(
+                originCoord, destCoord, transportType
+            );
+            TPMapKitWaitBox *box = [[TPMapKitWaitBox alloc] init];
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+            MKDirections *directions = [[MKDirections alloc] initWithRequest:dirRequest];
+            [directions calculateDirectionsWithCompletionHandler:^(MKDirectionsResponse * _Nullable response, NSError * _Nullable error) {
+                if (error != nil) {
+                    box.errorMessage = error.localizedDescription ?: @"MapKit directions unavailable";
+                } else if (response != nil && response.routes.count > 0) {
+                    MKRoute *route = response.routes.firstObject;
+                    NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:@{
+                        @"distance": @(route.distance),
+                        @"duration": @(route.expectedTravelTime),
+                    }];
+                    NSString *polylineJson = tp_serialize_mkpolyline(route.polyline);
+                    if (polylineJson != nil) {
+                        payload[@"polyline"] = polylineJson;
+                    }
+                    box.payload = payload;
+                } else {
+                    box.errorMessage = @"No route found";
+                }
+                [box markDone];
+                dispatch_semaphore_signal(sem);
+            }];
+
+            BOOL completed = tp_wait_until_done(box, sem, totalTimeout);
+            if (!completed) {
+                [directions cancel];
+                if (error_out != NULL) *error_out = strdup("MapKit directions calculation timed out");
+                return 2;
+            }
+
+            if ([box.payload isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *result = (NSDictionary *)box.payload;
+                *distance_meters_out = [result[@"distance"] doubleValue];
+                *duration_seconds_out = [result[@"duration"] doubleValue];
+                if (polyline_json_out != NULL && [result[@"polyline"] isKindOfClass:[NSString class]]) {
+                    *polyline_json_out = tp_strdup_nsstring((NSString *)result[@"polyline"]);
+                }
+                return 0;
+            }
+
+            if (error_out != NULL) {
+                *error_out = tp_strdup_nsstring(box.errorMessage ?: @"MapKit directions unavailable");
+            }
+            return 3;
+        }
+
         NSString *etaError = nil;
 
         // 1. Try lightweight ETA calculation first (the only supported MKDirections call for Transit).
@@ -358,10 +450,15 @@ int tp_mapkit_calculate_route(
                     box.errorMessage = error.localizedDescription ?: @"MapKit directions unavailable";
                 } else if (response != nil && response.routes.count > 0) {
                     MKRoute *route = response.routes.firstObject;
-                    box.payload = @{
+                    NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:@{
                         @"distance": @(route.distance),
                         @"duration": @(route.expectedTravelTime),
-                    };
+                    }];
+                    NSString *polylineJson = tp_serialize_mkpolyline(route.polyline);
+                    if (polylineJson != nil) {
+                        payload[@"polyline"] = polylineJson;
+                    }
+                    box.payload = payload;
                 } else {
                     box.errorMessage = @"No route found";
                 }
@@ -380,6 +477,9 @@ int tp_mapkit_calculate_route(
                 NSDictionary *result = (NSDictionary *)box.payload;
                 *distance_meters_out = [result[@"distance"] doubleValue];
                 *duration_seconds_out = [result[@"duration"] doubleValue];
+                if (polyline_json_out != NULL && [result[@"polyline"] isKindOfClass:[NSString class]]) {
+                    *polyline_json_out = tp_strdup_nsstring((NSString *)result[@"polyline"]);
+                }
                 return 0;
             }
 

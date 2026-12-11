@@ -4,8 +4,9 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 
 use super::location::{
-    haversine_meters, resolve_effective_entry_location, validate_coordinates, LocationSearchRegion,
-    LocationSearchResult, RouteCacheKey, RouteEstimate, RoutePairQuery, RouteSource, TravelMode,
+    haversine_meters, normalize_polyline, parse_polyline_json, resolve_effective_entry_location,
+    serialize_polyline, validate_coordinates, LocationSearchRegion, LocationSearchResult,
+    RouteCacheKey, RouteEstimate, RoutePairQuery, RouteSource, TravelMode,
     SAME_SPOT_THRESHOLD_METERS,
 };
 use super::mapkit::MapProvider;
@@ -81,12 +82,17 @@ impl VaultService {
                 duration_seconds: Some(0),
                 source: RouteSource::SameSpot,
                 fetched_at: None,
+                polyline: None,
             });
         }
 
-        if let Some(cached) = self.lookup_cached_route(key)? {
-            return Ok(cached);
-        }
+        let wants_polyline = query.include_polyline && query.travel_mode != TravelMode::Transit;
+        let cached_legacy = match self.lookup_cached_route(key)? {
+            Some(cached) if !wants_polyline || cached.polyline.is_some() => {
+                return Ok(cached);
+            }
+            other => other,
+        };
 
         // Invoke MapProvider outside the SQLite lock so network I/O never blocks other DB operations.
         match provider.calculate_route(
@@ -95,19 +101,43 @@ impl VaultService {
             query.dest_lat,
             query.dest_lng,
             query.travel_mode,
+            wants_polyline,
         ) {
-            Ok(result) => self.store_cached_route(key, result.distance_meters, result.duration_seconds),
-            Err(_) => Ok(RouteEstimate {
-                origin_lat_e5: key.origin_lat_e5,
-                origin_lng_e5: key.origin_lng_e5,
-                dest_lat_e5: key.dest_lat_e5,
-                dest_lng_e5: key.dest_lng_e5,
-                travel_mode: key.travel_mode,
-                distance_meters: straight_meters.round() as i64,
-                duration_seconds: None,
-                source: RouteSource::StraightLineFallback,
-                fetched_at: None,
-            }),
+            Ok(result) => {
+                let polyline = if query.travel_mode == TravelMode::Transit {
+                    None
+                } else {
+                    result.polyline.and_then(normalize_polyline)
+                };
+                if let Some(cached) = cached_legacy {
+                    if polyline.is_none() {
+                        return Ok(cached);
+                    }
+                }
+                self.store_cached_route_with_polyline(
+                    key,
+                    result.distance_meters,
+                    result.duration_seconds,
+                    polyline,
+                )
+            }
+            Err(_) => {
+                if let Some(cached) = cached_legacy {
+                    return Ok(cached);
+                }
+                Ok(RouteEstimate {
+                    origin_lat_e5: key.origin_lat_e5,
+                    origin_lng_e5: key.origin_lng_e5,
+                    dest_lat_e5: key.dest_lat_e5,
+                    dest_lng_e5: key.dest_lng_e5,
+                    travel_mode: key.travel_mode,
+                    distance_meters: straight_meters.round() as i64,
+                    duration_seconds: None,
+                    source: RouteSource::StraightLineFallback,
+                    fetched_at: None,
+                    polyline: None,
+                })
+            }
         }
     }
 
@@ -142,6 +172,7 @@ impl VaultService {
                 duration_seconds: Some(0),
                 source: RouteSource::SameSpot,
                 fetched_at: None,
+                polyline: None,
             }));
         }
         self.lookup_cached_route(key)
@@ -153,15 +184,34 @@ impl VaultService {
         distance_meters: i64,
         duration_seconds: i64,
     ) -> Result<RouteEstimate, VaultError> {
+        self.store_cached_route_with_polyline(key, distance_meters, duration_seconds, None)
+    }
+
+    pub fn store_cached_route_with_polyline(
+        &self,
+        key: RouteCacheKey,
+        distance_meters: i64,
+        duration_seconds: i64,
+        polyline: Option<Vec<[f64; 2]>>,
+    ) -> Result<RouteEstimate, VaultError> {
         let fetched_at = Utc::now().to_rfc3339();
         let distance_meters = distance_meters.max(0);
         let duration_seconds = duration_seconds.max(0);
+        let normalized_polyline = if key.travel_mode == TravelMode::Transit {
+            None
+        } else {
+            polyline.and_then(normalize_polyline)
+        };
+        let polyline_json = match normalized_polyline.as_deref() {
+            Some(points) => Some(serialize_polyline(points)?),
+            None => None,
+        };
         self.with_tx(|tx, _effects| {
             tx.execute(
                 "INSERT OR REPLACE INTO route_cache (
                     origin_lat_e5, origin_lng_e5, dest_lat_e5, dest_lng_e5,
-                    travel_mode, distance_meters, duration_seconds, fetched_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    travel_mode, distance_meters, duration_seconds, fetched_at, polyline
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     key.origin_lat_e5,
                     key.origin_lng_e5,
@@ -171,6 +221,7 @@ impl VaultService {
                     distance_meters,
                     duration_seconds,
                     fetched_at,
+                    polyline_json,
                 ],
             )?;
             Ok(())
@@ -185,6 +236,7 @@ impl VaultService {
             duration_seconds: Some(duration_seconds),
             source: RouteSource::Mapkit,
             fetched_at: Some(fetched_at),
+            polyline: normalized_polyline,
         })
     }
 
@@ -229,6 +281,7 @@ impl VaultService {
                     duration_seconds: Some(0),
                     source: RouteSource::SameSpot,
                     fetched_at: None,
+                    polyline: None,
                 });
             } else {
                 keys_to_query.push(key);
@@ -238,7 +291,7 @@ impl VaultService {
         if !keys_to_query.is_empty() {
             let db_hits = self.with_read(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT distance_meters, duration_seconds, fetched_at
+                    "SELECT distance_meters, duration_seconds, fetched_at, polyline
                      FROM route_cache
                      WHERE origin_lat_e5 = ?1
                        AND origin_lng_e5 = ?2
@@ -248,7 +301,7 @@ impl VaultService {
                 )?;
                 let mut hits = Vec::new();
                 for key in &keys_to_query {
-                    let row: Option<(i64, i64, String)> = stmt
+                    let row: Option<(i64, i64, String, Option<String>)> = stmt
                         .query_row(
                             params![
                                 key.origin_lat_e5,
@@ -257,10 +310,16 @@ impl VaultService {
                                 key.dest_lng_e5,
                                 key.travel_mode.as_str(),
                             ],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                         )
                         .optional()?;
-                    if let Some((distance_meters, duration_seconds, fetched_at)) = row {
+                    if let Some((distance_meters, duration_seconds, fetched_at, polyline_raw)) = row
+                    {
+                        let polyline = if key.travel_mode == TravelMode::Transit {
+                            None
+                        } else {
+                            parse_polyline_json(polyline_raw)
+                        };
                         hits.push(RouteEstimate {
                             origin_lat_e5: key.origin_lat_e5,
                             origin_lng_e5: key.origin_lng_e5,
@@ -271,6 +330,7 @@ impl VaultService {
                             duration_seconds: Some(duration_seconds),
                             source: RouteSource::Cache,
                             fetched_at: Some(fetched_at),
+                            polyline,
                         });
                     }
                 }
@@ -303,6 +363,7 @@ impl VaultService {
                             dest_lat: loc.latitude,
                             dest_lng: loc.longitude,
                             travel_mode: mode,
+                            include_polyline: false,
                         });
                     }
                     prev = Some((loc.latitude, loc.longitude));
@@ -318,9 +379,9 @@ impl VaultService {
 
     fn lookup_cached_route(&self, key: RouteCacheKey) -> Result<Option<RouteEstimate>, VaultError> {
         self.with_read(|conn| {
-            let row: Option<(i64, i64, String)> = conn
+            let row: Option<(i64, i64, String, Option<String>)> = conn
                 .query_row(
-                    "SELECT distance_meters, duration_seconds, fetched_at
+                    "SELECT distance_meters, duration_seconds, fetched_at, polyline
                      FROM route_cache
                      WHERE origin_lat_e5 = ?1
                        AND origin_lng_e5 = ?2
@@ -334,20 +395,30 @@ impl VaultService {
                         key.dest_lng_e5,
                         key.travel_mode.as_str(),
                     ],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
-            Ok(row.map(|(distance_meters, duration_seconds, fetched_at)| RouteEstimate {
-                origin_lat_e5: key.origin_lat_e5,
-                origin_lng_e5: key.origin_lng_e5,
-                dest_lat_e5: key.dest_lat_e5,
-                dest_lng_e5: key.dest_lng_e5,
-                travel_mode: key.travel_mode,
-                distance_meters,
-                duration_seconds: Some(duration_seconds),
-                source: RouteSource::Cache,
-                fetched_at: Some(fetched_at),
-            }))
+            Ok(row.map(
+                |(distance_meters, duration_seconds, fetched_at, polyline_raw)| {
+                    let polyline = if key.travel_mode == TravelMode::Transit {
+                        None
+                    } else {
+                        parse_polyline_json(polyline_raw)
+                    };
+                    RouteEstimate {
+                        origin_lat_e5: key.origin_lat_e5,
+                        origin_lng_e5: key.origin_lng_e5,
+                        dest_lat_e5: key.dest_lat_e5,
+                        dest_lng_e5: key.dest_lng_e5,
+                        travel_mode: key.travel_mode,
+                        distance_meters,
+                        duration_seconds: Some(duration_seconds),
+                        source: RouteSource::Cache,
+                        fetched_at: Some(fetched_at),
+                        polyline,
+                    }
+                },
+            ))
         })
     }
 }

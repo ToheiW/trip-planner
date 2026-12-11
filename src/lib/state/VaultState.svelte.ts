@@ -152,10 +152,11 @@ export class VaultState {
   private routeQueue: Array<{
     key: string;
     query: RoutePairQuery;
-    scope: "schedule" | "canvas";
+    scope: "schedule" | "canvas" | "map";
   }> = [];
   private queuedRouteKeys = new Set<string>();
   private failedRouteKeys = new Set<string>();
+  private failedPolylineRouteKeys = new Set<string>();
   private activeRouteFetches = 0;
   private routeQueueTimer: ReturnType<typeof setTimeout> | null = null;
   private routeGeneration = 0;
@@ -315,6 +316,33 @@ export class VaultState {
     return this.services.maps.searchLocations(query, region);
   }
 
+  private static wantsPolylineForQuery(query: RoutePairQuery): boolean {
+    return Boolean(query.includePolyline) && query.travelMode !== "transit";
+  }
+
+  private static hasPolyline(estimate: RouteEstimate | undefined): boolean {
+    return Boolean(estimate && Array.isArray(estimate.polyline) && estimate.polyline.length >= 2);
+  }
+
+  private static isCacheSatisfied(
+    cached: RouteEstimate | undefined,
+    wantsPolyline: boolean,
+  ): boolean {
+    if (!cached || cached.source === "straight_line_fallback") return false;
+    if (wantsPolyline) return VaultState.hasPolyline(cached);
+    return true;
+  }
+
+  private static mergeRouteEstimate(
+    existing: RouteEstimate | undefined,
+    incoming: RouteEstimate,
+  ): RouteEstimate {
+    if (VaultState.hasPolyline(existing) && !VaultState.hasPolyline(incoming)) {
+      return { ...incoming, polyline: existing!.polyline };
+    }
+    return incoming;
+  }
+
   async hydrateCachedRoutes(queries: readonly RoutePairQuery[]): Promise<void> {
     if (!this.services.maps || this.disposed || queries.length === 0) return;
 
@@ -338,7 +366,7 @@ export class VaultState {
       if (seen.has(key)) continue;
       seen.add(key);
       const cached = this.routeCache.get(key);
-      if (cached && cached.source !== "straight_line_fallback") continue;
+      if (VaultState.isCacheSatisfied(cached, VaultState.wantsPolylineForQuery(query))) continue;
       toFetch.push(query);
     }
 
@@ -351,7 +379,8 @@ export class VaultState {
       if (hits.length > 0) {
         const nextCache = new Map(this.routeCache);
         for (const est of hits) {
-          nextCache.set(routeEstimateKey(est), est);
+          const estKey = routeEstimateKey(est);
+          nextCache.set(estKey, VaultState.mergeRouteEstimate(nextCache.get(estKey), est));
         }
         this.routeCache = nextCache;
       }
@@ -399,7 +428,7 @@ export class VaultState {
 
   private enqueueRoutes(
     queries: readonly RoutePairQuery[],
-    scope: "schedule" | "canvas",
+    scope: "schedule" | "canvas" | "map",
     options: { priority?: "high" | "normal"; debounceMs?: number } = {},
   ): void {
     if (!this.services.maps || this.disposed || queries.length === 0) return;
@@ -408,7 +437,7 @@ export class VaultState {
     const toAdd: Array<{
       key: string;
       query: RoutePairQuery;
-      scope: "schedule" | "canvas";
+      scope: "schedule" | "canvas" | "map";
     }> = [];
     let promoted = false;
 
@@ -428,14 +457,26 @@ export class VaultState {
         query.destLng,
         query.travelMode,
       );
+      const wantsPolyline = VaultState.wantsPolylineForQuery(query);
       const cached = this.routeCache.get(key);
-      if (cached && cached.source !== "straight_line_fallback") continue;
-      if (this.failedRouteKeys.has(key)) continue;
+      if (VaultState.isCacheSatisfied(cached, wantsPolyline)) continue;
+      if (wantsPolyline) {
+        if (this.failedPolylineRouteKeys.has(key)) continue;
+        if (!cached && this.failedRouteKeys.has(key)) continue;
+      } else if (this.failedRouteKeys.has(key)) {
+        continue;
+      }
       if (this.inFlightRouteKeys.has(key)) continue;
       if (this.queuedRouteKeys.has(key)) {
-        if (priority === "high") {
-          const idx = this.routeQueue.findIndex((item) => item.key === key);
-          if (idx > 0) {
+        const idx = this.routeQueue.findIndex((item) => item.key === key);
+        if (idx >= 0) {
+          if (wantsPolyline && !this.routeQueue[idx].query.includePolyline) {
+            this.routeQueue[idx] = {
+              ...this.routeQueue[idx],
+              query: { ...this.routeQueue[idx].query, includePolyline: true },
+            };
+          }
+          if (priority === "high" && idx > 0) {
             const [item] = this.routeQueue.splice(idx, 1);
             this.routeQueue.unshift(item);
             promoted = true;
@@ -487,10 +528,15 @@ export class VaultState {
       if (!next) break;
       this.queuedRouteKeys.delete(next.key);
 
+      const wantsPolyline = VaultState.wantsPolylineForQuery(next.query);
       const cached = this.routeCache.get(next.key);
+      const failedAlready = wantsPolyline
+        ? this.failedPolylineRouteKeys.has(next.key) ||
+          (!cached && this.failedRouteKeys.has(next.key))
+        : this.failedRouteKeys.has(next.key);
       if (
-        (cached && cached.source !== "straight_line_fallback") ||
-        this.failedRouteKeys.has(next.key) ||
+        VaultState.isCacheSatisfied(cached, wantsPolyline) ||
+        failedAlready ||
         this.inFlightRouteKeys.has(next.key)
       ) {
         continue;
@@ -507,15 +553,29 @@ export class VaultState {
           if (this.disposed || generation !== this.routeGeneration) return;
           if (estimate.source === "straight_line_fallback") {
             this.failedRouteKeys.add(next.key);
+            if (wantsPolyline) {
+              this.failedPolylineRouteKeys.add(next.key);
+            }
           } else {
+            if (wantsPolyline && !VaultState.hasPolyline(estimate)) {
+              this.failedPolylineRouteKeys.add(next.key);
+            }
             const nextCache = new Map(this.routeCache);
-            nextCache.set(routeEstimateKey(estimate), estimate);
+            const estKey = routeEstimateKey(estimate);
+            nextCache.set(estKey, VaultState.mergeRouteEstimate(nextCache.get(estKey), estimate));
             this.routeCache = nextCache;
           }
         })
         .catch(() => {
           if (this.disposed || generation !== this.routeGeneration) return;
-          this.failedRouteKeys.add(next.key);
+          if (wantsPolyline) {
+            this.failedPolylineRouteKeys.add(next.key);
+            if (!this.routeCache.get(next.key)) {
+              this.failedRouteKeys.add(next.key);
+            }
+          } else {
+            this.failedRouteKeys.add(next.key);
+          }
         })
         .finally(() => {
           if (generation === this.routeGeneration) {
@@ -531,37 +591,73 @@ export class VaultState {
     }
   }
 
-  private collectScheduleRouteQueries(): RoutePairQuery[] {
+  private collectDayRouteQueries(
+    day: ScheduleDay,
+    includePolyline = false,
+  ): RoutePairQuery[] {
     const queries: RoutePairQuery[] = [];
     const defaultMode = this.defaultTravelMode;
-    for (const day of this.scheduleDays) {
-      let prev: Location | null = null;
-      for (const section of day.sections) {
-        for (const entry of section.entries) {
-          const loc = resolveEffectiveEntryLocation(entry);
-          if (!loc) continue;
-          if (prev) {
-            const dist = haversineMeters(
-              prev.latitude,
-              prev.longitude,
-              loc.latitude,
-              loc.longitude,
-            );
-            if (dist >= SAME_SPOT_THRESHOLD_METERS) {
-              queries.push({
-                originLat: prev.latitude,
-                originLng: prev.longitude,
-                destLat: loc.latitude,
-                destLng: loc.longitude,
-                travelMode: entry.travelModeOverride ?? defaultMode,
-              });
+    let prev: Location | null = null;
+    for (const section of day.sections) {
+      for (const entry of section.entries) {
+        const loc = resolveEffectiveEntryLocation(entry);
+        if (!loc) continue;
+        if (prev) {
+          const dist = haversineMeters(
+            prev.latitude,
+            prev.longitude,
+            loc.latitude,
+            loc.longitude,
+          );
+          if (dist >= SAME_SPOT_THRESHOLD_METERS) {
+            const travelMode = entry.travelModeOverride ?? defaultMode;
+            const query: RoutePairQuery = {
+              originLat: prev.latitude,
+              originLng: prev.longitude,
+              destLat: loc.latitude,
+              destLng: loc.longitude,
+              travelMode,
+            };
+            if (includePolyline && travelMode !== "transit") {
+              query.includePolyline = true;
             }
+            queries.push(query);
           }
-          prev = loc;
         }
+        prev = loc;
       }
     }
     return queries;
+  }
+
+  private collectScheduleRouteQueries(): RoutePairQuery[] {
+    const queries: RoutePairQuery[] = [];
+    for (const day of this.scheduleDays) {
+      queries.push(...this.collectDayRouteQueries(day, false));
+    }
+    return queries;
+  }
+
+  async hydrateDayRoutePolylines(
+    dayId: string,
+    options: { resolveMissing?: boolean } = {},
+  ): Promise<void> {
+    if (!this.services.maps || this.disposed) return;
+    const day = this.scheduleDays.find((d) => d.id === dayId);
+    if (!day) return;
+    const queries = this.collectDayRouteQueries(day, true);
+    if (queries.length === 0) return;
+
+    const generation = this.routeGeneration;
+    await this.hydrateCachedRoutes(queries);
+
+    if (
+      options.resolveMissing !== false &&
+      !this.disposed &&
+      generation === this.routeGeneration
+    ) {
+      this.enqueueRoutes(queries, "map", { priority: "high" });
+    }
   }
 
   async hydrateTripRoutes(options: { resolveMissing?: boolean } = {}): Promise<void> {
@@ -586,6 +682,7 @@ export class VaultState {
     this.routeQueue = [];
     this.queuedRouteKeys.clear();
     this.failedRouteKeys.clear();
+    this.failedPolylineRouteKeys.clear();
     this.activeRouteFetches = 0;
     this.routeCache = new Map();
     this.inFlightRouteKeys = new Set();

@@ -34,6 +34,7 @@ export interface RoutePairQuery {
   destLat: number;
   destLng: number;
   travelMode: TravelMode;
+  includePolyline?: boolean;
 }
 
 export interface RouteEstimate {
@@ -46,6 +47,7 @@ export interface RouteEstimate {
   durationSeconds: number | null;
   source: RouteSource;
   fetchedAt: string | null;
+  polyline?: Array<[number, number]> | null;
 }
 
 export interface TravelLeg {
