@@ -1,7 +1,15 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
-import type { Card, NativeMapEvent, ScheduleDay, Trip } from "./lib/domain/types";
+import { quantizeCoordE5 } from "./lib/domain/location";
+import type {
+  Card,
+  NativeMapEvent,
+  RouteEstimate,
+  RoutePairQuery,
+  ScheduleDay,
+  Trip,
+} from "./lib/domain/types";
 import { createStubServices, makeDefaultCategories, makeScheduleDays } from "./test/stubServices";
 
 function makeTrip(overrides: Partial<Trip> = {}): Trip {
@@ -271,6 +279,7 @@ describe("Map Workspace Tab & View", () => {
     expect(await screen.findByTestId("map-stub-surface")).toBeInTheDocument();
   });
 
+<<<<<<< HEAD
   it("swaps left panel into Inspector with rich details and dismisses via Back, Escape, stub background, and native events", async () => {
     const trip = makeTrip();
     const categories = makeDefaultCategories(trip.id);
@@ -612,5 +621,373 @@ describe("Map Workspace Tab & View", () => {
       expect(entryEl).not.toBeNull();
       expect(entryEl?.getAttribute("data-highlighted")).toBe("true");
     });
+  });
+
+  it("renders single-Day numbered stops (including 1, 4 revisits), daily travel totals, Routes defaults, and Category-filter route pause", async () => {
+    const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+    const categories = makeDefaultCategories(trip.id);
+    const hotel = makeCard({
+      id: "c-hotel",
+      title: "Park Hyatt Kyoto",
+      categoryId: categories[2].id,
+      location: { name: "Park Hyatt Kyoto", address: "Higashiyama Ward", latitude: 34.998, longitude: 135.781 },
+    });
+    const temple = makeCard({
+      id: "c-temple",
+      title: "Kiyomizu-dera",
+      categoryId: categories[0].id,
+      location: { name: "Kiyomizu-dera", address: "1-294 Kiyomizu", latitude: 34.9949, longitude: 135.785 },
+    });
+    const ramen = makeCard({
+      id: "c-ramen",
+      title: "Gion Ramen",
+      categoryId: categories[1].id,
+      location: { name: "Gion Ramen", address: "Gion, Kyoto", latitude: 35.0037, longitude: 135.7756 },
+    });
+
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      {
+        id: "e1",
+        sectionId: days[0].sections[0].id,
+        cardId: hotel.id,
+        title: null,
+        notes: "Depart",
+        sortOrder: 0,
+        linkedCard: hotel,
+      },
+      {
+        id: "e2",
+        sectionId: days[0].sections[0].id,
+        cardId: temple.id,
+        title: null,
+        notes: null,
+        sortOrder: 1,
+        linkedCard: temple,
+      },
+      {
+        id: "e3",
+        sectionId: days[0].sections[0].id,
+        cardId: ramen.id,
+        title: null,
+        notes: null,
+        travelModeOverride: "transit",
+        sortOrder: 2,
+        linkedCard: ramen,
+      },
+      {
+        id: "e4",
+        sectionId: days[0].sections[0].id,
+        cardId: hotel.id,
+        title: null,
+        notes: "Return",
+        travelModeOverride: "walking",
+        sortOrder: 3,
+        linkedCard: hotel,
+      },
+    ];
+
+    const cachedEstimates: RouteEstimate[] = [
+      {
+        originLatE5: quantizeCoordE5(34.998),
+        originLngE5: quantizeCoordE5(135.781),
+        destLatE5: quantizeCoordE5(34.9949),
+        destLngE5: quantizeCoordE5(135.785),
+        travelMode: "driving",
+        distanceMeters: 1200,
+        durationSeconds: 360,
+        source: "cache",
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: [
+          [34.998, 135.781],
+          [34.9964, 135.7831],
+          [34.9949, 135.785],
+        ],
+      },
+      {
+        originLatE5: quantizeCoordE5(34.9949),
+        originLngE5: quantizeCoordE5(135.785),
+        destLatE5: quantizeCoordE5(35.0037),
+        destLngE5: quantizeCoordE5(135.7756),
+        travelMode: "transit",
+        distanceMeters: 2100,
+        durationSeconds: 780,
+        source: "cache",
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: null,
+      },
+      {
+        originLatE5: quantizeCoordE5(35.0037),
+        originLngE5: quantizeCoordE5(135.7756),
+        destLatE5: quantizeCoordE5(34.998),
+        destLngE5: quantizeCoordE5(135.781),
+        travelMode: "walking",
+        distanceMeters: 900,
+        durationSeconds: 720,
+        source: "cache",
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: [
+          [35.0037, 135.7756],
+          [35.001, 135.7782],
+          [34.998, 135.781],
+        ],
+      },
+    ];
+
+    const adapter = createStubServices({
+      trips: [trip],
+      snapshots: {
+        [trip.id]: {
+          cards: [hotel, temple, ramen],
+          groups: [],
+          categories,
+          scheduleDays: days,
+        },
+      },
+      maps: {
+        getCachedRoutes: async () => cachedEstimates,
+      },
+    });
+
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Kyoto Spring" });
+
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    await screen.findByTestId("map-stub-surface");
+
+    // In All view, Routes defaults OFF
+    const routesToggle = screen.getByTestId("map-routes-toggle");
+    expect(routesToggle).toHaveAttribute("aria-pressed", "false");
+    expect(routesToggle).not.toBeDisabled();
+    expect(screen.queryAllByTestId("stub-map-polyline")).toHaveLength(0);
+
+    // User can toggle Routes ON in All view
+    await fireEvent.click(routesToggle);
+    expect(routesToggle).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => {
+      expect(screen.getAllByTestId("stub-map-polyline")).toHaveLength(3);
+    });
+
+    // Toggle OFF again in All view, then switch to Day 1 -> Routes defaults ON in single-Day view
+    await fireEvent.click(routesToggle);
+    expect(routesToggle).toHaveAttribute("aria-pressed", "false");
+
+    const scopeGroup = screen.getByRole("group", { name: /Filter by scope or day/i });
+    await fireEvent.click(within(scopeGroup).getByRole("button", { name: /^Day 1$/i }));
+
+    expect(routesToggle).toHaveAttribute("aria-pressed", "true");
+
+    // Marker combines same-day revisit numbers into "1, 4" with displayPriority="required"
+    const stub = screen.getByTestId("map-stub-surface");
+    const hotelMarkerBtn = stub.querySelector('button[data-marker-id="card:c-hotel"]');
+    expect(hotelMarkerBtn).toHaveAttribute("data-glyph-text", "1, 4");
+    expect(hotelMarkerBtn).toHaveAttribute("data-display-priority", "required");
+
+    // Left panel header shows 4 stops + daily travel total (6 + 13 + 12 = 31 min · 4.2 km)
+    await waitFor(() => {
+      expect(screen.getByTestId("map-panel-summary")).toHaveTextContent("4 stops · 31 min · 4.2 km");
+    });
+
+    // Left panel shows 4 chronological numbered stop rows interleaved with 3 Travel Leg connector pills
+    const stopRows = screen.getAllByTestId("map-day-stop-row");
+    expect(stopRows.map((el) => el.getAttribute("data-stop-number"))).toEqual(["1", "2", "3", "4"]);
+    const legPills = screen.getAllByTestId("map-travel-leg");
+    expect(legPills).toHaveLength(3);
+    expect(legPills[0]).toHaveTextContent("6 min · 1.2 km");
+    expect(legPills[1]).toHaveTextContent("13 min · 2.1 km");
+    expect(legPills[2]).toHaveTextContent("12 min · 900 m");
+
+    // Polylines: Driving (solid), Transit (dashed), Walking (solid)
+    const polylines = screen.getAllByTestId("stub-map-polyline");
+    expect(polylines).toHaveLength(3);
+    expect(polylines[0]).toHaveAttribute("data-polyline-style", "solid");
+    expect(polylines[1]).toHaveAttribute("data-polyline-style", "dashed");
+    expect(polylines[2]).toHaveAttribute("data-polyline-style", "solid");
+
+    // Filtering Day 1 by Category pauses routes with clear tooltip
+    const categoryGroup = screen.getByRole("group", { name: /Filter by category/i });
+    await fireEvent.click(within(categoryGroup).getByRole("button", { name: /Places to Stay/i }));
+
+    expect(routesToggle).toBeDisabled();
+    expect(routesToggle).toHaveAttribute("title", "Clear category filter to view Day routes");
+    expect(screen.queryAllByTestId("stub-map-polyline")).toHaveLength(0);
+    expect(screen.queryAllByTestId("map-travel-leg")).toHaveLength(0);
+
+    // Clearing the Category filter restores Day routes
+    await fireEvent.click(within(categoryGroup).getByRole("button", { name: /^All\b/i }));
+    expect(routesToggle).not.toBeDisabled();
+    expect(screen.getAllByTestId("stub-map-polyline")).toHaveLength(3);
+  });
+
+  it("upgrades Driving/Walking legs smoothly from dashed to solid as lazy polyline fetches resolve and supports click-to-focus Travel Leg", async () => {
+    const trip = makeTrip({ defaultTravelMode: "driving", distanceUnit: "km" });
+    const categories = makeDefaultCategories(trip.id);
+    const stopA = makeCard({
+      id: "c-a",
+      title: "Fushimi Inari",
+      categoryId: categories[0].id,
+      location: { name: "Fushimi Inari", address: "Fushimi Ward", latitude: 34.9671, longitude: 135.7727 },
+    });
+    const stopB = makeCard({
+      id: "c-b",
+      title: "Tofuku-ji",
+      categoryId: categories[0].id,
+      location: { name: "Tofuku-ji", address: "Higashiyama Ward", latitude: 34.9762, longitude: 135.7736 },
+    });
+    const stopC = makeCard({
+      id: "c-c",
+      title: "Kiyomizu-dera",
+      categoryId: categories[0].id,
+      location: { name: "Kiyomizu-dera", address: "1-294 Kiyomizu", latitude: 34.9949, longitude: 135.785 },
+    });
+    const stopDSameSpot = makeCard({
+      id: "c-d",
+      title: "Kiyomizu Terrace Cafe",
+      categoryId: categories[1].id,
+      location: { name: "Kiyomizu Terrace", address: "Next to gate", latitude: 34.99495, longitude: 135.78505 },
+    });
+
+    const days = makeScheduleDays(trip);
+    days[0].sections[0].entries = [
+      { id: "e-a", sectionId: days[0].sections[0].id, cardId: stopA.id, title: null, notes: null, sortOrder: 0, linkedCard: stopA },
+      { id: "e-b", sectionId: days[0].sections[0].id, cardId: stopB.id, title: null, notes: null, sortOrder: 1, linkedCard: stopB },
+      { id: "e-c", sectionId: days[0].sections[0].id, cardId: stopC.id, title: null, notes: null, travelModeOverride: "transit", sortOrder: 2, linkedCard: stopC },
+      { id: "e-d", sectionId: days[0].sections[0].id, cardId: stopDSameSpot.id, title: null, notes: null, sortOrder: 3, linkedCard: stopDSameSpot },
+    ];
+
+    let resolveDriving!: (estimate: RouteEstimate) => void;
+    const drivingPromise = new Promise<RouteEstimate>((resolve) => {
+      resolveDriving = resolve;
+    });
+
+    const resolveRoute = vi.fn(async (query: RoutePairQuery): Promise<RouteEstimate> => {
+      if (query.travelMode === "driving" && query.includePolyline) {
+        return drivingPromise;
+      }
+      if (query.travelMode === "driving") {
+        return {
+          originLatE5: quantizeCoordE5(query.originLat),
+          originLngE5: quantizeCoordE5(query.originLng),
+          destLatE5: quantizeCoordE5(query.destLat),
+          destLngE5: quantizeCoordE5(query.destLng),
+          travelMode: query.travelMode,
+          distanceMeters: 1400,
+          durationSeconds: 300,
+          source: "mapkit",
+          fetchedAt: "2026-01-01T00:00:00Z",
+          polyline: null,
+        };
+      }
+      return {
+        originLatE5: quantizeCoordE5(query.originLat),
+        originLngE5: quantizeCoordE5(query.originLng),
+        destLatE5: quantizeCoordE5(query.destLat),
+        destLngE5: quantizeCoordE5(query.destLng),
+        travelMode: query.travelMode,
+        distanceMeters: 2600,
+        durationSeconds: 900,
+        source: "mapkit",
+        fetchedAt: "2026-01-01T00:00:00Z",
+        polyline: null,
+      };
+    });
+
+    const adapter = createStubServices({
+      trips: [trip],
+      snapshots: {
+        [trip.id]: {
+          cards: [stopA, stopB, stopC, stopDSameSpot],
+          groups: [],
+          categories,
+          scheduleDays: days,
+        },
+      },
+      maps: {
+        getCachedRoutes: async () => [],
+        resolveRoute,
+      },
+    });
+
+    render(App, { props: { adapter } });
+    await screen.findByRole("heading", { name: "Kyoto Spring" });
+
+    await fireEvent.click(screen.getByRole("tab", { name: /^Map$/i }));
+    await screen.findByTestId("map-stub-surface");
+
+    const scopeGroup = screen.getByRole("group", { name: /Filter by scope or day/i });
+    await fireEvent.click(within(scopeGroup).getByRole("button", { name: /^Day 1$/i }));
+
+    // Immediately renders 2 dashed geodesic polylines (A->B loading driving, B->C transit) + Same spot pill for C->D
+    const initialPolylines = screen.getAllByTestId("stub-map-polyline");
+    expect(initialPolylines).toHaveLength(2);
+    expect(initialPolylines[0]).toHaveAttribute("data-polyline-style", "dashed");
+    expect(initialPolylines[1]).toHaveAttribute("data-polyline-style", "dashed");
+
+    const legPills = screen.getAllByTestId("map-travel-leg");
+    expect(legPills).toHaveLength(3);
+    expect(legPills[2]).toHaveTextContent("Same spot");
+
+    // Verify lazy polyline request included includePolyline: true for driving leg
+    await waitFor(() => {
+      expect(resolveRoute).toHaveBeenCalledWith(
+        expect.objectContaining({ travelMode: "driving", includePolyline: true }),
+      );
+    });
+
+    // Resolve background Driving polyline fetch -> leg 1 smoothly upgrades to solid while Transit stays dashed
+    resolveDriving({
+      originLatE5: quantizeCoordE5(34.9671),
+      originLngE5: quantizeCoordE5(135.7727),
+      destLatE5: quantizeCoordE5(34.9762),
+      destLngE5: quantizeCoordE5(135.7736),
+      travelMode: "driving",
+      distanceMeters: 1400,
+      durationSeconds: 300,
+      source: "mapkit",
+      fetchedAt: "2026-01-01T00:00:00Z",
+      polyline: [
+        [34.9671, 135.7727],
+        [34.9718, 135.7731],
+        [34.9762, 135.7736],
+      ],
+    });
+
+    await waitFor(() => {
+      const upgraded = screen.getAllByTestId("stub-map-polyline");
+      expect(upgraded[0]).toHaveAttribute("data-polyline-style", "solid");
+      expect(upgraded[0]).toHaveAttribute("data-point-count", "3");
+      expect(upgraded[1]).toHaveAttribute("data-polyline-style", "dashed");
+    });
+
+    // Click leg 1 in the left panel -> highlights leg 1, dims leg 2, and fits camera to leg 1 endpoints
+    vi.mocked(adapter.maps!.fitNativeMap!).mockClear();
+    await fireEvent.click(screen.getAllByTestId("map-travel-leg")[0]);
+
+    const focusedPolylines = screen.getAllByTestId("stub-map-polyline");
+    expect(focusedPolylines[0]).toHaveAttribute("data-polyline-highlighted", "true");
+    expect(focusedPolylines[0]).toHaveAttribute("data-polyline-dimmed", "false");
+    expect(focusedPolylines[1]).toHaveAttribute("data-polyline-highlighted", "false");
+    expect(focusedPolylines[1]).toHaveAttribute("data-polyline-dimmed", "true");
+
+    expect(adapter.maps?.fitNativeMap).toHaveBeenCalledTimes(1);
+    const [fittedRegion] = vi.mocked(adapter.maps!.fitNativeMap!).mock.calls[0];
+    expect(fittedRegion.centerLat).toBeCloseTo((34.9671 + 34.9762) / 2, 4);
+    expect(fittedRegion.centerLng).toBeCloseTo((135.7727 + 135.7736) / 2, 4);
+
+    // Synced native map payload reflects highlighted/dimmed states
+    expect(adapter.maps?.syncNativeMap).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        polylines: expect.arrayContaining([
+          expect.objectContaining({ dashed: false, highlighted: true, dimmed: false }),
+          expect.objectContaining({ dashed: true, highlighted: false, dimmed: true }),
+        ]),
+      }),
+    );
+
+    // Clicking empty map background clears leg focus
+    await fireEvent.click(screen.getByTestId("map-stub-surface"));
+    const clearedPolylines = screen.getAllByTestId("stub-map-polyline");
+    expect(clearedPolylines[0]).toHaveAttribute("data-polyline-highlighted", "false");
+    expect(clearedPolylines[1]).toHaveAttribute("data-polyline-dimmed", "false");
   });
 });

@@ -7,6 +7,7 @@
     MapStyle,
     ScheduleDay,
   } from "../domain/types";
+  import TravelModeIcon from "./TravelModeIcon.svelte";
 
   interface Props {
     panelCollapsed: boolean;
@@ -20,6 +21,10 @@
     scopeItemCount: number;
     categoryCounts: ReadonlyMap<string, number>;
     uncategorizedCount: number;
+    routesEnabled: boolean;
+    routesDisabled: boolean;
+    routesTooltip: string;
+    onToggleRoutes: () => void;
     mapStyle: MapStyle;
     onMapStyleChange: (style: MapStyle) => void;
     canFitAll: boolean;
@@ -38,6 +43,10 @@
     scopeItemCount,
     categoryCounts,
     uncategorizedCount,
+    routesEnabled,
+    routesDisabled,
+    routesTooltip,
+    onToggleRoutes,
     mapStyle,
     onMapStyleChange,
     canFitAll,
@@ -193,8 +202,25 @@
     {/if}
   </div>
 
-  <!-- Right cluster: strictly inline Map Style + Fit All (zero popovers) -->
+  <!-- Right cluster: strictly inline Routes toggle + Map Style + Fit All (zero popovers) -->
   <div class="flex items-center gap-2 shrink-0">
+    <button
+      type="button"
+      data-testid="map-routes-toggle"
+      disabled={routesDisabled}
+      aria-pressed={routesEnabled && !routesDisabled}
+      title={routesTooltip}
+      onclick={onToggleRoutes}
+      class="h-8 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-expo)] motion-safe:active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus,#0f766e)] focus-visible:ring-offset-1 {routesDisabled
+        ? 'bg-[var(--surface-toolbar)] border-[var(--border-subtle)] text-[var(--ink-muted)] opacity-55 cursor-not-allowed'
+        : routesEnabled
+          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-ink)]'
+          : 'bg-[var(--surface-elevated)] border-[var(--border-control)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'}"
+    >
+      <TravelModeIcon kind="route" size={13} class="shrink-0" />
+      <span>Routes</span>
+    </button>
+
     <div
       role="group"
       aria-label="Map style"

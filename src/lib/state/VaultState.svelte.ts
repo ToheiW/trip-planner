@@ -77,6 +77,9 @@ export interface MapSessionState {
   panelCollapsed: boolean;
   selectedMarkerId: string | null;
   fittedKey: string | null;
+  routesEnabledInAll: boolean;
+  routesEnabledInDay: boolean;
+  focusedLegId: string | null;
 }
 
 export interface PendingMapFocus {
@@ -701,6 +704,28 @@ export class VaultState {
     }
   }
 
+  async hydrateAllDayRoutePolylines(
+    options: { resolveMissing?: boolean } = {},
+  ): Promise<void> {
+    if (!this.services.maps || this.disposed) return;
+    const queries: RoutePairQuery[] = [];
+    for (const day of this.scheduleDays) {
+      queries.push(...this.collectDayRouteQueries(day, true));
+    }
+    if (queries.length === 0) return;
+
+    const generation = this.routeGeneration;
+    await this.hydrateCachedRoutes(queries);
+
+    if (
+      options.resolveMissing !== false &&
+      !this.disposed &&
+      generation === this.routeGeneration
+    ) {
+      this.enqueueRoutes(queries, "map", { priority: "normal" });
+    }
+  }
+
   async hydrateTripRoutes(options: { resolveMissing?: boolean } = {}): Promise<void> {
     if (!this.services.maps || this.disposed) return;
     const queries = this.collectScheduleRouteQueries();
@@ -1104,6 +1129,9 @@ export class VaultState {
       panelCollapsed: false,
       selectedMarkerId: null,
       fittedKey: null,
+      routesEnabledInAll: false,
+      routesEnabledInDay: true,
+      focusedLegId: null,
     };
   }
 

@@ -1,16 +1,26 @@
-import { isValidCoordinates } from "./location";
+import {
+  computeDayTravelSummary,
+  DEFAULT_TRAVEL_MODE,
+  isValidCoordinates,
+  routeCacheKeyString,
+} from "./location";
 import type {
   Card,
   Category,
   CategoryColor,
+  DayTravelSummary,
   Location,
   MapCategoryFilter,
   MapRegion,
   MapScopeFilter,
   NativeMapDisplayPriority,
   NativeMapMarker,
+  NativeMapPolyline,
+  RouteEstimate,
   ScheduleDay,
   ScheduleEntry,
+  TravelLeg,
+  TravelMode,
 } from "./types";
 
 /** ~1.5 km neighborhood span in latitude degrees (1 deg lat ≈ 111.32 km). */
@@ -49,6 +59,35 @@ export interface MapMarkerItem {
   entry: ScheduleEntry | null;
 }
 
+export interface MapDayStopItem {
+  stopNumber: number;
+  markerId: string;
+  entryId: string;
+  sectionId: string;
+  sectionName: string;
+  isDefaultAllDay: boolean;
+  title: string;
+  location: Location;
+  categoryId: string | null;
+  categoryName: string | null;
+  categoryColor: CategoryColor | null;
+  marker: MapMarkerItem;
+}
+
+export interface MapRouteLegItem {
+  id: string;
+  dayId: string;
+  fromEntryId: string;
+  toEntryId: string;
+  fromStopNumber: number | null;
+  toStopNumber: number | null;
+  leg: TravelLeg;
+  coordinates: Array<[number, number]>;
+  dashed: boolean;
+  highlighted: boolean;
+  dimmed: boolean;
+}
+
 export interface MapProjectionResult {
   allLocatedCount: number;
   unlocatedCount: number;
@@ -56,12 +95,26 @@ export interface MapProjectionResult {
   categoryCounts: Map<string, number>;
   uncategorizedCount: number;
   markers: MapMarkerItem[];
+  dayStops: MapDayStopItem[];
+  dayTravelSummary: DayTravelSummary | null;
+  routesAvailable: boolean;
+  routesPausedByCategoryFilter: boolean;
+  routeLegs: MapRouteLegItem[];
+  polylines: NativeMapPolyline[];
   region: MapRegion | null;
   tripRegion: MapRegion | null;
 }
 
 export function isDayMapScope(scope: MapScopeFilter): boolean {
   return scope !== "all" && scope !== "unscheduled";
+}
+
+export function makeMapRouteLegId(
+  dayId: string,
+  fromEntryId: string,
+  toEntryId: string,
+): string {
+  return `leg:${dayId}:${fromEntryId}->${toEntryId}`;
 }
 
 export function formatCompactDayPill(dayIndices: readonly number[]): string | null {
@@ -175,9 +228,128 @@ function matchesCategoryFilter(
   return item.categoryId === filter;
 }
 
+function hydrateDayLinkedCards(
+  day: ScheduleDay,
+  cardById: ReadonlyMap<string, Card>,
+): ScheduleDay {
+  let changed = false;
+  const sections = day.sections.map((section) => {
+    let sectionChanged = false;
+    const entries = section.entries.map((entry) => {
+      if (entry.cardId === null) return entry;
+      const latestCard = cardById.get(entry.cardId);
+      if (latestCard && latestCard !== entry.linkedCard) {
+        sectionChanged = true;
+        return { ...entry, linkedCard: latestCard };
+      }
+      return entry;
+    });
+    if (!sectionChanged) return section;
+    changed = true;
+    return { ...section, entries };
+  });
+  return changed ? { ...day, sections } : day;
+}
+
+function doesDayHideStopsUnderCategoryFilter(
+  day: ScheduleDay,
+  cardById: ReadonlyMap<string, Card>,
+  categoryById: ReadonlyMap<string, Category>,
+  categoryFilter: MapCategoryFilter,
+): boolean {
+  if (categoryFilter === null) return false;
+  let locatedCount = 0;
+  let hiddenCount = 0;
+
+  for (const section of day.sections) {
+    for (const entry of section.entries) {
+      const linkedCard =
+        entry.cardId !== null
+          ? (cardById.get(entry.cardId) ?? entry.linkedCard ?? null)
+          : null;
+      const loc =
+        entry.cardId !== null
+          ? (linkedCard?.location ?? null)
+          : (entry.location ?? null);
+      if (!loc || !isValidCoordinates(loc.latitude, loc.longitude)) continue;
+
+      locatedCount += 1;
+      const rawCategoryId =
+        entry.cardId !== null
+          ? (linkedCard?.categoryId ?? null)
+          : (entry.categoryId ?? null);
+      const resolvedCategoryId = rawCategoryId
+        ? (categoryById.get(rawCategoryId)?.id ?? null)
+        : null;
+      if (!matchesCategoryFilter({ categoryId: resolvedCategoryId }, categoryFilter)) {
+        hiddenCount += 1;
+      }
+    }
+  }
+
+  return locatedCount >= 2 && hiddenCount > 0;
+}
+
+function buildRouteLegsForSummary(params: {
+  summary: DayTravelSummary;
+  stopNumberByEntryId: ReadonlyMap<string, number> | null;
+  routeMap: ReadonlyMap<string, RouteEstimate>;
+  focusedLegId: string | null;
+}): MapRouteLegItem[] {
+  const { summary, stopNumberByEntryId, routeMap, focusedLegId } = params;
+  const items: MapRouteLegItem[] = [];
+
+  for (const leg of summary.legs) {
+    if (leg.isSameSpot) continue;
+
+    const id = makeMapRouteLegId(leg.dayId, leg.fromEntryId, leg.toEntryId);
+    const cacheKey = routeCacheKeyString(
+      leg.origin.latitude,
+      leg.origin.longitude,
+      leg.destination.latitude,
+      leg.destination.longitude,
+      leg.travelMode,
+    );
+    const cached = routeMap.get(cacheKey);
+    const hasSolidPolyline =
+      leg.travelMode !== "transit" &&
+      cached !== undefined &&
+      cached.source !== "straight_line_fallback" &&
+      Array.isArray(cached.polyline) &&
+      cached.polyline.length >= 2;
+
+    const coordinates: Array<[number, number]> = hasSolidPolyline
+      ? cached.polyline!
+      : [
+          [leg.origin.latitude, leg.origin.longitude],
+          [leg.destination.latitude, leg.destination.longitude],
+        ];
+
+    const highlighted = focusedLegId !== null && id === focusedLegId;
+    const dimmed = focusedLegId !== null && id !== focusedLegId;
+
+    items.push({
+      id,
+      dayId: leg.dayId,
+      fromEntryId: leg.fromEntryId,
+      toEntryId: leg.toEntryId,
+      fromStopNumber: stopNumberByEntryId?.get(leg.fromEntryId) ?? null,
+      toStopNumber: stopNumberByEntryId?.get(leg.toEntryId) ?? null,
+      leg,
+      coordinates,
+      dashed: !hasSolidPolyline,
+      highlighted,
+      dimmed,
+    });
+  }
+
+  return items;
+}
+
 /**
- * Pure domain projection deriving visible Map markers, Category counts, unlocated
- * counts, and padded bounding regions from Trip Cards, Schedule Days, and filters.
+ * Pure domain projection deriving visible Map markers, chronological single-Day stops,
+ * Travel Leg route polylines, Category counts, unlocated counts, and padded bounding
+ * regions from Trip Cards, Schedule Days, and filters.
  */
 export function projectTripMap(params: {
   cards: readonly Card[];
@@ -185,8 +357,22 @@ export function projectTripMap(params: {
   categories: readonly Category[];
   scopeFilter: MapScopeFilter;
   categoryFilter: MapCategoryFilter;
+  defaultTravelMode?: TravelMode;
+  routeMap?: ReadonlyMap<string, RouteEstimate>;
+  routesEnabled?: boolean;
+  focusedLegId?: string | null;
 }): MapProjectionResult {
-  const { cards, scheduleDays, categories, scopeFilter, categoryFilter } = params;
+  const {
+    cards,
+    scheduleDays,
+    categories,
+    scopeFilter,
+    categoryFilter,
+    defaultTravelMode = DEFAULT_TRAVEL_MODE,
+    routeMap = new Map<string, RouteEstimate>(),
+    routesEnabled = isDayMapScope(scopeFilter),
+    focusedLegId = null,
+  } = params;
 
   const categoryById = new Map<string, Category>(
     categories.map((cat) => [cat.id, cat]),
@@ -294,9 +480,12 @@ export function projectTripMap(params: {
     allLocatedItems.map((item) => item.location),
   );
 
-  // Derive scopeItems & unlocatedCount based on scopeFilter
+  // Derive scopeItems, chronological dayStops & unlocatedCount based on scopeFilter
   let scopeItems: MapMarkerItem[] = [];
   let unlocatedCount = 0;
+  let allScopeDayStops: MapDayStopItem[] = [];
+  let activeDay: ScheduleDay | null = null;
+  const stopNumberByEntryId = new Map<string, number>();
 
   if (scopeFilter === "all") {
     scopeItems = allLocatedItems;
@@ -315,6 +504,7 @@ export function projectTripMap(params: {
     const dayIndex = scheduleDays.findIndex((day) => day.id === scopeFilter);
     if (dayIndex !== -1) {
       const day = scheduleDays[dayIndex];
+      activeDay = day;
       const byMarkerId = new Map<string, MapMarkerItem>();
       let stopCounter = 0;
 
@@ -335,6 +525,8 @@ export function projectTripMap(params: {
           }
 
           stopCounter += 1;
+          stopNumberByEntryId.set(entry.id, stopCounter);
+
           const occ: MapScheduledOccurrence = {
             dayId: day.id,
             dayIndex,
@@ -346,11 +538,11 @@ export function projectTripMap(params: {
 
           const markerId =
             entry.cardId !== null ? `card:${entry.cardId}` : `entry:${entry.id}`;
-          const existing = byMarkerId.get(markerId);
-          if (existing) {
-            existing.occurrences.push(occ);
-            existing.stopNumbers.push(stopCounter);
-            existing.glyphText = existing.stopNumbers.join(", ");
+          let markerItem = byMarkerId.get(markerId);
+          if (markerItem) {
+            markerItem.occurrences.push(occ);
+            markerItem.stopNumbers.push(stopCounter);
+            markerItem.glyphText = markerItem.stopNumbers.join(", ");
           } else {
             const rawCategoryId =
               entry.cardId !== null
@@ -360,7 +552,7 @@ export function projectTripMap(params: {
               ? (categoryById.get(rawCategoryId) ?? null)
               : null;
 
-            const item: MapMarkerItem = {
+            markerItem = {
               id: markerId,
               kind: entry.cardId !== null ? "card" : "standalone_entry",
               cardId: entry.cardId,
@@ -384,9 +576,24 @@ export function projectTripMap(params: {
               card: linkedCard,
               entry: entry.cardId === null ? entry : null,
             };
-            byMarkerId.set(markerId, item);
-            scopeItems.push(item);
+            byMarkerId.set(markerId, markerItem);
+            scopeItems.push(markerItem);
           }
+
+          allScopeDayStops.push({
+            stopNumber: stopCounter,
+            markerId: markerItem.id,
+            entryId: entry.id,
+            sectionId: section.id,
+            sectionName: section.name,
+            isDefaultAllDay: section.isDefaultAllDay,
+            title: markerItem.title,
+            location: loc,
+            categoryId: markerItem.categoryId,
+            categoryName: markerItem.categoryName,
+            categoryColor: markerItem.categoryColor,
+            marker: markerItem,
+          });
         }
       }
     }
@@ -409,6 +616,65 @@ export function projectTripMap(params: {
   const markers = scopeItems.filter((item) =>
     matchesCategoryFilter(item, categoryFilter),
   );
+  const dayStops = allScopeDayStops.filter((stop) =>
+    matchesCategoryFilter(stop, categoryFilter),
+  );
+
+  // Day travel summary & route polylines
+  const dayTravelSummary: DayTravelSummary | null = activeDay
+    ? computeDayTravelSummary(
+        hydrateDayLinkedCards(activeDay, cardById),
+        defaultTravelMode,
+        routeMap,
+      )
+    : null;
+
+  const routesAvailable = scopeFilter !== "unscheduled";
+  let routesPausedByCategoryFilter = false;
+  if (categoryFilter !== null && routesAvailable) {
+    if (activeDay) {
+      routesPausedByCategoryFilter = doesDayHideStopsUnderCategoryFilter(
+        activeDay,
+        cardById,
+        categoryById,
+        categoryFilter,
+      );
+    } else if (scopeFilter === "all") {
+      routesPausedByCategoryFilter = scheduleDays.some((day) =>
+        doesDayHideStopsUnderCategoryFilter(day, cardById, categoryById, categoryFilter),
+      );
+    }
+  }
+
+  let routeLegs: MapRouteLegItem[] = [];
+  if (routesAvailable && routesEnabled && !routesPausedByCategoryFilter) {
+    if (dayTravelSummary) {
+      routeLegs = buildRouteLegsForSummary({
+        summary: dayTravelSummary,
+        stopNumberByEntryId,
+        routeMap,
+        focusedLegId,
+      });
+    } else if (scopeFilter === "all") {
+      for (const day of scheduleDays) {
+        const summary = computeDayTravelSummary(
+          hydrateDayLinkedCards(day, cardById),
+          defaultTravelMode,
+          routeMap,
+        );
+        routeLegs.push(
+          ...buildRouteLegsForSummary({
+            summary,
+            stopNumberByEntryId: null,
+            routeMap,
+            focusedLegId,
+          }),
+        );
+      }
+    }
+  }
+
+  const polylines = toNativeMapPolylines(routeLegs);
   const region = computeMapBoundingRegion(markers.map((item) => item.location));
 
   return {
@@ -418,6 +684,12 @@ export function projectTripMap(params: {
     categoryCounts,
     uncategorizedCount,
     markers,
+    dayStops,
+    dayTravelSummary,
+    routesAvailable,
+    routesPausedByCategoryFilter,
+    routeLegs,
+    polylines,
     region,
     tripRegion,
   };
@@ -437,5 +709,17 @@ export function toNativeMapMarkers(
     glyphText: item.glyphText,
     displayPriority: item.displayPriority,
     clusteringIdentifier: item.clusteringIdentifier,
+  }));
+}
+
+export function toNativeMapPolylines(
+  legs: readonly MapRouteLegItem[],
+): NativeMapPolyline[] {
+  return legs.map((item) => ({
+    id: item.id,
+    coordinates: item.coordinates,
+    dashed: item.dashed,
+    highlighted: item.highlighted,
+    dimmed: item.dimmed,
   }));
 }

@@ -1,7 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { getCategoryColorStyle } from "../domain/categories";
+  import { formatDayTravelSummaryText } from "../domain/location";
   import {
+    computeMapBoundingRegion,
+    isDayMapScope,
+    makeMapRouteLegId,
     projectTripMap,
     toNativeMapMarkers,
     type MapMarkerItem,
@@ -11,8 +15,10 @@
     MapScopeFilter,
     MapStyle,
     NativeMapRect,
+    TravelLeg,
   } from "../domain/types";
   import { useVault } from "../state/vaultContext";
+  import MapDayStopList from "./MapDayStopList.svelte";
   import MapInspector from "./MapInspector.svelte";
   import MapStubSurface from "./MapStubSurface.svelte";
   import MapToolbar from "./MapToolbar.svelte";
@@ -30,6 +36,9 @@
   let mapStyle = $state<MapStyle>("standard");
   let panelCollapsed = $state(false);
   let selectedMarkerId = $state<string | null>(null);
+  let routesEnabledInAll = $state(false);
+  let routesEnabledInDay = $state(true);
+  let focusedLegId = $state<string | null>(null);
   let activeTripSessionId = $state<string | null>(null);
 
   let mapHostEl = $state<HTMLDivElement | null>(null);
@@ -54,6 +63,9 @@
       mapStyle = "standard";
       panelCollapsed = false;
       selectedMarkerId = null;
+      routesEnabledInAll = false;
+      routesEnabledInDay = true;
+      focusedLegId = null;
       return;
     }
     const session = vault.getMapSession(tripId);
@@ -62,6 +74,9 @@
     mapStyle = session.mapStyle;
     panelCollapsed = session.panelCollapsed;
     selectedMarkerId = session.selectedMarkerId;
+    routesEnabledInAll = session.routesEnabledInAll;
+    routesEnabledInDay = session.routesEnabledInDay;
+    focusedLegId = session.focusedLegId;
   });
 
   function persistSession(patch: {
@@ -71,11 +86,23 @@
     panelCollapsed?: boolean;
     selectedMarkerId?: string | null;
     fittedKey?: string | null;
+    routesEnabledInAll?: boolean;
+    routesEnabledInDay?: boolean;
+    focusedLegId?: string | null;
   }) {
     if (vault.activeTripId) {
       vault.setMapSession(vault.activeTripId, patch);
     }
   }
+
+  let isDayScope = $derived(isDayMapScope(scopeFilter));
+  let routesUserEnabled = $derived(
+    scopeFilter === "unscheduled"
+      ? false
+      : isDayScope
+        ? routesEnabledInDay
+        : routesEnabledInAll,
+  );
 
   let projection = $derived(
     projectTripMap({
@@ -84,6 +111,10 @@
       categories: vault.categories,
       scopeFilter,
       categoryFilter,
+      defaultTravelMode: vault.defaultTravelMode,
+      routeMap: vault.routeCache,
+      routesEnabled: routesUserEnabled,
+      focusedLegId,
     }),
   );
 
@@ -98,6 +129,27 @@
     if (scopeFilter === "unscheduled") return "Unscheduled";
     const dayIndex = vault.scheduleDays.findIndex((day) => day.id === scopeFilter);
     return dayIndex >= 0 ? `Day ${dayIndex + 1}` : "All";
+  });
+
+  let routesDisabled = $derived(
+    !projection.routesAvailable || projection.routesPausedByCategoryFilter,
+  );
+
+  let routesTooltip = $derived(
+    projection.routesPausedByCategoryFilter
+      ? "Clear category filter to view Day routes"
+      : !projection.routesAvailable
+        ? "Routes are available for scheduled Days"
+        : routesUserEnabled
+          ? "Hide Travel Leg routes"
+          : "Show Travel Leg routes",
+  );
+
+  let dayHeaderSummaryText = $derived.by((): string | null => {
+    if (!isDayScope || projection.routesPausedByCategoryFilter) return null;
+    const summary = projection.dayTravelSummary;
+    if (!summary || summary.legCount === 0) return null;
+    return formatDayTravelSummaryText(summary, vault.distanceUnit);
   });
 
   // Clean up stale filters or deleted selection on live vault updates without resetting camera
@@ -136,6 +188,22 @@
     ) {
       selectedMarkerId = null;
       persistSession({ selectedMarkerId: null });
+    }
+  });
+
+  $effect(() => {
+    if (focusedLegId === null) return;
+    const inRouteLegs = projection.routeLegs.some((leg) => leg.id === focusedLegId);
+    const inDaySummary =
+      !projection.routesPausedByCategoryFilter &&
+      (projection.dayTravelSummary?.legs.some(
+        (leg) =>
+          makeMapRouteLegId(leg.dayId, leg.fromEntryId, leg.toEntryId) === focusedLegId,
+      ) ??
+        false);
+    if (!inRouteLegs && !inDaySummary) {
+      focusedLegId = null;
+      persistSession({ focusedLegId: null });
     }
   });
 
@@ -199,6 +267,21 @@
     !modalOpen && vault.activeTrip !== null && projection.allLocatedCount > 0,
   );
 
+  // Lazily hydrate cached/fetched Driving & Walking route polylines when routes are visible
+  $effect(() => {
+    if (!shouldShowNativeMap || !routesUserEnabled || projection.routesPausedByCategoryFilter) {
+      return;
+    }
+    // Track scheduleDays & defaultTravelMode so edits or mode changes re-hydrate missing polylines
+    void vault.scheduleDays;
+    void vault.defaultTravelMode;
+    if (isDayScope) {
+      void vault.hydrateDayRoutePolylines(scopeFilter);
+    } else if (scopeFilter === "all") {
+      void vault.hydrateAllDayRoutePolylines();
+    }
+  });
+
   // Sync declarative state to native MKMapView (or hide immediately on modal/empty trip)
   $effect(() => {
     const maps = vault.services.maps;
@@ -215,7 +298,7 @@
       rect: mapRect,
       style: mapStyle,
       markers: nativeMarkers,
-      polylines: [],
+      polylines: projection.polylines,
       selectedMarkerId,
     });
   });
@@ -282,11 +365,13 @@
     categoryFilter = nextCategory;
     panelCollapsed = false;
     selectedMarkerId = target ? target.id : null;
+    focusedLegId = null;
     persistSession({
       scopeFilter: nextScope,
       categoryFilter: nextCategory,
       panelCollapsed: false,
       selectedMarkerId: target ? target.id : null,
+      focusedLegId: null,
       fittedKey: fitKey,
     });
 
@@ -343,12 +428,39 @@
 
   function handleScopeChange(nextScope: MapScopeFilter) {
     scopeFilter = nextScope;
-    persistSession({ scopeFilter: nextScope });
+    focusedLegId = null;
+    persistSession({ scopeFilter: nextScope, focusedLegId: null });
   }
 
   function handleCategoryChange(nextFilter: MapCategoryFilter) {
     categoryFilter = nextFilter;
-    persistSession({ categoryFilter: nextFilter });
+    if (nextFilter !== null) {
+      focusedLegId = null;
+      persistSession({ categoryFilter: nextFilter, focusedLegId: null });
+    } else {
+      persistSession({ categoryFilter: nextFilter });
+    }
+  }
+
+  function handleToggleRoutes() {
+    if (routesDisabled) return;
+    if (isDayScope) {
+      const next = !routesEnabledInDay;
+      routesEnabledInDay = next;
+      if (!next) focusedLegId = null;
+      persistSession({
+        routesEnabledInDay: next,
+        ...(next ? {} : { focusedLegId: null }),
+      });
+    } else if (scopeFilter === "all") {
+      const next = !routesEnabledInAll;
+      routesEnabledInAll = next;
+      if (!next) focusedLegId = null;
+      persistSession({
+        routesEnabledInAll: next,
+        ...(next ? {} : { focusedLegId: null }),
+      });
+    }
   }
 
   function handleMapStyleChange(nextStyle: MapStyle) {
@@ -365,24 +477,28 @@
   function handleFitAll() {
     const targetRegion = projection.region ?? projection.tripRegion;
     if (!targetRegion) return;
+    focusedLegId = null;
+    persistSession({ focusedLegId: null });
     void vault.services.maps?.fitNativeMap?.(targetRegion, !prefersReducedMotion());
   }
 
   function handleResetFilters() {
     scopeFilter = "all";
     categoryFilter = null;
-    persistSession({ scopeFilter: "all", categoryFilter: null });
+    focusedLegId = null;
+    persistSession({ scopeFilter: "all", categoryFilter: null, focusedLegId: null });
   }
 
   function selectAndFocusMarker(item: MapMarkerItem) {
     const wasCollapsed = panelCollapsed;
     selectedMarkerId = item.id;
+    focusedLegId = null;
     if (wasCollapsed) {
       panelCollapsed = false;
-      persistSession({ selectedMarkerId: item.id, panelCollapsed: false });
+      persistSession({ selectedMarkerId: item.id, focusedLegId: null, panelCollapsed: false });
       queueMicrotask(() => measureMapRect());
     } else {
-      persistSession({ selectedMarkerId: item.id });
+      persistSession({ selectedMarkerId: item.id, focusedLegId: null });
     }
     void vault.services.maps?.focusNativeMapMarker?.(
       item.id,
@@ -392,6 +508,45 @@
     );
   }
 
+  function handleSelectLeg(leg: TravelLeg) {
+    const legId = makeMapRouteLegId(leg.dayId, leg.fromEntryId, leg.toEntryId);
+    const patch: {
+      selectedMarkerId: null;
+      focusedLegId: string;
+      routesEnabledInDay?: boolean;
+      routesEnabledInAll?: boolean;
+    } = {
+      selectedMarkerId: null,
+      focusedLegId: legId,
+    };
+
+    if (!leg.isSameSpot && !routesUserEnabled && !projection.routesPausedByCategoryFilter) {
+      if (isDayScope) {
+        routesEnabledInDay = true;
+        patch.routesEnabledInDay = true;
+      } else if (scopeFilter === "all") {
+        routesEnabledInAll = true;
+        patch.routesEnabledInAll = true;
+      }
+    }
+
+    selectedMarkerId = null;
+    focusedLegId = legId;
+    persistSession(patch);
+
+    const legRegion = computeMapBoundingRegion([leg.origin, leg.destination]);
+    if (legRegion) {
+      void vault.services.maps?.fitNativeMap?.(legRegion, !prefersReducedMotion());
+    }
+  }
+
+  function handleStubSelectLeg(legId: string) {
+    const found = projection.routeLegs.find((item) => item.id === legId);
+    if (found) {
+      handleSelectLeg(found.leg);
+    }
+  }
+
   function handleStubSelectMarker(markerId: string) {
     const item = projection.markers.find((m) => m.id === markerId);
     if (item) {
@@ -399,19 +554,21 @@
     } else {
       const wasCollapsed = panelCollapsed;
       selectedMarkerId = markerId;
+      focusedLegId = null;
       if (wasCollapsed) {
         panelCollapsed = false;
-        persistSession({ selectedMarkerId: markerId, panelCollapsed: false });
+        persistSession({ selectedMarkerId: markerId, focusedLegId: null, panelCollapsed: false });
         queueMicrotask(() => measureMapRect());
       } else {
-        persistSession({ selectedMarkerId: markerId });
+        persistSession({ selectedMarkerId: markerId, focusedLegId: null });
       }
     }
   }
 
   function clearSelection() {
     selectedMarkerId = null;
-    persistSession({ selectedMarkerId: null });
+    focusedLegId = null;
+    persistSession({ selectedMarkerId: null, focusedLegId: null });
   }
 
   function handleBackgroundClick() {
@@ -499,6 +656,10 @@
       scopeItemCount={projection.scopeItems.length}
       categoryCounts={projection.categoryCounts}
       uncategorizedCount={projection.uncategorizedCount}
+      routesEnabled={routesUserEnabled}
+      {routesDisabled}
+      {routesTooltip}
+      onToggleRoutes={handleToggleRoutes}
       {mapStyle}
       onMapStyleChange={handleMapStyleChange}
       canFitAll={projection.markers.length > 0}
@@ -522,15 +683,23 @@
             />
           {:else}
             <div class="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
-              <span class="text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
-                {projection.markers.length}
-                {projection.markers.length === 1 ? "location" : "locations"}
+              <span
+                data-testid="map-panel-summary"
+                class="text-xs font-semibold text-[var(--ink-primary)] tabular-nums truncate"
+              >
+                {#if isDayScope}
+                  {projection.dayStops.length}
+                  {projection.dayStops.length === 1 ? "stop" : "stops"}{#if dayHeaderSummaryText}{" "}<span class="font-medium text-[var(--ink-secondary)]">· {dayHeaderSummaryText}</span>{/if}
+                {:else}
+                  {projection.markers.length}
+                  {projection.markers.length === 1 ? "location" : "locations"}
+                {/if}
               </span>
               {#if scopeFilter !== "all" || categoryFilter !== null}
                 <button
                   type="button"
                   onclick={handleResetFilters}
-                  class="text-[11px] font-medium text-[var(--accent-ink)] hover:underline"
+                  class="text-[11px] font-medium text-[var(--accent-ink)] hover:underline shrink-0"
                 >
                   Reset
                 </button>
@@ -554,6 +723,18 @@
                     Show All
                   </button>
                 </div>
+              {:else if isDayScope}
+                <MapDayStopList
+                  stops={projection.dayStops}
+                  dayTravelSummary={projection.dayTravelSummary}
+                  distanceUnit={vault.distanceUnit}
+                  routesPausedByCategoryFilter={projection.routesPausedByCategoryFilter}
+                  {selectedMarkerId}
+                  {focusedLegId}
+                  onSelectStop={selectAndFocusMarker}
+                  onSelectLeg={handleSelectLeg}
+                  onClearSelection={handleBackgroundClick}
+                />
               {:else}
                 <div role="listbox" aria-label="Located items" class="space-y-1">
                   {#each projection.markers as item, index (item.id)}
@@ -644,9 +825,11 @@
         {#if !isNativeSurface && !modalOpen}
           <MapStubSurface
             markers={projection.markers}
+            routeLegs={projection.routeLegs}
             {mapStyle}
             {selectedMarkerId}
             onSelectMarker={handleStubSelectMarker}
+            onSelectLeg={handleStubSelectLeg}
             onBackgroundClick={handleBackgroundClick}
           />
         {/if}

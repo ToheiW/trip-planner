@@ -1817,4 +1817,63 @@ describe("VaultState", () => {
 
     vault.dispose();
   });
+
+  it("initializes MapSessionState route defaults and hydrates polylines across days via hydrateAllDayRoutePolylines", async () => {
+    const trip = makeTrip({ id: "trip-1", dayCount: 2, defaultTravelMode: "driving" });
+    const days = makeScheduleDays(trip);
+    const locA = { name: "A", address: null, latitude: 34.9858, longitude: 135.7588 };
+    const locB = { name: "B", address: null, latitude: 34.9671, longitude: 135.7727 };
+    const locC = { name: "C", address: null, latitude: 35.0116, longitude: 135.7681 };
+    days[0].sections[0].entries = [
+      { id: "e1", sectionId: days[0].sections[0].id, cardId: null, title: "A", notes: null, location: locA, sortOrder: 0, linkedCard: null },
+      { id: "e2", sectionId: days[0].sections[0].id, cardId: null, title: "B", notes: null, location: locB, sortOrder: 1, linkedCard: null },
+    ];
+    days[1].sections[0].entries = [
+      { id: "e3", sectionId: days[1].sections[0].id, cardId: null, title: "B", notes: null, location: locB, sortOrder: 0, linkedCard: null },
+      { id: "e4", sectionId: days[1].sections[0].id, cardId: null, title: "C", notes: null, location: locC, sortOrder: 1, linkedCard: null },
+    ];
+
+    const resolveRoute = vi.fn(async (query: { originLat: number; originLng: number; destLat: number; destLng: number; travelMode: "driving" | "transit" | "walking"; includePolyline?: boolean }) => ({
+      originLatE5: Math.round(query.originLat * 100_000),
+      originLngE5: Math.round(query.originLng * 100_000),
+      destLatE5: Math.round(query.destLat * 100_000),
+      destLngE5: Math.round(query.destLng * 100_000),
+      travelMode: query.travelMode,
+      distanceMeters: 2500,
+      durationSeconds: 480,
+      source: "mapkit" as const,
+      fetchedAt: "2026-01-02T00:00:00Z",
+      polyline: query.includePolyline
+        ? [
+            [query.originLat, query.originLng] as [number, number],
+            [(query.originLat + query.destLat) / 2, (query.originLng + query.destLng) / 2] as [number, number],
+            [query.destLat, query.destLng] as [number, number],
+          ]
+        : null,
+    }));
+
+    const test = createWorkflowScenario(
+      { initialTrips: [trip], scheduleDays: { "trip-1": days } },
+      {},
+      {},
+      {},
+      { getCachedRoutes: async () => [], resolveRoute },
+    );
+
+    const vault = new VaultState(test.services);
+    await vault.load();
+
+    const defaults = vault.getMapSession("trip-1");
+    expect(defaults.routesEnabledInAll).toBe(false);
+    expect(defaults.routesEnabledInDay).toBe(true);
+    expect(defaults.focusedLegId).toBeNull();
+
+    await vault.hydrateAllDayRoutePolylines();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(vault.getRouteEstimate(locA, locB, "driving")?.polyline).toHaveLength(3);
+    expect(vault.getRouteEstimate(locB, locC, "driving")?.polyline).toHaveLength(3);
+
+    vault.dispose();
+  });
 });

@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { quantizeCoordE5, routeCacheKeyString } from "./location";
 import {
   computeMapBoundingRegion,
   formatCompactDayPill,
+  makeMapRouteLegId,
   projectTripMap,
   SINGLE_MARKER_SPAN_LAT_DELTA,
   toNativeMapMarkers,
 } from "./mapProjection";
-import type { Card, Category, ScheduleDay } from "./types";
+import type { Card, Category, RouteEstimate, ScheduleDay } from "./types";
 
 const now = "2026-01-01T00:00:00Z";
 
@@ -324,5 +326,225 @@ describe("mapProjection", () => {
       displayPriority: "high",
       clusteringIdentifier: "trip-locations",
     });
+  });
+
+  it("projects single-Day chronological dayStops (including 1, 4 revisits) and solid vs dashed Travel Leg polylines", () => {
+    const dayWithRevisit: ScheduleDay = {
+      id: "day-revisit",
+      tripId: "t1",
+      sortOrder: 0,
+      sections: [
+        {
+          id: "sec-am",
+          dayId: "day-revisit",
+          name: "Morning",
+          isDefaultAllDay: false,
+          sortOrder: 0,
+          entries: [
+            {
+              id: "e-stop-1",
+              sectionId: "sec-am",
+              cardId: hotelCard.id,
+              title: null,
+              notes: "Depart hotel",
+              sortOrder: 0,
+              linkedCard: hotelCard,
+            },
+            {
+              id: "e-stop-2",
+              sectionId: "sec-am",
+              cardId: templeCard.id,
+              title: null,
+              notes: "Visit temple",
+              sortOrder: 1,
+              linkedCard: templeCard,
+            },
+            {
+              id: "e-stop-3",
+              sectionId: "sec-am",
+              cardId: unscheduledRamenCard.id,
+              title: null,
+              notes: "Lunch",
+              travelModeOverride: "transit",
+              sortOrder: 2,
+              linkedCard: unscheduledRamenCard,
+            },
+          ],
+        },
+        {
+          id: "sec-pm",
+          dayId: "day-revisit",
+          name: "Evening",
+          isDefaultAllDay: false,
+          sortOrder: 1,
+          entries: [
+            {
+              id: "e-stop-4",
+              sectionId: "sec-pm",
+              cardId: hotelCard.id,
+              title: null,
+              notes: "Return to hotel",
+              travelModeOverride: "walking",
+              sortOrder: 0,
+              linkedCard: hotelCard,
+            },
+          ],
+        },
+      ],
+    };
+
+    const leg1Key = routeCacheKeyString(
+      hotelCard.location!.latitude,
+      hotelCard.location!.longitude,
+      templeCard.location!.latitude,
+      templeCard.location!.longitude,
+      "driving",
+    );
+    const leg2Key = routeCacheKeyString(
+      templeCard.location!.latitude,
+      templeCard.location!.longitude,
+      unscheduledRamenCard.location!.latitude,
+      unscheduledRamenCard.location!.longitude,
+      "transit",
+    );
+
+    const routeMap = new Map<string, RouteEstimate>([
+      [
+        leg1Key,
+        {
+          originLatE5: quantizeCoordE5(hotelCard.location!.latitude),
+          originLngE5: quantizeCoordE5(hotelCard.location!.longitude),
+          destLatE5: quantizeCoordE5(templeCard.location!.latitude),
+          destLngE5: quantizeCoordE5(templeCard.location!.longitude),
+          travelMode: "driving",
+          distanceMeters: 950,
+          durationSeconds: 300,
+          source: "cache",
+          fetchedAt: now,
+          polyline: [
+            [34.998, 135.781],
+            [34.9965, 135.783],
+            [34.9949, 135.785],
+          ],
+        },
+      ],
+      [
+        leg2Key,
+        {
+          originLatE5: quantizeCoordE5(templeCard.location!.latitude),
+          originLngE5: quantizeCoordE5(templeCard.location!.longitude),
+          destLatE5: quantizeCoordE5(unscheduledRamenCard.location!.latitude),
+          destLngE5: quantizeCoordE5(unscheduledRamenCard.location!.longitude),
+          travelMode: "transit",
+          distanceMeters: 1600,
+          durationSeconds: 720,
+          source: "mapkit",
+          fetchedAt: now,
+          polyline: null,
+        },
+      ],
+    ]);
+
+    const leg1Id = makeMapRouteLegId("day-revisit", "e-stop-1", "e-stop-2");
+    const result = projectTripMap({
+      cards,
+      scheduleDays: [dayWithRevisit],
+      categories,
+      scopeFilter: "day-revisit",
+      categoryFilter: null,
+      defaultTravelMode: "driving",
+      routeMap,
+      routesEnabled: true,
+      focusedLegId: leg1Id,
+    });
+
+    // Deduplicated markers merge revisit stop numbers into "1, 4"
+    expect(result.markers).toHaveLength(3);
+    const hotelMarker = result.markers.find((m) => m.id === "card:c-hotel");
+    expect(hotelMarker?.glyphText).toBe("1, 4");
+    expect(hotelMarker?.stopNumbers).toEqual([1, 4]);
+    expect(hotelMarker?.displayPriority).toBe("required");
+
+    // Chronological dayStops lists all 4 stops in order
+    expect(result.dayStops.map((s) => `${s.stopNumber}:${s.title}`)).toEqual([
+      "1:Park Hyatt Kyoto",
+      "2:Kiyomizu-dera",
+      "3:Gion Ramen",
+      "4:Park Hyatt Kyoto",
+    ]);
+
+    // 3 route legs: leg 1 solid cached driving, leg 2 dashed transit, leg 3 dashed loading walking
+    expect(result.routeLegs).toHaveLength(3);
+    expect(result.polylines).toHaveLength(3);
+    expect(result.polylines[0]).toMatchObject({
+      id: leg1Id,
+      dashed: false,
+      highlighted: true,
+      dimmed: false,
+      coordinates: [
+        [34.998, 135.781],
+        [34.9965, 135.783],
+        [34.9949, 135.785],
+      ],
+    });
+    expect(result.polylines[1]).toMatchObject({
+      dashed: true,
+      highlighted: false,
+      dimmed: true,
+    });
+    expect(result.polylines[1].coordinates).toHaveLength(2);
+    expect(result.polylines[2]).toMatchObject({
+      dashed: true,
+      highlighted: false,
+      dimmed: true,
+    });
+  });
+
+  it("pauses Day routes when a Category filter hides intermediate stops and respects All-view route toggle", () => {
+    // Filtering Day 1 by Places to Stay hides Kyoto Station (uncategorized) -> routes paused
+    const paused = projectTripMap({
+      cards,
+      scheduleDays,
+      categories,
+      scopeFilter: "day-1",
+      categoryFilter: "cat-stay",
+      routesEnabled: true,
+    });
+    expect(paused.routesPausedByCategoryFilter).toBe(true);
+    expect(paused.routeLegs).toHaveLength(0);
+    expect(paused.polylines).toHaveLength(0);
+
+    // All view defaults routesEnabled to false; enabling it projects Day 1's 2 legs
+    const allOff = projectTripMap({
+      cards,
+      scheduleDays,
+      categories,
+      scopeFilter: "all",
+      categoryFilter: null,
+    });
+    expect(allOff.routesAvailable).toBe(true);
+    expect(allOff.polylines).toHaveLength(0);
+
+    const allOn = projectTripMap({
+      cards,
+      scheduleDays,
+      categories,
+      scopeFilter: "all",
+      categoryFilter: null,
+      routesEnabled: true,
+    });
+    expect(allOn.polylines).toHaveLength(2);
+
+    // Unscheduled scope disables routes
+    const unsched = projectTripMap({
+      cards,
+      scheduleDays,
+      categories,
+      scopeFilter: "unscheduled",
+      categoryFilter: null,
+      routesEnabled: true,
+    });
+    expect(unsched.routesAvailable).toBe(false);
+    expect(unsched.polylines).toHaveLength(0);
   });
 });

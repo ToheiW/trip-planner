@@ -283,6 +283,26 @@ export function formatRouteLabel(
   return `${formatDuration(durationSeconds)} · ${distText}`;
 }
 
+export function formatDayTravelSummaryText(
+  summary: Pick<
+    DayTravelSummary,
+    "totalDistanceMeters" | "totalDurationSeconds" | "routedLegCount" | "hasEstimates"
+  >,
+  unit: DistanceUnit = DEFAULT_DISTANCE_UNIT,
+): string {
+  if (summary.totalDistanceMeters === 0 && !summary.hasEstimates) {
+    return "Same spot";
+  }
+  const dist = formatDistance(summary.totalDistanceMeters, unit);
+  if (!summary.hasEstimates) {
+    return `${formatDuration(summary.totalDurationSeconds)} · ${dist}`;
+  }
+  if (summary.routedLegCount > 0) {
+    return `${formatDuration(summary.totalDurationSeconds)} · ~${dist}`;
+  }
+  return `~${dist}`;
+}
+
 export function buildAppleMapsUrl(
   location: Pick<Location, "name" | "latitude" | "longitude">,
 ): string {
