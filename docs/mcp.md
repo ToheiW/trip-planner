@@ -146,7 +146,15 @@ Add `trip-planner` to your Antigravity MCP configuration (for example `~/.gemini
 
 ## Available Tools
 
-`trip-planner-mcp` advertises 28 tools plus concise `server_instructions` during MCP `initialize`.
+`trip-planner-mcp` advertises 28 tools with explicit MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) plus concise `server_instructions` during MCP `initialize`.
+
+### Confirmation Policy (MCP Tool Annotations)
+
+To avoid repetitive approval prompts during normal trip planning, every tool declares `openWorldHint: false` and sets confirmation hints intentionally:
+
+- **Read-only (`readOnlyHint: true`, `destructiveHint: false`)**: `list_trips`, `get_trip`, `list_categories`, `get_card_image`.
+- **No confirmation needed (`readOnlyHint: false`, `destructiveHint: false`)**: all non-destructive edits and additions on an existing **Trip** (`update_trip`, `create_category`, `update_category`, `create_group`, `update_group`, `move_group`, `create_cards`, `update_card`, `move_card`, `attach_card_image`, `add_schedule_entries`, `update_schedule_entry`, `move_schedule_entry`, `create_section`, `rename_section`, `reorder_sections`, `reorder_days`, `export_itinerary_html`).
+- **Confirmation required (`readOnlyHint: false`, `destructiveHint: true`)**: deletes (`delete_card`, `delete_group`, `delete_category`, `delete_schedule_entry`, `delete_section`) and adding a new **Trip** (`create_trip`).
 
 ### Trips
 

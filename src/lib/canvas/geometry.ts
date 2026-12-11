@@ -8,11 +8,20 @@ export interface CanvasSurfaceRect {
   height: number;
 }
 
+export interface FindDropTargetGroupOptions {
+  excludeGroupId?: string;
+  excludeDescendants?: boolean;
+}
+
 export interface CanvasGeometryAdapter {
   measureSurface(): CanvasSurfaceRect;
   measureGroupWidth(groupId: string): number | null;
   measureCardCenter?(cardId: string): { clientX: number; clientY: number } | null;
-  findDropTargetGroup(clientX: number, clientY: number): string | null;
+  findDropTargetGroup(
+    clientX: number,
+    clientY: number,
+    options?: FindDropTargetGroupOptions
+  ): string | null;
   computeDropTargetIndex(
     groupId: string,
     clientX: number,
@@ -29,6 +38,15 @@ function getDomDepth(el: Element): number {
     curr = curr.parentElement;
   }
   return depth;
+}
+
+function isInsideGroupElement(el: HTMLElement, ancestorGroupId: string): boolean {
+  let curr: HTMLElement | null = el.parentElement;
+  while (curr) {
+    if (curr.dataset.groupId === ancestorGroupId) return true;
+    curr = curr.parentElement;
+  }
+  return false;
 }
 
 /**
@@ -75,7 +93,13 @@ export function createDomCanvasGeometry(
       return null;
     },
 
-    findDropTargetGroup(clientX: number, clientY: number): string | null {
+    findDropTargetGroup(
+      clientX: number,
+      clientY: number,
+      options?: FindDropTargetGroupOptions
+    ): string | null {
+      const excludeGroupId = options?.excludeGroupId;
+      const excludeDescendants = options?.excludeDescendants ?? false;
       const candidates = getQueryRoot().querySelectorAll<HTMLElement>("[data-group-id]");
       let bestId: string | null = null;
       let bestDepth = -1;
@@ -83,6 +107,10 @@ export function createDomCanvasGeometry(
       for (const el of candidates) {
         const gid = el.dataset.groupId;
         if (!gid) continue;
+        if (excludeGroupId) {
+          if (gid === excludeGroupId) continue;
+          if (excludeDescendants && isInsideGroupElement(el, excludeGroupId)) continue;
+        }
         const rect = el.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) continue;
         const inside =

@@ -62,12 +62,58 @@ impl JsonRpcResponse {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAnnotations {
+    pub title: &'static str,
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+    pub idempotent_hint: bool,
+    pub open_world_hint: bool,
+}
+
+impl ToolAnnotations {
+    /// Pure read-only inspection tool (no Vault mutations, no confirmation).
+    pub const fn read_only(title: &'static str) -> Self {
+        Self {
+            title,
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        }
+    }
+
+    /// Non-destructive local Vault edit or export (no confirmation required).
+    pub const fn non_destructive_write(title: &'static str, idempotent: bool) -> Self {
+        Self {
+            title,
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: idempotent,
+            open_world_hint: false,
+        }
+    }
+
+    /// Action that should prompt for user confirmation (deletes and creating a new Trip).
+    pub const fn confirmation_required(title: &'static str) -> Self {
+        Self {
+            title,
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDefinition {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
+    pub annotations: ToolAnnotations,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1104,3 +1104,104 @@ fn cli_and_env_expand_tilde_and_absolutize_relative_vault_paths_for_absolute_ima
         "get_trip imagePath must always be absolute, got: {image_path}"
     );
 }
+
+#[test]
+fn tool_annotations_only_require_confirmation_for_deletes_and_create_trip() {
+    let tmp = TempDir::new().unwrap();
+    let vault = VaultService::open(tmp.path().join("TripVault")).unwrap();
+    let server = McpServer::new(vault);
+
+    let responses = send_stdio_messages(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list"
+        })],
+    );
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools/list must return an array");
+    assert_eq!(tools.len(), 28);
+
+    let read_only_tools = ["list_trips", "get_trip", "list_categories", "get_card_image"];
+    let confirmation_tools = [
+        "create_trip",
+        "delete_category",
+        "delete_group",
+        "delete_card",
+        "delete_schedule_entry",
+        "delete_section",
+    ];
+
+    let mut seen_confirmation = Vec::new();
+    let mut seen_read_only = Vec::new();
+
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let annotations = tool["annotations"]
+            .as_object()
+            .unwrap_or_else(|| panic!("tool {name} must advertise MCP annotations"));
+
+        assert!(
+            annotations
+                .get("title")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty()),
+            "tool {name} must have a non-empty annotations.title"
+        );
+        assert_eq!(
+            annotations.get("openWorldHint"),
+            Some(&Value::Bool(false)),
+            "tool {name} must set openWorldHint=false"
+        );
+
+        let is_read_only = annotations
+            .get("readOnlyHint")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| panic!("tool {name} missing boolean readOnlyHint"));
+        let is_destructive = annotations
+            .get("destructiveHint")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| panic!("tool {name} missing boolean destructiveHint"));
+        assert!(
+            annotations
+                .get("idempotentHint")
+                .and_then(Value::as_bool)
+                .is_some(),
+            "tool {name} missing boolean idempotentHint"
+        );
+
+        if read_only_tools.contains(&name) {
+            assert!(is_read_only, "tool {name} must be readOnlyHint=true");
+            assert!(
+                !is_destructive,
+                "read-only tool {name} must be destructiveHint=false"
+            );
+            seen_read_only.push(name);
+        } else if confirmation_tools.contains(&name) {
+            assert!(!is_read_only, "tool {name} must be readOnlyHint=false");
+            assert!(
+                is_destructive,
+                "confirmation tool {name} must be destructiveHint=true"
+            );
+            seen_confirmation.push(name);
+        } else {
+            assert!(!is_read_only, "write tool {name} must be readOnlyHint=false");
+            assert!(
+                !is_destructive,
+                "non-destructive write tool {name} must be destructiveHint=false"
+            );
+        }
+    }
+
+    seen_read_only.sort_unstable();
+    let mut expected_read_only = read_only_tools.to_vec();
+    expected_read_only.sort_unstable();
+    assert_eq!(seen_read_only, expected_read_only);
+
+    seen_confirmation.sort_unstable();
+    let mut expected_confirmation = confirmation_tools.to_vec();
+    expected_confirmation.sort_unstable();
+    assert_eq!(seen_confirmation, expected_confirmation);
+}

@@ -10,7 +10,8 @@ use trip_planner_core::vault::{
 };
 
 use crate::protocol::{
-    deserialize_optional_nullable, parse_tool_args, ToolCallResult, ToolDefinition, ToolError,
+    deserialize_optional_nullable, parse_tool_args, ToolAnnotations, ToolCallResult,
+    ToolDefinition, ToolError,
 };
 
 use super::images::{
@@ -453,6 +454,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id", "title"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Create Group", false),
         },
         handle_create_group,
     );
@@ -481,6 +483,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["group_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Update Group", true),
         },
         handle_update_group,
     );
@@ -509,6 +512,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["group_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Move Group", true),
         },
         handle_move_group,
     );
@@ -528,6 +532,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["group_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::confirmation_required("Delete Group"),
         },
         handle_delete_group,
     );
@@ -557,6 +562,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id", "cards"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Create Cards", false),
         },
         handle_create_cards,
     );
@@ -597,6 +603,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["card_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Update Card", true),
         },
         handle_update_card,
     );
@@ -625,6 +632,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["card_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Move Card", true),
         },
         handle_move_card,
     );
@@ -649,6 +657,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["card_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::confirmation_required("Delete Card"),
         },
         handle_delete_card,
     );

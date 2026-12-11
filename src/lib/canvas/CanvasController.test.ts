@@ -1157,6 +1157,8 @@ describe("CanvasController", () => {
     });
     const otherRoot = makeGroup({ id: "g-other", tripId: "trip-1", posX: 500, posY: 200 });
 
+    const findDropTargetSpy = vi.fn(() => hoveredGroupId);
+
     const { controller, vault, services } = await setupController(
       {
         initialTrips: [makeTrip({ id: "trip-1", cameraX: 0, cameraY: 0, cameraZoom: 1 })],
@@ -1177,7 +1179,7 @@ describe("CanvasController", () => {
       },
       { left: 0, top: 0, width: 900, height: 600 },
       {
-        findDropTargetGroup: () => hoveredGroupId,
+        findDropTargetGroup: findDropTargetSpy,
         computeDropTargetIndex: () => computedIndex,
       }
     );
@@ -1186,6 +1188,10 @@ describe("CanvasController", () => {
     hoveredGroupId = "g-child";
     controller.groupPointerDown({ button: 0, clientX: 120, clientY: 120 }, rootA);
     controller.handlePointerMove({ clientX: 180, clientY: 170 });
+    expect(findDropTargetSpy).toHaveBeenLastCalledWith(180, 170, {
+      excludeGroupId: "g-root",
+      excludeDescendants: true,
+    });
     expect(controller.dropTargetGroupId).toBeNull();
     expect(controller.dropRejectedGroupId).toBe("g-child");
     expect(vault.groups.find((g) => g.id === "g-root")).toMatchObject({ posX: 160, posY: 150 });
@@ -1229,6 +1235,10 @@ describe("CanvasController", () => {
     hoveredGroupId = null;
     controller.groupPointerDown({ button: 0, clientX: 140, clientY: 140 }, childA);
     controller.handlePointerMove({ clientX: 410, clientY: 320 });
+    expect(findDropTargetSpy).toHaveBeenLastCalledWith(410, 320, {
+      excludeGroupId: "g-child",
+      excludeDescendants: false,
+    });
     await controller.handlePointerUp({ clientX: 410, clientY: 320 });
     expect(services.vault.moveGroup).toHaveBeenLastCalledWith({
       groupId: "g-child",

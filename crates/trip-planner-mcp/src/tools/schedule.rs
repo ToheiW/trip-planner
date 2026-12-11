@@ -9,7 +9,8 @@ use trip_planner_core::vault::{
 };
 
 use crate::protocol::{
-    deserialize_optional_nullable, parse_tool_args, ToolCallResult, ToolDefinition, ToolError,
+    deserialize_optional_nullable, parse_tool_args, ToolAnnotations, ToolCallResult,
+    ToolDefinition, ToolError,
 };
 
 use super::{ToolContext, ToolRegistry};
@@ -289,6 +290,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["entries"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Add Schedule Entries", false),
         },
         handle_add_schedule_entries,
     );
@@ -316,6 +318,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["entry_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Update Schedule Entry", true),
         },
         handle_update_schedule_entry,
     );
@@ -357,6 +360,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["entry_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Move Schedule Entry", true),
         },
         handle_move_schedule_entry,
     );
@@ -376,6 +380,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["entry_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::confirmation_required("Delete Schedule Entry"),
         },
         handle_delete_schedule_entry,
     );
@@ -408,6 +413,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["name"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Create Section", false),
         },
         handle_create_section,
     );
@@ -431,6 +437,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["section_id", "name"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Rename Section", true),
         },
         handle_rename_section,
     );
@@ -464,6 +471,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["section_ids"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Reorder Sections", true),
         },
         handle_reorder_sections,
     );
@@ -483,6 +491,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["section_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::confirmation_required("Delete Section"),
         },
         handle_delete_section,
     );
@@ -507,6 +516,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id", "day_ids"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Reorder Days", true),
         },
         handle_reorder_days,
     );
@@ -534,6 +544,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Export Itinerary HTML", true),
         },
         handle_export_itinerary_html,
     );

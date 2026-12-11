@@ -10,7 +10,8 @@ use trip_planner_core::vault::{
 };
 
 use crate::protocol::{
-    deserialize_optional_nullable, parse_tool_args, ToolCallResult, ToolDefinition, ToolError,
+    deserialize_optional_nullable, parse_tool_args, ToolAnnotations, ToolCallResult,
+    ToolDefinition, ToolError,
 };
 
 use super::categories::SemanticCategory;
@@ -158,6 +159,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "properties": {},
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::read_only("List Trips"),
         },
         handle_list_trips,
     );
@@ -177,6 +179,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::read_only("Get Trip"),
         },
         handle_get_trip,
     );
@@ -205,6 +208,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["title"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::confirmation_required("Create Trip"),
         },
         handle_create_trip,
     );
@@ -242,6 +246,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Update Trip", true),
         },
         handle_update_trip,
     );

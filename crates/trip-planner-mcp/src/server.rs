@@ -27,7 +27,12 @@ Entries linked to Cards or standalone). Prefer organizing Cards inside pastel Gr
 them with Trip Categories, leave Canvas coordinates and pixel sizes to the server (root items are \
 auto-placed without overlapping or moving existing user items), inspect pasted screenshots on demand \
 with get_card_image when a Card has hasImage=true, link winning Cards into the Schedule, and export \
-shareable Itinerary HTML files to disk. delete_trip is intentionally omitted for safety.";
+shareable Itinerary HTML files to disk. Act directly without asking for confirmation when reading or \
+editing an existing Trip (creating, updating, or moving Cards, Groups, Categories, images, Schedule \
+Entries, Sections, or exporting HTML); only ask for user confirmation before creating a new Trip \
+(create_trip), deleting items (delete_card, delete_group, delete_category, delete_schedule_entry, \
+delete_section), or shortening a Trip with trim_mode=delete_entries. delete_trip is intentionally \
+omitted for safety.";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

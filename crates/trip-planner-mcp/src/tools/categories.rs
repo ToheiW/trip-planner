@@ -4,7 +4,9 @@ use trip_planner_core::vault::{
     Category, CreateCategoryInput, UpdateCategoryFieldsInput, VALID_GROUP_COLORS,
 };
 
-use crate::protocol::{parse_tool_args, ToolCallResult, ToolDefinition, ToolError};
+use crate::protocol::{
+    parse_tool_args, ToolAnnotations, ToolCallResult, ToolDefinition, ToolError,
+};
 
 use super::{ToolContext, ToolRegistry};
 
@@ -86,6 +88,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::read_only("List Categories"),
         },
         handle_list_categories,
     );
@@ -114,6 +117,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["trip_id", "name"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Create Category", false),
         },
         handle_create_category,
     );
@@ -142,6 +146,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["category_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Update Category", true),
         },
         handle_update_category,
     );
@@ -161,6 +166,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["category_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::confirmation_required("Delete Category"),
         },
         handle_delete_category,
     );

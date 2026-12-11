@@ -18,7 +18,9 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
-use crate::protocol::{parse_tool_args, ToolCallResult, ToolDefinition, ToolError};
+use crate::protocol::{
+    parse_tool_args, ToolAnnotations, ToolCallResult, ToolDefinition, ToolError,
+};
 
 use super::canvas::CanvasCardView;
 use super::{ToolContext, ToolRegistry};
@@ -68,13 +70,13 @@ impl RemoteImagePolicy {
 }
 
 #[derive(Debug)]
-struct SafeIpResolver {
-    inner: DefaultResolver,
+struct SafeIpResolver<R = DefaultResolver> {
+    inner: R,
     allow_loopback: bool,
     blocked_reason: Arc<Mutex<Option<String>>>,
 }
 
-impl Resolver for SafeIpResolver {
+impl<R: Resolver> Resolver for SafeIpResolver<R> {
     fn resolve(
         &self,
         uri: &Uri,
@@ -82,12 +84,27 @@ impl Resolver for SafeIpResolver {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let resolved = self.inner.resolve(uri, config, timeout)?;
+        let allow_fake_ip = uri
+            .host()
+            .map(is_fake_ip_eligible_domain)
+            .unwrap_or(false);
+
+        let mut allowed_addrs = self.empty();
+        let mut first_blocked_ip = None;
         for addr in &resolved {
-            if !is_allowed_remote_ip(addr.ip(), self.allow_loopback) {
-                let msg = format!(
-                    "Blocked remote image request to non-public IP address {}",
-                    addr.ip()
-                );
+            let ip = addr.ip();
+            if is_allowed_remote_ip(ip, self.allow_loopback)
+                || (allow_fake_ip && is_fake_ip_benchmark_range(ip))
+            {
+                allowed_addrs.push(*addr);
+            } else if first_blocked_ip.is_none() {
+                first_blocked_ip = Some(ip);
+            }
+        }
+
+        if allowed_addrs.is_empty() {
+            if let Some(ip) = first_blocked_ip {
+                let msg = format!("Blocked remote image request to non-public IP address {ip}");
                 if let Ok(mut guard) = self.blocked_reason.lock() {
                     *guard = Some(msg.clone());
                 }
@@ -97,8 +114,42 @@ impl Resolver for SafeIpResolver {
                 )));
             }
         }
-        Ok(resolved)
+
+        Ok(allowed_addrs)
     }
+}
+
+fn is_fake_ip_benchmark_range(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4,
+            None => return false,
+        },
+    };
+    let octets = v4.octets();
+    // 198.18.0.0/15 (RFC 2544 benchmarking range, widely used by TUN Fake-IP
+    // DNS proxies such as Clash, Mihomo, Surge, Sing-box, and Shadowrocket).
+    octets[0] == 198 && (octets[1] & 0xfe) == 18
+}
+
+fn is_fake_ip_eligible_domain(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.starts_with('[') || trimmed.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if !lowered.contains('.') {
+        return false;
+    }
+    const LOCAL_SUFFIXES: &[&str] = &[
+        ".localhost",
+        ".local",
+        ".internal",
+        ".lan",
+        ".home.arpa",
+    ];
+    !LOCAL_SUFFIXES.iter().any(|suffix| lowered.ends_with(suffix))
 }
 
 pub fn is_globally_routable_ip(ip: IpAddr) -> bool {
@@ -242,6 +293,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["card_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::read_only("Get Card Image"),
         },
         handle_get_card_image,
     );
@@ -274,6 +326,7 @@ pub fn register(registry: &mut ToolRegistry) {
                 "required": ["card_id"],
                 "additionalProperties": false
             }),
+            annotations: ToolAnnotations::non_destructive_write("Attach Card Image", true),
         },
         handle_attach_card_image,
     );
@@ -737,6 +790,110 @@ mod unit_tests {
             assert!(
                 err.is_err(),
                 "SafeIpResolver must block {raw_uri}"
+            );
+        }
+    }
+
+    #[derive(Debug)]
+    struct StaticResolver {
+        addrs: Vec<std::net::SocketAddr>,
+    }
+
+    impl Resolver for StaticResolver {
+        fn resolve(
+            &self,
+            _uri: &Uri,
+            _config: &Config,
+            _timeout: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            let mut out = self.empty();
+            for addr in &self.addrs {
+                out.push(*addr);
+            }
+            Ok(out)
+        }
+    }
+
+    #[test]
+    fn safe_ip_resolver_allows_tun_fake_ip_for_public_domains_and_blocks_literals_and_private_ips() {
+        let config = Config::default();
+        let timeout = NextTimeout {
+            after: ureq::unversioned::transport::time::Duration::NotHappening,
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+
+        // 1. Public domain resolving to 198.18.0.0/15 (TUN Fake-IP DNS) succeeds
+        let fake_ip_resolver = SafeIpResolver {
+            inner: StaticResolver {
+                addrs: vec!["198.18.8.22:443".parse().unwrap()],
+            },
+            allow_loopback: false,
+            blocked_reason: Arc::new(Mutex::new(None)),
+        };
+        let uri: Uri = "https://dimg04.c-ctrip.com/images/photo.jpg".parse().unwrap();
+        let resolved = fake_ip_resolver
+            .resolve(&uri, &config, timeout)
+            .expect("public domain resolved via TUN Fake-IP 198.18.0.0/15 must be allowed");
+        assert_eq!(
+            resolved.iter().copied().collect::<Vec<_>>(),
+            vec!["198.18.8.22:443".parse::<std::net::SocketAddr>().unwrap()]
+        );
+
+        // 2. Dual-stack Fake-IP returning 198.18.x.x + IPv6 ULA fc00:: filters to the IPv4 Fake-IP
+        let dual_stack_resolver = SafeIpResolver {
+            inner: StaticResolver {
+                addrs: vec![
+                    "[fc00::1234]:443".parse().unwrap(),
+                    "198.18.8.21:443".parse().unwrap(),
+                ],
+            },
+            allow_loopback: false,
+            blocked_reason: Arc::new(Mutex::new(None)),
+        };
+        let uri: Uri = "https://ak-d.tripcdn.com/images/photo.jpg_.webp".parse().unwrap();
+        let resolved = dual_stack_resolver
+            .resolve(&uri, &config, timeout)
+            .expect("dual-stack Fake-IP response should retain allowed 198.18.x.x address");
+        assert_eq!(
+            resolved.iter().copied().collect::<Vec<_>>(),
+            vec!["198.18.8.21:443".parse::<std::net::SocketAddr>().unwrap()]
+        );
+
+        // 3. Raw IP literal in 198.18.0.0/15 and local/single-label hostnames must still be blocked
+        for raw_uri in [
+            "http://198.18.0.1/pic.png",
+            "http://[::ffff:198.18.0.1]/pic.png",
+            "http://localhost/pic.png",
+            "http://router.local/pic.png",
+            "http://intranet/pic.png",
+        ] {
+            let uri: Uri = raw_uri.parse().unwrap();
+            assert!(
+                fake_ip_resolver.resolve(&uri, &config, timeout).is_err(),
+                "SafeIpResolver must still block 198.18.0.0/15 for {raw_uri}"
+            );
+        }
+
+        // 4. Public domain resolving to loopback/private/link-local/ULA must still be blocked
+        for blocked_addr in [
+            "127.0.0.1:443",
+            "10.0.0.1:443",
+            "192.168.1.1:443",
+            "169.254.169.254:443",
+            "[fc00::1]:443",
+        ] {
+            let blocked_resolver = SafeIpResolver {
+                inner: StaticResolver {
+                    addrs: vec![blocked_addr.parse().unwrap()],
+                },
+                allow_loopback: false,
+                blocked_reason: Arc::new(Mutex::new(None)),
+            };
+            let uri: Uri = "https://evil.example.com/pic.png".parse().unwrap();
+            assert!(
+                blocked_resolver.resolve(&uri, &config, timeout).is_err(),
+                "SafeIpResolver must block public domain resolving to {blocked_addr}"
             );
         }
     }

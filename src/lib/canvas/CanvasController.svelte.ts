@@ -550,7 +550,14 @@ export class CanvasController implements CanvasInteraction {
         if (!gesture.moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
         gesture.moved = true;
 
-        const targetGid = this.geometry.findDropTargetGroup(event.clientX, event.clientY);
+        const targetGid = this.geometry.findDropTargetGroup(
+          event.clientX,
+          event.clientY,
+          {
+            excludeGroupId: gesture.groupId,
+            excludeDescendants: gesture.origParentGroupId === null,
+          }
+        );
         if (
           targetGid &&
           (targetGid === gesture.groupId ||
